@@ -1,4 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
+import { buildPagination, parsePagination, sendPaged } from '../utils/pagination';
 import { SettingService } from '../services/setting.service';
 import { getErrorMessage } from '../utils/error';
 import prisma from '../utils/prisma';
@@ -107,6 +108,19 @@ export class SettingController {
 
     static async getHistory(req: Request, res: Response, next: NextFunction) {
         try {
+            const pg = parsePagination(req.query, { defaultLimit: 20, maxLimit: 200 });
+            if (pg) {
+                const page = await SettingsScopeService.historyPage(
+                    req.user!.companyId,
+                    {
+                        section: typeof req.query.section === 'string' ? req.query.section : undefined,
+                        key: typeof req.query.key === 'string' ? req.query.key : undefined,
+                        branchIds: isCompanyWide(req.user!) ? undefined : (req.user!.branchId ? [req.user!.branchId] : [])
+                    },
+                    pg
+                );
+                return sendPaged(res, page.items, buildPagination(pg.page, pg.limit, page.total));
+            }
             const limit = req.query.limit ? Number(req.query.limit) : undefined;
             const data = await SettingsScopeService.history(req.user!.companyId, {
                 section: typeof req.query.section === 'string' ? req.query.section : undefined,

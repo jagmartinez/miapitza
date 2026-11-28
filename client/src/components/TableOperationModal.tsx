@@ -73,7 +73,8 @@ export default function TableOperationModal({
         let cancelled = false;
         setLoadingOrders(true);
         setOrdersError('');
-        ordersAPI.getAll({ tableId: Number(sourceTableId) })
+        // Filtro en servidor por mesa y estados activos (no depende del límite por defecto de 50).
+        ordersAPI.getAll({ tableId: Number(sourceTableId), statuses: ACTIVE_ORDER_STATUSES.join(','), limit: 200 })
             .then((response) => {
                 if (cancelled) return;
                 const active = (response.data.data as Order[]).filter((order) => ACTIVE_ORDER_STATUSES.includes(order.status));

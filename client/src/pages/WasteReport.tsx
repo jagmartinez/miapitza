@@ -1,4 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { usePagedQuery } from '../hooks/usePagedQuery';
+import { fetchWasteReportPage, type WasteDetailRow } from '../services/productionPaged';
+import ProductAsyncSelect from '../components/ProductAsyncSelect';
 import { notifyError } from '../services/notify';
 import api, { unitsAPI } from '../services/api';
 import { formatCurrency, getCurrencySymbol, type CurrencySettings } from '../utils/currency';
@@ -22,43 +25,24 @@ function errMsg(error: unknown): string {
     return 'Error';
 }
 
-interface WasteEntry {
-    id: number;
-    date: string;
-    product: string;
+/** Totales del rango completo que el servidor envía como hermanos de `data` en el modo paginado. */
+interface WasteSummary {
+    totalEntries: number;
+    quantities: Array<{ unit: string; quantity: number }>;
+    totalCost: number;
+}
+
+interface WasteByReason {
+    reason: string;
+    count: number;
     quantity: number;
     unit: string;
     cost: number;
-    reason: string;
-    warehouse: string;
-    user: string;
-}
-
-interface WasteReport {
-    summary: {
-        totalEntries: number;
-        quantities: Array<{ unit: string; quantity: number }>;
-        totalCost: number;
-    };
-    byReason: Array<{
-        reason: string;
-        count: number;
-        quantity: number;
-        unit: string;
-        cost: number;
-    }>;
-    details: WasteEntry[];
 }
 
 interface Warehouse {
     id: number;
     name: string;
-}
-
-interface Product {
-    id: number;
-    name: string;
-    unit: string;
 }
 
 interface AllowedUnit {
@@ -71,13 +55,15 @@ interface AllowedUnit {
 
 const PAGE_SIZE = 20;
 
+function wasteProductLabel(p: { name: string; unit: string; baseUnit?: { abbreviation?: string } | null }): string {
+    return `${p.name} (${p.baseUnit?.abbreviation || p.unit})`;
+}
+
 const WasteReport: React.FC = () => {
     const { error: showError, success } = useAppToast();
     const [activeTab, setActiveTab] = useState<'record' | 'report'>('record');
     const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
-    const [products, setProducts] = useState<Product[]>([]);
     const [wasteReasons, setWasteReasons] = useState<string[]>([]);
-    const [report, setReport] = useState<WasteReport | null>(null);
     const [settings, setSettings] = useState<CurrencySettings>({});
     const [loading, setLoading] = useState(false);
     const wasteAttemptRef = useRef<{ fingerprint: string; key: string } | null>(null);
@@ -102,16 +88,14 @@ const WasteReport: React.FC = () => {
 
     const loadInitialData = useCallback(async () => {
         try {
-            const [warehousesRes, productsRes, reasonsRes] = await Promise.all([
+            const [warehousesRes, reasonsRes] = await Promise.all([
                 api.get('/warehouses'),
-                api.get('/products'),
                 api.get('/advanced/waste/reasons')
             ]);
             setWarehouses(warehousesRes.data.data || []);
-            setProducts(productsRes.data.data || []);
             setWasteReasons(reasonsRes.data.data || []);
         } catch (error) {
-            notifyError(error, 'No se pudieron cargar bodegas, productos o motivos de merma');
+            notifyError(error, 'No se pudieron cargar bodegas o motivos de merma');
         }
     }, []);
 
@@ -153,7 +137,7 @@ const WasteReport: React.FC = () => {
                 reason: '',
                 notes: ''
             });
-            if (activeTab === 'report') loadReport();
+            if (activeTab === 'report') report.reload();
         } catch (error: unknown) {
             showError('Error al registrar merma: ' + errMsg(error));
         } finally {
@@ -161,32 +145,20 @@ const WasteReport: React.FC = () => {
         }
     };
 
-    const loadReport = useCallback(async () => {
-        setLoading(true);
-        try {
-            const params = new URLSearchParams();
-            if (filters.startDate) params.append('startDate', filters.startDate);
-            if (filters.endDate) params.append('endDate', filters.endDate);
-            if (filters.warehouseId) params.append('warehouseId', filters.warehouseId);
-            if (filters.productId) params.append('productId', filters.productId);
-
-            const response = await api.get(`/advanced/waste/report?${params.toString()}`);
-            setReport(response.data.data);
-        } catch (error: unknown) {
-            showError('Error al cargar reporte: ' + errMsg(error));
-        } finally {
-            setLoading(false);
-        }
-    }, [filters.endDate, filters.productId, filters.startDate, filters.warehouseId, showError]);
+    // Detalle paginado en servidor (solo con la pestaña de reporte abierta). El resumen y la
+    // merma por razón cubren TODO el período: llegan como hermanos (`extra`) en cada página.
+    const report = usePagedQuery<WasteDetailRow>(fetchWasteReportPage, {
+        filters: filters,
+        defaultPageSize: PAGE_SIZE,
+        enabled: activeTab === 'report',
+    });
+    const summary = report.extra?.summary as WasteSummary | undefined;
+    const byReason = (report.extra?.byReason as WasteByReason[] | undefined) ?? [];
 
     useEffect(() => {
         void loadInitialData();
         void loadSettings();
     }, [loadInitialData, loadSettings]);
-
-    useEffect(() => {
-        if (activeTab === 'report') void loadReport();
-    }, [activeTab, loadReport]);
 
     // Load the product's allowed units so the user can record waste in any of them.
     // Default to the base unit (backend assumes base when no unit is sent).
@@ -216,8 +188,6 @@ const WasteReport: React.FC = () => {
         return () => { cancelled = true; };
     }, [formData.productId, showError]);
 
-    const detailEntries = report?.details ?? [];
-
     return (
         <PageContent>
             <PageHeader
@@ -245,17 +215,19 @@ const WasteReport: React.FC = () => {
                                     inputId="waste-warehouse"
                                     options={warehouses.map((w) => ({ value: w.id.toString(), label: w.name }))}
                                     value={formData.warehouseId || null}
-                                    onChange={(v) => v && setFormData({ ...formData, warehouseId: v })}
+                                    onChange={(v) => v && setFormData({ ...formData, warehouseId: v, ...(v !== formData.warehouseId ? { productId: '' } : {}) })}
                                     placeholder="Seleccionar almacén"
                                 />
                             </Field>
                             <Field label="Producto" htmlFor="waste-product" required>
-                                <AppSelect
+                                <ProductAsyncSelect
                                     inputId="waste-product"
-                                    options={products.map((p) => ({ value: p.id.toString(), label: `${p.name} (${p.unit})` }))}
-                                    value={formData.productId || null}
-                                    onChange={(v) => v && setFormData({ ...formData, productId: v })}
-                                    placeholder="Seleccionar producto"
+                                    warehouseId={formData.warehouseId ? Number(formData.warehouseId) : null}
+                                    value={formData.productId ? Number(formData.productId) : null}
+                                    formatLabel={wasteProductLabel}
+                                    onChange={(id) => id && setFormData({ ...formData, productId: String(id) })}
+                                    placeholder={formData.warehouseId ? 'Seleccionar producto' : 'Seleccione primero el almacén'}
+                                    isDisabled={!formData.warehouseId}
                                 />
                             </Field>
                             <Field label="Cantidad" htmlFor="waste-quantity" required>
@@ -313,7 +285,7 @@ const WasteReport: React.FC = () => {
             {activeTab === 'report' && (
                 <>
                     <TableToolbar actions={(
-                        <Button variant="primary" icon={Search} onClick={loadReport} loading={loading}>Generar reporte</Button>
+                        <Button variant="primary" icon={Search} onClick={report.reload} loading={report.loading}>Generar reporte</Button>
                     )}>
                         <DateInput aria-label="Desde" value={filters.startDate} onChange={(e) => setFilters({ ...filters, startDate: e.target.value })} />
                         <DateInput aria-label="Hasta" value={filters.endDate} onChange={(e) => setFilters({ ...filters, endDate: e.target.value })} />
@@ -325,32 +297,30 @@ const WasteReport: React.FC = () => {
                             placeholder="Todos los almacenes"
                             isClearable
                         />
-                        <AppSelect
+                        <ProductAsyncSelect
                             aria-label="Producto"
-                            options={products.map((p) => ({ value: p.id.toString(), label: p.name }))}
-                            value={filters.productId || null}
-                            onChange={(v) => setFilters({ ...filters, productId: v || '' })}
+                            active={null}
+                            value={filters.productId ? Number(filters.productId) : null}
+                            onChange={(id) => setFilters({ ...filters, productId: id ? String(id) : '' })}
                             placeholder="Todos los productos"
                             isClearable
                         />
                     </TableToolbar>
 
-                    {report && (
+                    {summary && (
                         <p className={catalog.summaryLine} role="status">
-                            <span>Costo total de merma <strong>{formatCurrency(report.summary.totalCost, settings)}</strong></span>
-                            <span>{formatNumber(report.summary.totalEntries ?? report.details.length, 0)} registros</span>
-                            <span>{report.byReason[0] ? <>Mayor causa <strong>{report.byReason[0].reason}</strong></> : 'Sin causas registradas'}</span>
+                            <span>Costo total de merma <strong>{formatCurrency(summary.totalCost, settings)}</strong></span>
+                            <span>{formatNumber(summary.totalEntries ?? report.total, 0)} registros</span>
+                            <span>{byReason[0] ? <>Mayor causa <strong>{byReason[0].reason}</strong></> : 'Sin causas registradas'}</span>
                         </p>
                     )}
 
-                    <DataTable
+                    <DataTable<WasteDetailRow>
+                        {...report.tableProps}
                         ariaLabel="Detalle de mermas"
-                        rows={detailEntries}
                         rowKey={(entry) => entry.id}
-                        loading={loading}
-                        defaultPageSize={PAGE_SIZE}
                         pageSizeOptions={[10, 20, 50, 100]}
-                        empty={<EmptyState title={report ? 'Sin registros de merma en el período seleccionado' : 'Aplica los filtros para generar el reporte.'} />}
+                        empty={<EmptyState title={summary ? 'Sin registros de merma en el período seleccionado' : 'Aplica los filtros para generar el reporte.'} />}
                         columns={[
                             { key: 'date', header: 'Fecha', type: 'date' },
                             { key: 'product', header: 'Producto' },
@@ -359,16 +329,16 @@ const WasteReport: React.FC = () => {
                             { key: 'reason', header: 'Razón', type: 'text' },
                             { key: 'warehouse', header: 'Almacén', hideBelow: 'lg' },
                             { key: 'user', header: 'Responsable' },
-                        ] as Column<(typeof detailEntries)[number]>[]}
+                        ] as Column<WasteDetailRow>[]}
                         footerLabel="Total de la página"
                     />
 
-                    {report && report.byReason.length > 0 && (
-                        <FormSection title="Merma por razón" description={`${report.byReason.length} razones en el período`}>
+                    {byReason.length > 0 && (
+                        <FormSection title="Merma por razón" description={`${byReason.length} razones en el período`}>
                             <DataTable
                                 ariaLabel="Merma por razón"
-                                rows={report.byReason}
-                                rowKey={(item) => item.reason}
+                                rows={byReason}
+                                rowKey={(item) => `${item.reason}\u0000${item.unit}`}
                                 hidePaginationIfSinglePage
                                 empty="Sin datos para los filtros seleccionados"
                                 columns={[
@@ -377,7 +347,7 @@ const WasteReport: React.FC = () => {
                                     { key: 'quantity', header: 'Unidades', type: 'qty' },
                                     { key: 'unit', header: 'Unidad' },
                                     { key: 'cost', header: `Costo (${getCurrencySymbol(settings)})`, type: 'money', accessor: (item) => item.cost },
-                                ] as Column<(typeof report.byReason)[number]>[]}
+                                ] as Column<WasteByReason>[]}
                             />
                         </FormSection>
                     )}

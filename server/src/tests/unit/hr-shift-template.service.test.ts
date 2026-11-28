@@ -676,36 +676,25 @@ describe('reusable HR shift templates', () => {
     });
 
     it('copies historical shifts from snapshots without consulting current or active templates', async () => {
-        const getById = jest.spyOn(WeeklyScheduleService, 'getById');
-        getById.mockResolvedValueOnce({
-            id: 91,
-            companyId: 4,
-            weekStart: new Date('2026-07-13T00:00:00Z'),
+        jest.spyOn(prisma.weeklySchedule, 'findFirst')
+            .mockResolvedValueOnce({ id: 91, weekStart: new Date('2026-07-13T00:00:00Z'), notes: null } as never)
+            .mockResolvedValue(null as never);
+        jest.spyOn(prisma.scheduledShift, 'findMany').mockResolvedValueOnce([{
+            id: 80,
+            userId: 8,
+            branchId: 10,
+            jobPositionId: null,
+            templateNameSnapshot: 'Nombre histórico',
+            templateColorSnapshot: '#112233',
+            shiftTemplate: { name: 'Nombre actual', color: '#FFFFFF' },
+            startAt: new Date('2026-07-14T14:00:00Z'),
+            endAt: new Date('2026-07-14T22:00:00Z'),
+            timezoneSnapshot: 'America/Managua',
+            breakMinutes: 30,
+            paidBreak: false,
             notes: null,
-            shifts: [{
-                id: 80,
-                originalUserId: 8,
-                userId: 8,
-                branchId: 10,
-                jobPositionId: null,
-                shiftTemplateId: 71,
-                templateNameSnapshot: 'Nombre histórico',
-                templateColorSnapshot: '#112233',
-                shiftTemplate: {
-                    id: 71,
-                    name: 'Nombre actual',
-                    code: 'ACTUAL',
-                    color: '#FFFFFF',
-                },
-                date: '2026-07-14',
-                startTime: '08:00',
-                endTime: '16:00',
-                breakMinutes: 30,
-                paidBreak: false,
-                notes: null,
-                status: 'SCHEDULED',
-            }],
-        } as never).mockResolvedValueOnce({ id: 92 } as never);
+            status: 'SCHEDULED',
+        }] as never);
         jest.spyOn(prisma.branch, 'findMany').mockResolvedValue([{
             id: 10,
             timezone: 'America/Managua',
@@ -721,7 +710,6 @@ describe('reusable HR shift templates', () => {
         }] as never);
         jest.spyOn(prisma.jobPosition, 'findMany').mockResolvedValue([] as never);
         const templates = jest.spyOn(prisma.shiftTemplate, 'findMany').mockResolvedValue([] as never);
-        jest.spyOn(prisma.weeklySchedule, 'findFirst').mockResolvedValue(null as never);
         const tx = {
             weeklySchedule: {
                 create: jest.fn().mockResolvedValue({ id: 92, version: 1 } as never),
@@ -742,6 +730,9 @@ describe('reusable HR shift templates', () => {
             data: Array<Record<string, unknown>>;
         }).data[0];
         expect(persisted).toEqual(expect.objectContaining({
+            scheduleId: 92,
+            userId: 8,
+            startAt: new Date('2026-07-21T14:00:00Z'),
             shiftTemplateId: null,
             templateNameSnapshot: 'Nombre histórico',
             templateColorSnapshot: '#112233',

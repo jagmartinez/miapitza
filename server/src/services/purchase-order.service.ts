@@ -8,6 +8,15 @@ import { randomUUID } from 'crypto';
 
 type Tx = Prisma.TransactionClient;
 
+export type PurchaseOrderStatusFilter = 'DRAFT' | 'ISSUED' | 'PARTIALLY_RECEIVED' | 'RECEIVED' | 'CANCELLED';
+export const PURCHASE_ORDER_STATUSES: readonly PurchaseOrderStatusFilter[] = ['DRAFT', 'ISSUED', 'PARTIALLY_RECEIVED', 'RECEIVED', 'CANCELLED'];
+
+const PURCHASE_ORDER_LIST_INCLUDE = {
+    branch: { select: { id: true, name: true, code: true } },
+    supplier: { select: { id: true, name: true, contact: true, phone: true } },
+    _count: { select: { items: true } },
+} satisfies Prisma.PurchaseOrderInclude;
+
 export class PurchaseOrderService {
     private static invoiceStorageKey(invoiceUrl?: string | null): string | null {
         const match = invoiceUrl?.match(/^\/uploads\/invoices\/(invoice-\d+-\d+\.(?:pdf|jpg|png|webp))$/i);
@@ -84,6 +93,92 @@ export class PurchaseOrderService {
                 date: 'desc'
             }
         });
+    }
+
+    /**
+     * Listado paginado (opt-in) para la web. Reproduce los filtros que antes hacía el
+     * cliente: búsqueda por #id / proveedor / factura, rango de fechas (las órdenes
+     * PARTIALLY_RECEIVED con saldo pendiente siguen visibles fuera del rango salvo que se
+     * filtre por otro estado), filtro de pago a proveedor y conteos por estado para las
+     * pestañas (mismos filtros salvo el estado).
+     */
+    static async getPaged(companyId: number, filters: {
+        branchId?: number;
+        supplierId?: number;
+        status?: PurchaseOrderStatusFilter;
+        search?: string;
+        startDate?: Date;
+        endDate?: Date;
+        payment?: 'due' | 'overdue';
+    }, page: { skip: number; take: number }, now: Date = new Date()) {
+        const base: Prisma.PurchaseOrderWhereInput[] = [{ companyId }];
+        if (filters.branchId) base.push({ branchId: filters.branchId });
+        if (filters.supplierId) base.push({ supplierId: filters.supplierId });
+
+        const search = filters.search?.trim().slice(0, 100);
+        if (search) {
+            const or: Prisma.PurchaseOrderWhereInput[] = [
+                { supplier: { name: { contains: search } } },
+                { invoiceNumber: { contains: search } },
+            ];
+            const idMatch = /^#?(\d{1,9})$/.exec(search);
+            if (idMatch) or.push({ id: Number(idMatch[1]) });
+            base.push({ OR: or });
+        }
+
+        if (filters.payment) {
+            base.push({
+                invoiceType: 'CREDIT',
+                paymentStatus: { not: 'PAID' },
+                status: { notIn: ['CANCELLED', 'DRAFT'] },
+                ...(filters.payment === 'overdue' ? { paymentDueDate: { lt: now } } : {}),
+            });
+        }
+
+        const dateWhere = (statusFilter: PurchaseOrderStatusFilter | undefined): Prisma.PurchaseOrderWhereInput | null => {
+            if (!filters.startDate && !filters.endDate) return null;
+            const inRange: Prisma.PurchaseOrderWhereInput = {
+                date: {
+                    ...(filters.startDate ? { gte: filters.startDate } : {}),
+                    ...(filters.endDate ? { lte: filters.endDate } : {}),
+                },
+            };
+            const keepPendingBalance = !statusFilter || statusFilter === 'PARTIALLY_RECEIVED';
+            return keepPendingBalance ? { OR: [inRange, { status: 'PARTIALLY_RECEIVED' }] } : inRange;
+        };
+
+        const listAnd = [...base];
+        const listDate = dateWhere(filters.status);
+        if (listDate) listAnd.push(listDate);
+        if (filters.status) listAnd.push({ status: filters.status });
+        const where: Prisma.PurchaseOrderWhereInput = { AND: listAnd };
+
+        const countAnd = [...base];
+        const countDate = dateWhere(undefined);
+        if (countDate) countAnd.push(countDate);
+        const countWhere: Prisma.PurchaseOrderWhereInput = { AND: countAnd };
+
+        const [items, total, grouped] = await Promise.all([
+            prisma.purchaseOrder.findMany({
+                where,
+                include: PURCHASE_ORDER_LIST_INCLUDE,
+                orderBy: [{ date: 'desc' }, { id: 'desc' }],
+                skip: page.skip,
+                take: page.take,
+            }),
+            prisma.purchaseOrder.count({ where }),
+            prisma.purchaseOrder.groupBy({ by: ['status'], where: countWhere, _count: { _all: true } }),
+        ]);
+
+        const counts: Record<'all' | PurchaseOrderStatusFilter, number> = {
+            all: 0, DRAFT: 0, ISSUED: 0, PARTIALLY_RECEIVED: 0, RECEIVED: 0, CANCELLED: 0,
+        };
+        for (const row of grouped) {
+            const n = row._count._all;
+            counts[row.status as PurchaseOrderStatusFilter] = n;
+            counts.all += n;
+        }
+        return { items, total, counts };
     }
 
     static async getById(id: number, companyId: number) {

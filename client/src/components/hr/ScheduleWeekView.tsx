@@ -1,9 +1,10 @@
-import type { CSSProperties } from 'react';
-import { Pencil, Plus, Trash2 } from 'lucide-react';
-import { IconButton, formatNumber } from '@/ui';
+import { useMemo, type CSSProperties } from 'react';
+import { Pencil, Plus, Search, Trash2 } from 'lucide-react';
+import { EmptyState, IconButton, Pagination, formatNumber } from '@/ui';
 import type { HrUserSummary } from '../../types/hr';
-import type { HrHoliday, HrScheduleShift, HrWeeklySchedule } from '../../types/hr-schedule';
+import type { HrHoliday, HrScheduleLegendEntry, HrScheduleShift, HrWeeklySchedule } from '../../types/hr-schedule';
 import { shiftCrossesMidnight, sortScheduleShifts, timeToMinutes, weekDates } from './scheduleDates';
+import './ScheduleWeekView.css';
 
 interface ShiftWithSchedule extends HrScheduleShift {
     parentSchedule: HrWeeklySchedule;
@@ -18,7 +19,30 @@ interface ScheduleWeekViewProps {
     onCreate?: (worker: HrUserSummary, date: string) => void;
     onEdit?: (shift: HrScheduleShift, schedule: HrWeeklySchedule) => void;
     onDelete?: (shift: HrScheduleShift, schedule: HrWeeklySchedule) => void;
+    /** Búsqueda activa (la aplica el servidor); solo define el estado vacío. */
+    search?: string;
+    /**
+     * Paginación del servidor: `workers` ya es la página visible y `schedules`
+     * solo trae los turnos de esa página. Sin ella se muestran todas las filas.
+     */
+    serverPagination?: {
+        page: number;
+        pageSize: number;
+        total: number;
+        onChange: (page: number, pageSize: number) => void;
+        /** Bloquea el cambio de página mientras hay una mutación o un editor abierto. */
+        disabled?: boolean;
+    };
+    /** Colaboradores en turno por fecha sobre todo el conjunto filtrado (no solo la página). */
+    dayCounts?: Record<string, number>;
+    /** La semana tiene turnos con los filtros actuales aunque la página visible no los tenga. */
+    hasAnyShifts?: boolean;
+    /** Jornadas de toda la semana filtrada (servidor); sin ellas la leyenda sale de los turnos cargados. */
+    legendEntries?: HrScheduleLegendEntry[];
 }
+
+/** Filas por página de la matriz: escala a miles de colaboradores sin un scroll interminable. */
+const SCHEDULE_PAGE_SIZE_OPTIONS = [25, 50, 100];
 
 /** Jornada ordinaria semanal (Código del Trabajo de Nicaragua, art. 51): por encima son horas extra. */
 const WEEKLY_ORDINARY_HOURS = 48;
@@ -127,34 +151,65 @@ export default function ScheduleWeekView({
     onCreate,
     onEdit,
     onDelete,
+    search = '',
+    serverPagination,
+    dayCounts,
+    hasAnyShifts,
+    legendEntries,
 }: ScheduleWeekViewProps) {
     const days = weekDates(weekStart);
-    const shifts = sortScheduleShifts(schedules.flatMap((schedule) =>
+    const shifts = useMemo(() => sortScheduleShifts(schedules.flatMap((schedule) =>
         (schedule.shifts ?? []).map((shift) => ({ ...shift, parentSchedule: schedule }))
-    ));
+    )), [schedules]);
     const groupedByDay = new Map(days.map((day) => [day, shifts.filter((shift) => shift.date === day)]));
     const holidayFor = (day: string) => holidays.find((holiday) => holiday.date.slice(0, 10) === day);
-    const workersById = new Map(workers.map((worker) => [worker.id, worker]));
-    for (const shift of shifts) {
-        if (shift.user && !workersById.has(shift.userId)) workersById.set(shift.userId, shift.user);
-    }
-    const employeeRows = Array.from(new Set([...workersById.keys(), ...shifts.map((shift) => shift.userId)]))
-        .map((userId) => {
-            const employeeShifts = shifts.filter((shift) => shift.userId === userId);
-            const user = workersById.get(userId) ?? employeeShifts[0]?.user;
-            return {
-                userId,
-                name: user?.name ?? `Usuario #${userId}`,
-                code: user?.employee?.employeeCode ?? user?.username ?? 'Sin código',
-                position: employeeShifts[0]?.jobPosition?.name,
-                worker: user,
-                shifts: employeeShifts,
-                hours: employeeShifts.reduce((sum, shift) => sum + shiftHours(shift), 0),
-            };
-        })
-        .sort((left, right) => left.name.localeCompare(right.name, 'es'));
-    const staffByDay = new Map(days.map((day) => [day, new Set((groupedByDay.get(day) ?? []).map((shift) => shift.userId)).size]));
-    const legend = Array.from(new Map(shifts.flatMap((shift) => {
+    const serverOrdered = Boolean(serverPagination);
+    const employeeRows = useMemo(() => {
+        const workersById = new Map(workers.map((worker) => [worker.id, worker]));
+        // Agrupa una sola vez por colaborador: O(turnos) en lugar de O(colaboradores × turnos).
+        const shiftsByUser = new Map<number, ShiftWithSchedule[]>();
+        for (const shift of shifts) {
+            if (shift.user && !workersById.has(shift.userId)) workersById.set(shift.userId, shift.user);
+            const list = shiftsByUser.get(shift.userId);
+            if (list) list.push(shift);
+            else shiftsByUser.set(shift.userId, [shift]);
+        }
+        const rows = Array.from(new Set([...workersById.keys(), ...shiftsByUser.keys()]))
+            .map((userId) => {
+                const employeeShifts = shiftsByUser.get(userId) ?? [];
+                const user = workersById.get(userId) ?? employeeShifts[0]?.user;
+                const name = user?.name ?? `Usuario #${userId}`;
+                return {
+                    userId,
+                    name,
+                    code: user?.employee?.employeeCode ?? user?.username ?? 'Sin código',
+                    position: employeeShifts[0]?.jobPosition?.name,
+                    worker: user,
+                    shifts: employeeShifts,
+                    hours: employeeShifts.reduce((sum, shift) => sum + shiftHours(shift), 0),
+                };
+            });
+        // Con paginación del servidor se respeta su orden (nombre, id); localmente se ordena por nombre.
+        return serverOrdered ? rows : rows.sort((left, right) => left.name.localeCompare(right.name, 'es'));
+    }, [shifts, workers, serverOrdered]);
+    const pageRows = employeeRows;
+    const rowOffset = serverPagination ? (serverPagination.page - 1) * serverPagination.pageSize : 0;
+    const totalRows = serverPagination?.total ?? employeeRows.length;
+    const noMatches = totalRows === 0 && search.trim().length > 0;
+    const weekHasShifts = hasAnyShifts ?? shifts.length > 0;
+    // Totales por día: los da el servidor sobre todo el conjunto filtrado; sin él, sobre las filas cargadas.
+    const staffByDay = new Map(days.map((day) => [day, dayCounts?.[day] ?? employeeRows.reduce((count, row) => count + (row.shifts.some((shift) => shift.date === day) ? 1 : 0), 0)]));
+    // La leyenda cubre toda la semana filtrada cuando el servidor la envía, no solo la página visible.
+    const legendShifts: HrScheduleShift[] = legendEntries
+        ? legendEntries.map((entry) => ({
+            id: 0, userId: 0, branchId: 0, date: '',
+            startTime: entry.startTime, endTime: entry.endTime,
+            shiftTemplateId: entry.shiftTemplateId,
+            templateNameSnapshot: entry.templateName,
+            templateColorSnapshot: entry.templateColor,
+        }))
+        : shifts;
+    const legend = Array.from(new Map(legendShifts.flatMap((shift) => {
         const templateName = shiftTemplateName(shift);
         if (!templateName) return [];
         const timeLabel = `${time(shift.startTime)}–${time(shift.endTime)}${shiftCrossesMidnight(shift) ? ' (+1 día)' : ''}`;
@@ -162,7 +217,7 @@ export default function ScheduleWeekView({
         const color = shiftColor(shift);
         return [[`${color}|${label}`, { label, color }] as const];
     })).values());
-    const hasUnconfiguredShifts = shifts.some((shift) => !shiftTemplateName(shift));
+    const hasUnconfiguredShifts = legendShifts.some((shift) => !shiftTemplateName(shift));
     const canCreate = !readOnly && Boolean(onCreate);
 
     return (
@@ -183,8 +238,11 @@ export default function ScheduleWeekView({
                     )}
                 </ul>
             )}
-            <div className="hr-schedule-matrix-wrap" role="region" tabIndex={0} aria-label="Matriz semanal por colaborador">
-                <div className="hr-schedule-matrix" role="table" aria-rowcount={employeeRows.length + 1} aria-colcount={9}>
+            {noMatches && (
+                <EmptyState icon={Search} title="Ningún colaborador coincide con la búsqueda." description="Prueba con otro nombre, usuario o código." />
+            )}
+            <div className="hr-schedule-matrix-wrap" hidden={noMatches} role="region" tabIndex={0} aria-label="Matriz semanal por colaborador">
+                <div className="hr-schedule-matrix" role="table" aria-rowcount={totalRows + 1} aria-colcount={9}>
                     <div className="hr-schedule-matrix-row is-header" role="row">
                         <div role="columnheader" className="hr-schedule-head-employee">Colaborador</div>
                         {days.map((day) => {
@@ -200,15 +258,15 @@ export default function ScheduleWeekView({
                         })}
                         <div role="columnheader" className="hr-schedule-head-hours" title={`Horas programadas; más de ${WEEKLY_ORDINARY_HOURS} h son horas extra`}>Horas</div>
                     </div>
-                    {employeeRows.map((employee) => {
+                    {pageRows.map((employee, index) => {
                         const overtime = employee.hours > WEEKLY_ORDINARY_HOURS;
                         return (
-                            <div key={employee.userId} className="hr-schedule-matrix-row" role="row">
+                            <div key={employee.userId} className="hr-schedule-matrix-row" role="row" aria-rowindex={rowOffset + index + 2}>
                                 <div className="hr-schedule-employee" role="rowheader" id={`schedule-employee-${employee.userId}`}>
                                     <span className="hr-schedule-avatar" aria-hidden="true">{initials(employee.name)}</span>
                                     <div>
                                         <strong title={employee.name}>{employee.name}</strong>
-                                        <small>{employee.position ?? employee.code}</small>
+                                        <small>{employee.position ? `${employee.code} · ${employee.position}` : employee.code}</small>
                                     </div>
                                 </div>
                                 {days.map((day) => {
@@ -237,8 +295,9 @@ export default function ScheduleWeekView({
                     })}
                 </div>
             </div>
-            <div className="hr-schedule-mobile-list" aria-label="Turnos en orden cronológico">
+            <div className="hr-schedule-mobile-list" hidden={noMatches} aria-label="Turnos en orden cronológico">
                 {days.map((day) => {
+                    // Misma página que la matriz: la lista móvil no pinta miles de turnos a la vez.
                     const items = groupedByDay.get(day) ?? [];
                     const holiday = holidayFor(day);
                     if (items.length === 0 && !holiday) return null;
@@ -255,8 +314,27 @@ export default function ScheduleWeekView({
                         </section>
                     );
                 })}
-                {shifts.length === 0 && holidays.length === 0 && <p className="hr-schedule-empty">No hay turnos en esta semana.</p>}
+                {!weekHasShifts && holidays.length === 0 && <p className="hr-schedule-empty">No hay turnos en esta semana.</p>}
+                {weekHasShifts && pageRows.length > 0 && !pageRows.some((row) => row.shifts.length > 0) && (
+                    <p className="hr-schedule-empty">Los colaboradores de esta página no tienen turnos esta semana.</p>
+                )}
             </div>
+            {serverPagination && serverPagination.total > SCHEDULE_PAGE_SIZE_OPTIONS[0] && (
+                // fieldset deshabilita de forma nativa los controles de la paginación; display: contents no altera el layout.
+                <fieldset disabled={serverPagination.disabled} aria-disabled={serverPagination.disabled || undefined} style={{ display: 'contents' }}>
+                    <Pagination
+                        label="Paginación de colaboradores"
+                        page={serverPagination.page}
+                        pageSize={serverPagination.pageSize}
+                        total={serverPagination.total}
+                        pageSizeOptions={SCHEDULE_PAGE_SIZE_OPTIONS}
+                        onChange={(page, pageSize) => {
+                            if (serverPagination.disabled) return;
+                            serverPagination.onChange(pageSize !== serverPagination.pageSize ? 1 : page, pageSize);
+                        }}
+                    />
+                </fieldset>
+            )}
         </section>
     );
 }

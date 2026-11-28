@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import api from '../services/api';
+import { usePagedQuery } from '../hooks/usePagedQuery';
+import { fetchBankDepositsPage, fetchPendingReconciliationsPage } from '../services/adminPaged';
 import type { CurrencySettings } from '../utils/currency';
 import { formatLocalDateInput } from '../utils/dateInput';
 import {
@@ -63,21 +65,18 @@ const BankReconciliation: React.FC = () => {
     const { toasts, removeToast, success: showSuccess, error: showError } = useToast();
     const [activeTab, setActiveTab] = useState<TabKey>('status');
     const [status, setStatus] = useState<ReconciliationStatus | null>(null);
-    const [pending, setPending] = useState<PendingReconciliation[]>([]);
-    const [deposits, setDeposits] = useState<BankDeposit[]>([]);
+    const pendingList = usePagedQuery<PendingReconciliation>(fetchPendingReconciliationsPage);
+    const pending = pendingList.items;
+    const depositsList = usePagedQuery<BankDeposit>(fetchBankDepositsPage, { enabled: activeTab === 'deposit' });
     const [selectedShifts, setSelectedShifts] = useState<number[]>([]);
     const [isDepositOpen, setIsDepositOpen] = useState(false);
     const [loading, setLoading] = useState(false);
     const [settings, setSettings] = useState<CurrencySettings>({});
     const [statusLoadError, setStatusLoadError] = useState<string | null>(null);
-    const [pendingLoading, setPendingLoading] = useState(true);
-    const [depositsLoading, setDepositsLoading] = useState(true);
-    const [pendingLoadError, setPendingLoadError] = useState<string | null>(null);
     const [reverseTarget, setReverseTarget] = useState<BankDeposit | null>(null);
     const [reverseReason, setReverseReason] = useState('');
     const [isReconcileOpen, setIsReconcileOpen] = useState(false);
     const [reconcileReference, setReconcileReference] = useState('');
-    const [depositsLoadError, setDepositsLoadError] = useState<string | null>(null);
 
     const [dateRange, setDateRange] = useState({
         startDate: formatLocalDateInput(new Date(Date.now() - 7 * 24 * 60 * 60 * 1000)),
@@ -120,43 +119,12 @@ const BankReconciliation: React.FC = () => {
         }
     }, [dateRange.endDate, dateRange.startDate, showError]);
 
-    const loadPendingReconciliations = useCallback(async () => {
-        setPendingLoadError(null);
-        setPendingLoading(true);
-        try {
-            const response = await api.get('/advanced/reconciliation/pending');
-            setPending(response.data.data || []);
-        } catch (error: unknown) {
-            console.error('Error loading pending:', error);
-            const message = 'No se pudieron cargar los turnos pendientes: ' + errorMessage(error);
-            setPendingLoadError(message);
-            showError(message);
-        } finally {
-            setPendingLoading(false);
-        }
-    }, [showError]);
-
-    const loadDeposits = useCallback(async () => {
-        setDepositsLoadError(null);
-        setDepositsLoading(true);
-        try {
-            const response = await api.get('/advanced/reconciliation/deposits');
-            setDeposits(response.data.data || []);
-        } catch (error: unknown) {
-            console.error('Error loading deposits:', error);
-            const message = 'No se pudo cargar el historial de depósitos: ' + errorMessage(error);
-            setDepositsLoadError(message);
-            showError(message);
-        } finally {
-            setDepositsLoading(false);
-        }
-    }, [showError]);
+    const loadPendingReconciliations = pendingList.reload;
+    const loadDeposits = depositsList.reload;
 
     useEffect(() => {
         void loadSettings();
-        void loadPendingReconciliations();
-        void loadDeposits();
-    }, [loadDeposits, loadPendingReconciliations, loadSettings]);
+    }, [loadSettings]);
 
     useEffect(() => {
         void loadReconciliationStatus();
@@ -257,14 +225,15 @@ const BankReconciliation: React.FC = () => {
 
     const tabs = [
         { id: 'status', label: 'Estado' },
-        { id: 'pending', label: 'Pendientes', badge: pendingLoadError ? undefined : pending.length },
+        { id: 'pending', label: 'Pendientes', badge: pendingList.error ? undefined : pendingList.total },
         { id: 'deposit', label: 'Depósitos' },
     ];
 
     const isReconciled = status?.reconciliation.status === 'RECONCILED';
     const difference = status?.reconciliation.difference ?? 0;
 
-    const allSelected = selectedShifts.length === pending.length && pending.length > 0;
+    const offPageSelected = selectedShifts.filter((id) => !pending.some((p) => p.shiftId === id));
+    const allSelected = pending.length > 0 && pending.every((p) => selectedShifts.includes(p.shiftId));
 
     const methodRows = status
         ? [
@@ -286,7 +255,12 @@ const BankReconciliation: React.FC = () => {
                 <Checkbox
                     aria-label="Seleccionar todos los turnos"
                     checked={allSelected}
-                    onChange={(e) => setSelectedShifts(e.target.checked ? pending.map((p) => p.shiftId) : [])}
+                    onChange={(e) => setSelectedShifts((prev) => {
+                        const pageIds = pending.map((p) => p.shiftId);
+                        return e.target.checked
+                            ? Array.from(new Set([...prev, ...pageIds]))
+                            : prev.filter((id) => !pageIds.includes(id));
+                    })}
                     label=""
                 />
             ),
@@ -402,7 +376,7 @@ const BankReconciliation: React.FC = () => {
                                 <span>
                                     {isReconciled ? 'Conciliado' : 'Pendiente de conciliar'} · esperado {money(status.reconciliation.cashExpected)}, real {money(status.reconciliation.cashActual)} en {status.shifts} turnos
                                 </span>
-                                {!isReconciled && pending.length > 0 && (
+                                {!isReconciled && pendingList.total > 0 && (
                                     <Button size="sm" variant="ghost" onClick={() => setActiveTab('pending')}>Ver turnos pendientes</Button>
                                 )}
                             </p>
@@ -437,12 +411,8 @@ const BankReconciliation: React.FC = () => {
                     <DataTable
                         ariaLabel="Turnos pendientes de conciliación"
                         columns={pendingColumns}
-                        rows={pendingLoadError ? [] : pending}
+                        {...pendingList.tableProps}
                         rowKey={(shift) => shift.shiftId}
-                        resetKey={pending.length}
-                        loading={pendingLoading}
-                        error={pendingLoadError}
-                        onRetry={() => void loadPendingReconciliations()}
                         empty="No hay turnos pendientes de conciliación."
                     />
                 </>
@@ -453,12 +423,8 @@ const BankReconciliation: React.FC = () => {
                     <DataTable
                         ariaLabel="Historial de depósitos"
                         columns={depositColumns}
-                        rows={depositsLoadError ? [] : deposits}
+                        {...depositsList.tableProps}
                         rowKey={(d) => d.id}
-                        resetKey={deposits.length}
-                        loading={depositsLoading}
-                        error={depositsLoadError}
-                        onRetry={() => void loadDeposits()}
                         empty="Sin depósitos registrados."
                     />
                 </>
@@ -527,8 +493,21 @@ const BankReconciliation: React.FC = () => {
                         </Field>
                     </FormSection>
 
-                    {pending.length > 0 && (
+                    {(pending.length > 0 || offPageSelected.length > 0) && (
                         <FormSection step={2} title="Turnos asociados (opcional)">
+                            {pendingList.total > pending.length && (
+                                <p className={styles.muted}>
+                                    Mostrando {pending.length} de {pendingList.total} turnos pendientes. Para elegir otros, selecciónalos en la pestaña Pendientes.
+                                </p>
+                            )}
+                            {offPageSelected.length > 0 && (
+                                <p className={styles.muted}>
+                                    {offPageSelected.length} turno(s) seleccionado(s) en otras páginas se incluirán en el depósito.{' '}
+                                    <Button variant="ghost" size="sm" type="button" onClick={() => setSelectedShifts((cur) => cur.filter((id) => pending.some((p) => p.shiftId === id)))}>
+                                        Quitar
+                                    </Button>
+                                </p>
+                            )}
                             <div role="group" aria-label="Turnos asociados" className={styles.checkList}>
                                 {pending.map((shift) => (
                                     <Checkbox

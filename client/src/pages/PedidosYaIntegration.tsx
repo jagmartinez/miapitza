@@ -1,5 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { getApiErrorMessage } from '../utils/apiError';
+import { usePagedQuery } from '../hooks/usePagedQuery';
+import { fetchPedidosYaOrderSyncsPage, fetchPedidosYaWebhookLogsPage } from '../services/adminPaged';
 import { API_BASE_URL, pedidosYaAPI, menuAPI } from '../services/api';
 import { useConfirmDialog } from '../context/ConfirmContext';
 import { useAppToast } from '../context/ToastContext';
@@ -74,8 +76,15 @@ export default function PedidosYaIntegration() {
         environment: 'sandbox', autoAcceptOrders: false, autoSyncStatus: true, active: false,
     });
     const [mappings, setMappings] = useState<ProductMapping[]>([]);
-    const [orderSyncs, setOrderSyncs] = useState<OrderSync[]>([]);
-    const [webhookLogs, setWebhookLogs] = useState<WebhookLog[]>([]);
+    const [logStatus, setLogStatus] = useState<'all' | 'RECEIVED' | 'PROCESSED' | 'FAILED' | 'IGNORED'>('all');
+    const orderSyncsList = usePagedQuery<OrderSync>(fetchPedidosYaOrderSyncsPage, {
+        enabled: isSuperAdmin && activeTab === 'orders',
+    });
+    const webhookLogsList = usePagedQuery<WebhookLog>(fetchPedidosYaWebhookLogsPage, {
+        enabled: isSuperAdmin && activeTab === 'logs',
+        filters: { status: logStatus === 'all' ? '' : logStatus },
+    });
+    const logCounts = (webhookLogsList.extra?.counts ?? {}) as Partial<Record<string, number>>;
     const [menuItems, setMenuItems] = useState<MenuItemOption[]>([]);
     const [connectionStatus, setConnectionStatus] = useState<{ tested: boolean; success?: boolean; message?: string }>({ tested: false });
     const [saving, setSaving] = useState(false);
@@ -131,15 +140,6 @@ export default function PedidosYaIntegration() {
         () => loadTab<ProductMapping>('mappings', () => pedidosYaAPI.getMappings(), setMappings, 'No se pudieron cargar los mapeos.'),
         [loadTab],
     );
-    const loadOrderSyncs = useCallback(
-        () => loadTab<OrderSync>('orders', () => pedidosYaAPI.getOrderSyncs(), setOrderSyncs, 'No se pudieron cargar las órdenes sincronizadas.'),
-        [loadTab],
-    );
-    const loadWebhookLogs = useCallback(
-        () => loadTab<WebhookLog>('logs', () => pedidosYaAPI.getWebhookLogs(), setWebhookLogs, 'No se pudieron cargar los logs del webhook.'),
-        [loadTab],
-    );
-
     useEffect(() => {
         void loadAll();
     }, [loadAll]);
@@ -147,9 +147,7 @@ export default function PedidosYaIntegration() {
     useEffect(() => {
         if (!isSuperAdmin) return;
         if (activeTab === 'mappings') void loadMappings();
-        if (activeTab === 'orders') void loadOrderSyncs();
-        if (activeTab === 'logs') void loadWebhookLogs();
-    }, [activeTab, isSuperAdmin, loadMappings, loadOrderSyncs, loadWebhookLogs]);
+    }, [activeTab, isSuperAdmin, loadMappings]);
 
     const handleSaveConfig = async () => {
         setSaving(true);
@@ -391,15 +389,20 @@ export default function PedidosYaIntegration() {
                     {/* ── ORDERS TAB ── */}
                     {activeTab === 'orders' && (
                         <>
-                            <TableToolbar actions={<Button variant="ghost" icon={RefreshCw} onClick={() => void loadOrderSyncs()}>Actualizar</Button>} />
+                            <TableToolbar actions={<Button variant="ghost" icon={RefreshCw} onClick={() => orderSyncsList.reload()}>Actualizar</Button>}>
+                                <Input
+                                    type="search"
+                                    aria-label="Buscar órdenes sincronizadas"
+                                    placeholder="Buscar por ID externo o cliente"
+                                    value={orderSyncsList.search}
+                                    onChange={(e) => orderSyncsList.setSearch(e.target.value)}
+                                />
+                            </TableToolbar>
                             <DataTable<OrderSync>
                                 ariaLabel="Órdenes sincronizadas con PedidosYa"
-                                rows={orderSyncs}
+                                {...orderSyncsList.tableProps}
                                 rowKey={(s) => s.id}
                                 minWidth="860px"
-                                loading={tabLoading.orders}
-                                error={tabError.orders}
-                                onRetry={() => void loadOrderSyncs()}
                                 empty="No hay órdenes sincronizadas todavía."
                                 columns={[
                                     { key: 'externalId', header: 'ID externo', render: (s) => <code>{s.externalId}</code> },
@@ -417,15 +420,28 @@ export default function PedidosYaIntegration() {
                     {/* ── LOGS TAB ── */}
                     {activeTab === 'logs' && (
                         <>
-                            <TableToolbar actions={<Button variant="ghost" icon={RefreshCw} onClick={() => void loadWebhookLogs()}>Actualizar</Button>} />
+                            <Tabs
+                                ariaLabel="Filtrar logs por estado"
+                                active={logStatus}
+                                onChange={(id) => setLogStatus(id as typeof logStatus)}
+                                tabs={([
+                                    ['all', 'Todos'], ['RECEIVED', 'Recibidos'], ['PROCESSED', 'Procesados'], ['FAILED', 'Fallidos'], ['IGNORED', 'Ignorados'],
+                                ] as const).map(([id, label]) => ({ id, label, badge: logCounts[id] }))}
+                            />
+                            <TableToolbar actions={<Button variant="ghost" icon={RefreshCw} onClick={() => webhookLogsList.reload()}>Actualizar</Button>}>
+                                <Input
+                                    type="search"
+                                    aria-label="Buscar logs de webhook"
+                                    placeholder="Buscar por evento o ID externo"
+                                    value={webhookLogsList.search}
+                                    onChange={(e) => webhookLogsList.setSearch(e.target.value)}
+                                />
+                            </TableToolbar>
                             <DataTable<WebhookLog>
                                 ariaLabel="Logs de webhook de PedidosYa"
-                                rows={webhookLogs}
+                                {...webhookLogsList.tableProps}
                                 rowKey={(l) => l.id}
                                 minWidth="760px"
-                                loading={tabLoading.logs}
-                                error={tabError.logs}
-                                onRetry={() => void loadWebhookLogs()}
                                 empty="No hay logs de webhook. Los eventos aparecerán cuando PedidosYa envíe notificaciones."
                                 columns={[
                                     { key: 'eventType', header: 'Evento', render: (l) => <code>{l.eventType}</code> },

@@ -27,7 +27,7 @@ const TYPE_FR: Record<ColumnType, string> = {
   status: '1fr',
   actions: '1fr',
 };
-const CELL_PADDING_X = 32;
+const CELL_PADDING_X = 24;
 /** Encabezado en mayúsculas, 12 px, semibold: ~7.6 px por carácter. */
 const HEADER_CHAR_PX = 7.6;
 const ACTIONS_DEFAULT = '7.5rem';
@@ -73,9 +73,10 @@ function toPx(len: string): number | null {
   return m[2] === 'rem' ? Number(m[1]) * 16 : Number(m[1]);
 }
 
-function minFor(c: ColLike, index: number): number {
+function minFor(c: ColLike, index: number, compact = false): number {
   const type = c.type ?? 'text';
-  const base = index === 0 && type === 'text' ? 160 : TYPE_MIN[type];
+  // Compacto (sin filas que medir y sin espacio): solo el encabezado manda, sin pisos por tipo.
+  const base = compact ? 0 : index === 0 && type === 'text' ? 160 : TYPE_MIN[type];
   return Math.max(base, headerMinPx(c.header));
 }
 
@@ -89,20 +90,23 @@ function widthOf(c: ColLike): string {
  * - sin ancho → peso `fr` según el tipo (texto 1.6fr, números 1fr) con el mismo mínimo;
  * - px, rem y `minmax(...)` se respetan tal cual (acciones y columnas fijas).
  */
-export function columnTemplate(cols: ColLike[]): string {
+export function columnTemplate(cols: ColLike[], availablePx?: number): string {
+  // Sin espacio para los pisos por tipo (p. ej. tabla vacía con el menú expandido) se usan solo los encabezados.
+  const compact = !!availablePx && columnsMinWidth(cols) > availablePx;
   return cols
     .map((c, i) => {
       const w = widthOf(c);
-      return FR.test(w) ? `minmax(${minFor(c, i)}px,${w})` : w;
+      return FR.test(w) ? `minmax(${minFor(c, i, compact)}px,${w})` : w;
     })
     .join(' ');
 }
 
 /** Suma de los mínimos: desde ahí la tabla se desplaza en horizontal en vez de apretar columnas. */
-export function columnsMinWidth(cols: ColLike[]): number {
+export function columnsMinWidth(cols: ColLike[], availablePx?: number): number {
+  const compact = !!availablePx && columnsMinWidth(cols) > availablePx;
   return cols.reduce((sum, c, i) => {
     const w = widthOf(c);
-    if (FR.test(w)) return sum + minFor(c, i);
+    if (FR.test(w)) return sum + minFor(c, i, compact);
     const fixed = toPx(w);
     if (fixed != null) return sum + fixed;
     const mm = /^minmax\(\s*([^,]+),/.exec(w);
@@ -123,6 +127,8 @@ export interface ColumnMeasure {
   headerPx: number;
   /** Ancho max-content de la celda más ancha (cuerpo y totales) en px. */
   contentPx: number;
+  /** Ancho min-content (palabra más larga, con padding) de las celdas en px; 0 si no se midió. */
+  minContentPx?: number;
 }
 
 /** Tipos que nunca se parten: su mínimo es su contenido. */
@@ -165,7 +171,17 @@ function fixedMinPx(w: string): number {
 /** Fracción del crecimiento que reciben las columnas cortas frente al texto largo. */
 const SHORT_GROWTH = 0.25;
 
-export function measuredTemplate(cols: ColumnMeasure[]): { template: string; minWidth: number } {
+export function measuredTemplate(cols: ColumnMeasure[], availablePx?: number): { template: string; minWidth: number } {
+  const loose = buildTemplate(cols, false);
+  // Si no cabe, el texto (no números/fechas/estado) puede partirse en varias líneas antes de recurrir al scroll horizontal.
+  if (availablePx && loose.minWidth > availablePx) {
+    const tight = buildTemplate(cols, true);
+    if (tight.minWidth < loose.minWidth) return tight;
+  }
+  return loose;
+}
+
+function buildTemplate(cols: ColumnMeasure[], wrapText: boolean): { template: string; minWidth: number } {
   let minWidth = 0;
   const tracks = cols.map((c, i) => {
     const type = c.type ?? 'text';
@@ -176,15 +192,28 @@ export function measuredTemplate(cols: ColumnMeasure[]): { template: string; min
     }
     const header = Math.ceil(Math.max(c.headerPx, headerMinPx(c.header)));
     const content = Math.ceil(Math.max(c.contentPx, header));
-    const typeFloor = i === 0 && type === 'text' ? 0 : TYPE_MIN[type];
+    // En modo ajustado las columnas cortas bajan hasta su contenido real (sin el mínimo por tipo).
+    const typeFloor = wrapText || (i === 0 && type === 'text') ? 0 : TYPE_MIN[type];
     if (type === 'actions') {
       const w = Math.max(content, 48);
       minWidth += w;
       return `${w}px`;
     }
+    // El texto puede partirse por palabras: su mínimo es la palabra más larga (nunca corta códigos ni palabras).
+    if (wrapText && !SHORT_TYPES.includes(type) && (c.minContentPx ?? 0) > 0) {
+      // Nunca más que el mínimo normal del texto largo (celdas con imagen o flex miden min-content alto).
+      const min = Math.min(content, Math.max(header, LONG_TEXT_MIN_PX), Math.max(header, Math.ceil(c.minContentPx ?? 0), TYPE_MIN.text));
+      const weight = Math.max(1, Math.min(content, LONG_TEXT_CAP_PX) / LONG_WEIGHT_UNIT);
+      minWidth += min;
+      return `minmax(${min}px,${fmtFr(weight)})`;
+    }
     const short = SHORT_TYPES.includes(type) || content - CELL_PADDING_X <= SHORT_TEXT_PX;
     if (short) {
-      const min = Math.max(content, typeFloor);
+      // Ajustado: una celda corta cuyo contenido envuelve sin partir números (valor + etiqueta) baja a ese ancho.
+      const wrapsTo = wrapText && SHORT_TYPES.includes(type) && (c.minContentPx ?? 0) > 0
+        ? Math.max(header, Math.ceil(c.minContentPx ?? 0))
+        : content;
+      const min = Math.max(Math.min(content, wrapsTo), typeFloor);
       minWidth += min;
       // Las columnas cortas casi no crecen: el espacio sobrante va al texto largo.
       return `minmax(${min}px,${fmtFr(Math.max(0.1, (content / LONG_WEIGHT_UNIT) * SHORT_GROWTH))})`;

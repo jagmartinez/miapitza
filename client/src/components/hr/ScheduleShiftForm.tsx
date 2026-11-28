@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { SingleValue } from './HrOptionSelect';
 import { Clock3 } from 'lucide-react';
-import { Button, DateInput, Field, FormGrid, FormSection, Input, Tabs, Textarea } from '@/ui';
+import { AppSelect, Button, DateInput, Field, FormGrid, FormSection, Input, Tabs, Textarea } from '@/ui';
 import styles from './hrForm.module.css';
 import Select from './HrOptionSelect';
 import { HrModalFormActions } from './HrModalFormShell';
@@ -32,6 +32,32 @@ interface ScheduleShiftFormProps {
     onConfigureTemplates?: () => void;
     onRetryTemplates?: () => void;
     onSubmit: (shift: HrScheduleShiftInput) => Promise<void> | void;
+    /**
+     * Búsqueda de colaboradores en el servidor (miles de empleados). Si se
+     * omite, el selector usa la lista `users` ya cargada.
+     */
+    searchUsers?: (q: string) => Promise<HrUserSummary[]>;
+}
+
+/** Espera tras la última tecla antes de buscar colaboradores en el servidor. */
+const USER_SEARCH_DEBOUNCE_MS = 300;
+
+const userOptionLabel = (user: Pick<HrUserSummary, 'name' | 'username'>) => `${user.name} · @${user.username}`;
+
+const isSelectableUser = (user: HrUserSummary) =>
+    user.status !== 'INACTIVE' &&
+    user.employee?.status !== 'INACTIVE' &&
+    user.employee?.status !== 'TERMINATED';
+
+function selectedUserOption(
+    users: HrUserSummary[],
+    shift?: HrScheduleShift | null,
+    initialAssignment?: ScheduleShiftFormProps['initialAssignment'],
+): Option | null {
+    const userId = shift?.userId ?? initialAssignment?.userId;
+    if (!userId) return null;
+    const user = (shift?.user && shift.user.id === userId ? shift.user : null) ?? users.find((candidate) => candidate.id === userId);
+    return { value: String(userId), label: user ? userOptionLabel(user) : `Usuario #${userId}` };
 }
 
 function stateFor(
@@ -74,7 +100,15 @@ export default function ScheduleShiftForm({
     onConfigureTemplates,
     onRetryTemplates,
     onSubmit,
+    searchUsers,
 }: ScheduleShiftFormProps) {
+    const userInputId = useId();
+    const [selectedUser, setSelectedUser] = useState<Option | null>(() => selectedUserOption(users, shift, initialAssignment));
+    const loadUserOptions = useCallback(async (q: string): Promise<Option[]> => {
+        if (!searchUsers) return [];
+        const found = await searchUsers(q);
+        return found.filter(isSelectableUser).map((user) => ({ value: String(user.id), label: userOptionLabel(user) }));
+    }, [searchUsers]);
     const contextualCreate = !shift && Boolean(initialAssignment);
     const formRef = useRef<HTMLFormElement>(null);
     const [form, setForm] = useState(() => stateFor(weekStart, shift, initialAssignment));
@@ -83,8 +117,11 @@ export default function ScheduleShiftForm({
 
     useEffect(() => {
         setForm(stateFor(weekStart, shift, initialAssignment));
+        setSelectedUser(selectedUserOption(users, shift, initialAssignment));
         setError(null);
         setActiveTab(contextualCreate ? 'schedule' : 'assignment');
+        // `users` solo aporta la etiqueta inicial; no debe reiniciar el formulario al recargar la página.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [contextualCreate, initialAssignment, shift, weekStart]);
 
     const activeTemplates = useMemo(() => templates.filter((template) => template.active !== false), [templates]);
@@ -218,19 +255,34 @@ export default function ScheduleShiftForm({
                         isClearable
                     />
                 )}
-                <Select<Option>
-                    label="Usuario"
-                    options={users.filter((user) =>
-                        user.status !== 'INACTIVE' &&
-                        user.employee?.status !== 'INACTIVE' &&
-                        user.employee?.status !== 'TERMINATED'
-                    ).map((user) => ({ value: String(user.id), label: `${user.name} · @${user.username}` }))}
-                    value={users.find((user) => String(user.id) === form.userId)
-                        ? { value: form.userId, label: `${users.find((user) => String(user.id) === form.userId)!.name} · @${users.find((user) => String(user.id) === form.userId)!.username}` }
-                        : null}
-                    onChange={(option: SingleValue<Option>) => update('userId', option?.value ?? '')}
-                    isSearchable
-                />
+                {searchUsers ? (
+                    <Field label="Usuario" htmlFor={userInputId}>
+                        <AppSelect<string>
+                            kind="async"
+                            inputId={userInputId}
+                            // AppSelect async: defaultOptions (primeras coincidencias al abrir) y debounce explícito.
+                            loadOptions={loadUserOptions}
+                            debounceMs={USER_SEARCH_DEBOUNCE_MS}
+                            value={selectedUser}
+                            onChange={(option) => {
+                                setSelectedUser(option ? { value: option.value, label: option.label } : null);
+                                update('userId', option?.value ?? '');
+                            }}
+                            placeholder="Buscar por nombre, usuario o código"
+                            noOptionsText="Sin colaboradores que coincidan"
+                        />
+                    </Field>
+                ) : (
+                    <Select<Option>
+                        label="Usuario"
+                        options={users.filter(isSelectableUser).map((user) => ({ value: String(user.id), label: userOptionLabel(user) }))}
+                        value={users.find((user) => String(user.id) === form.userId)
+                            ? { value: form.userId, label: userOptionLabel(users.find((user) => String(user.id) === form.userId)!) }
+                            : null}
+                        onChange={(option: SingleValue<Option>) => update('userId', option?.value ?? '')}
+                        isSearchable
+                    />
+                )}
                     <Select<Option>
                         label="Sucursal"
                         options={branches.filter((branch) => branch.status !== 'INACTIVE').map((branch) => ({ value: String(branch.id), label: branch.name }))}
@@ -250,13 +302,8 @@ export default function ScheduleShiftForm({
                 {activeTab === 'schedule' && <section role={contextualCreate ? undefined : 'tabpanel'} aria-label="Jornada">
                 {contextualCreate ? (
                     templateLoadError ? (
-                        <div className={`${styles.alertDanger} ${styles.actions}`} role="alert">
+                        <div className={styles.alertDanger} role="alert">
                             <span>{templateLoadError}</span>
-                            {onRetryTemplates && (
-                                <Button type="button" variant="ghost" onClick={onRetryTemplates}>
-                                    Reintentar jornadas
-                                </Button>
-                            )}
                         </div>
                     ) : compatibleTemplates.length > 0 ? (
                         <Select<Option>
@@ -278,11 +325,6 @@ export default function ScheduleShiftForm({
                         <div className={`${styles.alertInfo} ${styles.actions}`} role="status">
                             <Clock3 size={16} aria-hidden="true" />
                             <span>No hay jornadas activas compatibles con la sucursal y el puesto de este trabajador.</span>
-                            {onConfigureTemplates && (
-                                <Button type="button" variant="secondary" onClick={onConfigureTemplates}>
-                                    Configurar jornadas
-                                </Button>
-                            )}
                         </div>
                     )
                 ) : <FormSection title="Jornada">
@@ -308,6 +350,13 @@ export default function ScheduleShiftForm({
                 </section>}
               </div>
               <HrModalFormActions formRef={formRef}>
+                {/* Acciones secundarias de la jornada también en el pie: nunca botones dentro del cuerpo. */}
+                {contextualCreate && templateLoadError && onRetryTemplates && (
+                    <Button type="button" variant="ghost" onClick={onRetryTemplates} disabled={saving}>Reintentar jornadas</Button>
+                )}
+                {contextualCreate && !templateLoadError && compatibleTemplates.length === 0 && onConfigureTemplates && (
+                    <Button type="button" variant="ghost" onClick={onConfigureTemplates} disabled={saving}>Configurar jornadas</Button>
+                )}
                 <Button type="button" variant="ghost" onClick={onCancel} disabled={saving}>Cancelar</Button>
                 {!contextualCreate && activeTab === 'assignment'
                     ? <Button variant="primary" type="button" onClick={(event) => {

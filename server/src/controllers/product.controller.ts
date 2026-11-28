@@ -1,7 +1,15 @@
 import { Request, Response, NextFunction } from 'express';
-import { ProductService } from '../services/product.service';
+import { ProductService, type ProductTypeValue } from '../services/product.service';
 import { getErrorMessage } from '../utils/error';
+import { buildPagination, parsePagination, sendPaged } from '../utils/pagination';
 import { resolveBranchScope, BranchScopeError } from '../utils/branch-scope';
+
+const PRODUCT_TYPES = ['INGREDIENT', 'PRODUCT_FOR_SALE', 'BOTH', 'INTERMEDIATE', 'PACKAGING'] as const;
+
+function firstQueryValue(value: unknown): string | undefined {
+    const v = Array.isArray(value) ? value[0] : value;
+    return typeof v === 'string' ? v : undefined;
+}
 
 export class ProductController {
 
@@ -15,10 +23,30 @@ export class ProductController {
             filters.branchId = resolveBranchScope(req.user!, requestedBranch);
 
             if (req.query.type) {
-                const t = req.query.type as string;
-                if (t === 'INGREDIENT' || t === 'PRODUCT_FOR_SALE' || t === 'BOTH' || t === 'INTERMEDIATE' || t === 'PACKAGING') {
-                    filters.type = t;
-                }
+                // Uno o varios tipos separados por coma (?type=INGREDIENT,BOTH); valores desconocidos se ignoran.
+                const types = String(req.query.type)
+                    .split(',')
+                    .map((t) => t.trim())
+                    .filter((t): t is ProductTypeValue => (PRODUCT_TYPES as readonly string[]).includes(t));
+                if (types.length === 1) filters.type = types[0];
+                else if (types.length > 1) filters.types = Array.from(new Set(types));
+            }
+
+            // Búsqueda server-side por nombre o SKU: ?search= o ?q=.
+            const rawSearch = firstQueryValue(req.query.search) ?? firstQueryValue(req.query.q);
+            if (rawSearch && rawSearch.trim()) filters.search = rawSearch.trim().slice(0, 100);
+
+            if (req.query.warehouseId) {
+                const w = parseInt(String(firstQueryValue(req.query.warehouseId)), 10);
+                if (Number.isFinite(w) && w > 0) filters.warehouseId = w;
+            }
+
+            if (req.query.ids) {
+                const ids = String(req.query.ids)
+                    .split(',')
+                    .map((v) => parseInt(v.trim(), 10))
+                    .filter((n) => Number.isFinite(n) && n > 0);
+                if (ids.length > 0) filters.ids = Array.from(new Set(ids)).slice(0, 500);
             }
 
             if (req.query.categoryId) {
@@ -38,6 +66,7 @@ export class ProductController {
 
             if (req.query.page) filters.page = parseInt(req.query.page as string);
             if (req.query.limit) filters.limit = parseInt(req.query.limit as string);
+            else if (req.query.pageSize) filters.limit = parseInt(req.query.pageSize as string);
 
             const result = await ProductService.getAll(companyId, filters);
             res.json({
@@ -70,10 +99,13 @@ export class ProductController {
             const companyId = req.user!.companyId;
             const requestedBranch = req.query.branchId ? parseInt(req.query.branchId as string) : undefined;
             const branchId = resolveBranchScope(req.user!, requestedBranch);
-            const page = req.query.page ? parseInt(req.query.page as string) : undefined;
-            const limit = req.query.limit ? parseInt(req.query.limit as string) : undefined;
-
-            const products = await ProductService.getLowStock(companyId, branchId, page, limit);
+            // Opt-in: con page/limit/pageSize pagina en la base de datos y agrega `pagination`.
+            const pg = parsePagination(req.query as Record<string, unknown>, { defaultLimit: 25, maxLimit: 500 });
+            if (pg) {
+                const { items, total } = await ProductService.getLowStockPaged(companyId, pg, branchId);
+                return sendPaged(res, items, buildPagination(pg.page, pg.limit, total));
+            }
+            const products = await ProductService.getLowStock(companyId, branchId);
 
             res.json({
                 success: true,

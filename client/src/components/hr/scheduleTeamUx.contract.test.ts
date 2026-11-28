@@ -13,7 +13,10 @@ const styles = read('../../pages/hr/schedule.css');
 
 describe('team schedule planning UX', () => {
     it('uses schedule-scoped minimal lookups and keeps read separate from manage/publish', () => {
-        expect(schedulePage).toContain('scheduleClient.getScheduleLookups(weekStart)');
+        expect(schedulePage).toContain('scheduleClient.getScheduleLookups(weekStart, { includeUsers: false })');
+        expect(schedulePage).toContain('scheduleClient.searchScheduleUsers(');
+        expect(schedulePage).toContain('searchUsers={searchShiftUsers}');
+        expect(schedulePage).not.toContain('users={lookups.users');
         expect(schedulePage).not.toContain('hrClient.getOrganization');
         expect(schedulePage).toContain("hasPermission(user, 'hr.schedule.manage'");
         expect(schedulePage).toContain("hasPermission(user, 'hr.schedule.publish'");

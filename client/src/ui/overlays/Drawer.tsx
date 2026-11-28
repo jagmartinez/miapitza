@@ -13,18 +13,26 @@ export function Drawer({
   onClose,
   title,
   width = 'md',
+  side = 'right',
   footer,
   footerStart,
+  header,
+  className,
   children,
 }: {
   isOpen: boolean;
   onClose(): void;
   title: string;
   width?: 'sm' | 'md' | 'lg';
+  /** Lado desde el que se abre (por defecto derecha; la navegación usa izquierda). */
+  side?: 'left' | 'right';
   /** Acciones del pie, alineadas a la derecha (Cancelar, Aplicar/Guardar). Como función recibe requestClose. */
   footer?: FooterSlot;
   /** Acciones secundarias del pie, a la izquierda (p. ej. «Limpiar filtros»). */
   footerStart?: FooterSlot;
+  /** Contenido propio del encabezado (en lugar del título); el título queda como nombre accesible. */
+  header?: ReactNode;
+  className?: string;
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -33,10 +41,17 @@ export function Drawer({
   const api = { requestClose: onClose };
   const slot = (s: FooterSlot) => (typeof s === 'function' ? s(api) : s);
   return createPortal(
-    <div className="ui-overlay ui-overlay--drawer" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <aside ref={ref} className={`ui-drawer ui-drawer--${width}`} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1}>
+    <div className={`ui-overlay ui-overlay--drawer${side === 'left' ? ' ui-overlay--drawer-left' : ''}`} onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <aside
+        ref={ref}
+        className={`ui-drawer ui-drawer--${width}${className ? ` ${className}` : ''}`}
+        role="dialog"
+        aria-modal="true"
+        {...(header ? { 'aria-label': title } : { 'aria-labelledby': titleId })}
+        tabIndex={-1}
+      >
         <header className="ui-drawer__header">
-          <h2 id={titleId} className="ui-drawer__title">{title}</h2>
+          {header ?? <h2 id={titleId} className="ui-drawer__title">{title}</h2>}
           <IconButton icon={X} label="Cerrar" onClick={onClose} />
         </header>
         <div className="ui-drawer__body">{children}</div>

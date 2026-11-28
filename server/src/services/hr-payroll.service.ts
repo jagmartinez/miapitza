@@ -566,7 +566,7 @@ async function idempotent<T>(companyId: number, keyValue: string, operation: str
 
 function paging(input: InputMap) {
     const page = Math.max(1, Number(input.page) || 1);
-    const pageSize = Math.min(100, Math.max(1, Number(input.limit) || 25));
+    const pageSize = Math.min(100, Math.max(1, Number(input.limit ?? input.pageSize) || 25));
     return { page, pageSize, skip: (page - 1) * pageSize };
 }
 
@@ -2481,8 +2481,47 @@ async function assertRegularPaymentOrder(tx: Prisma.TransactionClient, input: {
 export class PayrollRunService {
     static async list(companyId: number, kind: PayrollRunKind, filters: InputMap) {
         const p = paging(filters);
-        const where: Prisma.PayrollRunWhereInput = { companyId, kind, status: filters.status || undefined, periodId: filters.periodId ? Number(filters.periodId) : undefined, year: filters.year ? Number(filters.year) : undefined };
-        const [items, total] = await Promise.all([prisma.payrollRun.findMany({ where, include: runInclude, orderBy: { createdAt: 'desc' }, skip: p.skip, take: p.pageSize }), prisma.payrollRun.count({ where })]);
+        const where: Prisma.PayrollRunWhereInput & { OR?: Prisma.PayrollRunWhereInput[] } = { companyId, kind, status: (filters.status || undefined) as PayrollRunStatus | undefined, periodId: filters.periodId ? Number(filters.periodId) : undefined, year: filters.year ? Number(filters.year) : undefined };
+        // createdBefore: corridas creadas antes de un instante (p. ej. la corrida anterior para comparar netos).
+        const createdBefore = typeof filters.createdBefore === 'string' ? new Date(filters.createdBefore) : null;
+        if (createdBefore && !Number.isNaN(createdBefore.getTime())) where.createdAt = { lt: createdBefore };
+        // search (o q): código de la corrida, código del periodo o año exacto.
+        const rawTerm = [filters.search, filters.q].find(value => typeof value === 'string' && value.trim());
+        const term = typeof rawTerm === 'string' ? rawTerm.trim().slice(0, 100) : '';
+        if (term) {
+            where.OR = [
+                { code: { contains: term } },
+                { period: { is: { code: { contains: term } } } },
+                ...(/^\d{4}$/.test(term) ? [{ year: Number(term) }] : []),
+            ];
+            // Aguinaldo muestra "Aguinaldo <año>" en la columna Periodo: extrae el año de un término más largo.
+            const longYear = kind === 'AGUINALDO' && !/^\d{4}$/.test(term) ? term.match(/(?:^|\D)(\d{4})(?!\d)/) : null;
+            if (longYear) where.OR.push({ year: Number(longYear[1]) });
+            // Fechas visibles (pago, corte, rango del periodo): YYYY-MM o YYYY-MM-DD.
+            const dm = term.match(/^(\d{4})-(\d{2})(?:-(\d{2}))?$/);
+            if (dm) {
+                const y = Number(dm[1]); const m = Number(dm[2]) - 1;
+                const from = dm[3] ? new Date(Date.UTC(y, m, Number(dm[3]))) : new Date(Date.UTC(y, m, 1));
+                const to = dm[3] ? new Date(Date.UTC(y, m, Number(dm[3]) + 1)) : new Date(Date.UTC(y, m + 1, 1));
+                if (!Number.isNaN(from.getTime()) && m >= 0 && m < 12) {
+                    const range = { gte: from, lt: to };
+                    where.OR.push(
+                        { cutoffDate: range },
+                        { period: { is: { payDate: range } } },
+                        { period: { is: { dateFrom: range } } },
+                        { period: { is: { dateTo: range } } },
+                    );
+                }
+            }
+        }
+        // excludeStatus: lista separada por comas de estados a omitir (p. ej. VOID,DRAFT para la corrida anterior comparable).
+        const excluded = String(filters.excludeStatus ?? '').split(',').map(v => v.trim()).filter(v => ['DRAFT', 'CALCULATED', 'REVIEW', 'APPROVED', 'PAID', 'VOID'].includes(v)) as PayrollRunStatus[];
+        if (excluded.length) {
+            if (filters.status) {
+                if (excluded.includes(String(filters.status) as PayrollRunStatus)) where.status = { in: [] };
+            } else where.status = { notIn: excluded };
+        }
+        const [items, total] = await Promise.all([prisma.payrollRun.findMany({ where, include: runInclude, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], skip: p.skip, take: p.pageSize }), prisma.payrollRun.count({ where })]);
         const ids = items.map(item => item.id);
         const blocking = ids.length ? await prisma.payrollAnomaly.groupBy({ by: ['runId'], where: { companyId, runId: { in: ids }, blocking: true, resolvedAt: null }, _count: { _all: true } }) : [];
         return { items: items.map(item => presentRun({ ...item, blockingAnomalyCount: blocking.find(value => value.runId === item.id)?._count._all ?? 0 })), pagination: { page: p.page, pageSize: p.pageSize, total, totalPages: Math.ceil(total / p.pageSize) } };
@@ -3072,7 +3111,7 @@ export function buildPayrollReceiptPdfModel(receipt: PayrollReceiptPdfInput): Pa
 export class PayrollReceiptService {
     static async myList(companyId: number, userId: number, filters: InputMap) {
         const p = paging(filters); const where: Prisma.PayrollReceiptWhereInput = { companyId, userId, status: 'PUBLISHED', payDate: { gte: filters.dateFrom ? dateValue(filters.dateFrom, 'dateFrom') : undefined, lte: filters.dateTo ? dateValue(filters.dateTo, 'dateTo') : undefined } };
-        const [items, total] = await Promise.all([prisma.payrollReceipt.findMany({ where, orderBy: { payDate: 'desc' }, skip: p.skip, take: p.pageSize }), prisma.payrollReceipt.count({ where })]);
+        const [items, total] = await Promise.all([prisma.payrollReceipt.findMany({ where, orderBy: [{ payDate: 'desc' }, { id: 'desc' }], skip: p.skip, take: p.pageSize }), prisma.payrollReceipt.count({ where })]);
         return { items: serialize(items), pagination: { page: p.page, pageSize: p.pageSize, total, totalPages: Math.ceil(total / p.pageSize) } };
     }
 

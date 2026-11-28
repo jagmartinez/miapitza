@@ -27,6 +27,7 @@ import type {
 } from '../types';
 import './Tables.css';
 import TableMap, { type FloorPlanDraft } from '../components/TableMap';
+import { useHideShellNav } from '../components/Layout';
 import { resolveTablePresentationState } from '../utils/tablePresentation';
 import { TABLE_TILE_LEGEND, tableTileState } from '../utils/tableTileState';
 import {
@@ -143,6 +144,8 @@ export default function Tables() {
         } catch { return 'tiles'; }
     });
     const showMap = view !== 'list';
+    // En vista Plano el lienzo usa todo el ancho: el riel de navegación se oculta (vuelve al cambiar de vista o salir).
+    useHideShellNav(view === 'plan');
     const [zoneFilter, setZoneFilter] = useState<string>('ALL');
     const [openOrders, setOpenOrders] = useState<Order[] | null>(null);
     const [openOrdersFailed, setOpenOrdersFailed] = useState(false);
@@ -341,8 +344,11 @@ export default function Tables() {
         const requestId = ++tableOrderRequestRef.current;
         setLoadingTableOrders(true);
         try {
+            // Filtro en servidor: solo cuentas abiertas de esta mesa (no depende del límite por defecto de 50).
             const response = await ordersAPI.getAll({
                 tableId: table.id,
+                openAccount: 'true',
+                limit: 200,
             });
             const active = response.data.data.filter((order: Order) =>
                 doesOrderRemainVisibleAtTable(order)

@@ -78,6 +78,8 @@ describe('Orders (design system)', () => {
         render(<Orders />);
         await userEvent.click(await screen.findByText('#7'));
         expect(await screen.findByRole('dialog')).toBeInTheDocument();
-        expect(screen.getByRole('tab', { name: /Productos/ })).toBeInTheDocument();
+        expect(screen.queryByRole('tab', { name: /Productos/ })).toBeNull();
+        expect(screen.getByRole('table', { name: 'Productos de la orden' })).toBeInTheDocument();
+        expect(screen.getByLabelText('Totales')).toBeInTheDocument();
     });
 });

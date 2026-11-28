@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type MutableRefObject } from 'react';
 import { Plus, Trash2, Route } from 'lucide-react';
-import api, { categoriesAPI, productsAPI } from '../services/api';
+import api, { categoriesAPI } from '../services/api';
+import ProductAsyncSelect from './ProductAsyncSelect';
 import { AppSelect, Button, IconButton, Skeleton } from '@/ui';
 import s from './BranchWarehouseRoutes.module.css';
 import { getApiErrorMessage } from '../utils/apiError';
@@ -48,7 +49,6 @@ const toDrafts = (rows: RouteRow[]): WarehouseRouteDraft[] => rows.map((row) => 
 export default function BranchWarehouseRoutes({ branchId, warehouses, canEdit, controllerRef }: Props) {
     const [drafts, setDrafts] = useState<WarehouseRouteDraft[]>([]);
     const [categories, setCategories] = useState<Option[]>([]);
-    const [products, setProducts] = useState<Option[]>([]);
     const [loading, setLoading] = useState(true);
     const [message, setMessage] = useState<{ type: 'error' | 'ok'; text: string } | null>(null);
     const [dirty, setDirty] = useState(false);
@@ -64,17 +64,15 @@ export default function BranchWarehouseRoutes({ branchId, warehouses, canEdit, c
         setLoading(true);
         setMessage(null);
         try {
-            const [routesRes, categoriesRes, productsRes] = await Promise.all([
+            // Los productos se buscan en el servidor (ProductAsyncSelect), sin cargar el catálogo.
+            const [routesRes, categoriesRes] = await Promise.all([
                 api.get(`/branches/${branchId}/warehouse-routes`),
                 categoriesAPI.getAll(),
-                productsAPI.getAll({ active: true, limit: 500 }),
             ]);
             setDrafts(toDrafts((routesRes.data?.data ?? []) as RouteRow[]));
             setCategories(((categoriesRes.data?.data ?? []) as Array<{ id: number; name: string; showInInventory?: boolean }>)
                 .filter((category) => category.showInInventory !== false)
                 .map((category) => ({ value: category.id, label: category.name })));
-            setProducts(((productsRes.data?.data ?? []) as Array<{ id: number; name: string; sku?: string | null }>)
-                .map((product) => ({ value: product.id, label: product.sku ? `${product.name} (${product.sku})` : product.name })));
             setDirty(false);
         } catch (error) {
             setMessage({ type: 'error', text: getApiErrorMessage(error, 'No se pudieron cargar las rutas de bodega') });
@@ -147,7 +145,6 @@ export default function BranchWarehouseRoutes({ branchId, warehouses, canEdit, c
                     ) : (
                         <ul className={s.rules}>
                             {drafts.map((draft, index) => {
-                                const targets = draft.kind === 'PRODUCT' ? products : categories;
                                 return (
                                     <li key={draft.key} className={s.rule}>
                                         <AppSelect<'CATEGORY' | 'PRODUCT'>
@@ -159,14 +156,25 @@ export default function BranchWarehouseRoutes({ branchId, warehouses, canEdit, c
                                             isSearchable={false}
                                             isDisabled={!canEdit}
                                         />
-                                        <AppSelect<number>
-                                            aria-label={`${draft.kind === 'PRODUCT' ? 'Producto' : 'Categoría'} de la regla ${index + 1}`}
-                                            placeholder={draft.kind === 'PRODUCT' ? 'Producto…' : 'Categoría…'}
-                                            options={targets}
-                                            value={targets.find((option) => option.value === draft.targetId)?.value ?? null}
-                                            onChange={(value) => update(draft.key, { targetId: value ?? null })}
-                                            isDisabled={!canEdit}
-                                        />
+                                        {draft.kind === 'PRODUCT' ? (
+                                            <ProductAsyncSelect
+                                                aria-label={`Producto de la regla ${index + 1}`}
+                                                placeholder="Producto…"
+                                                formatLabel={(product) => product.sku ? `${product.name} (${product.sku})` : product.name}
+                                                value={draft.targetId ?? null}
+                                                onChange={(id) => update(draft.key, { targetId: id })}
+                                                isDisabled={!canEdit}
+                                            />
+                                        ) : (
+                                            <AppSelect<number>
+                                                aria-label={`Categoría de la regla ${index + 1}`}
+                                                placeholder="Categoría…"
+                                                options={categories}
+                                                value={categories.find((option) => option.value === draft.targetId)?.value ?? null}
+                                                onChange={(value) => update(draft.key, { targetId: value ?? null })}
+                                                isDisabled={!canEdit}
+                                            />
+                                        )}
                                         <AppSelect<number>
                                             aria-label={`Bodega de la regla ${index + 1}`}
                                             placeholder="Bodega…"

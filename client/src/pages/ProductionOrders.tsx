@@ -1,10 +1,13 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
-import { productionOrdersAPI, productsAPI, warehousesAPI, branchesAPI } from '../services/api';
+import { productionOrdersAPI, warehousesAPI, branchesAPI } from '../services/api';
 import {
     AppSelect, Badge, Button, Checkbox, ConfirmDialog, DataTable, DateInput, EmptyState, Field, FormGrid, FormSection, FullScreenModal, IconButton, Input,
     PageContent, PageHeader, Skeleton, TableToolbar, Tabs, Textarea, formatNumber, formatPercent,
     type Column, type Opt, type Tone, LoadErrorState, Tooltip,
 } from '@/ui';
+import { usePagedQuery } from '../hooks/usePagedQuery';
+import { fetchProductionOrdersPage, type ProductionOrderCounts } from '../services/productionPaged';
+import ProductAsyncSelect from '../components/ProductAsyncSelect';
 import { useCurrency } from '../hooks/useCurrency';
 import { useAuth } from '../hooks/useAuth';
 import { useAppToast } from '../context/ToastContext';
@@ -14,12 +17,12 @@ import {
     AlertTriangle, Save, Info, Search
 } from 'lucide-react';
 import type {
-    ProductionOrder, ProductionOrderItem, ProductionOrderStatus, ProductionPreview, ProductionRequirementLine, Product, Warehouse, Branch
+    ProductionOrder, ProductionOrderItem, ProductionOrderStatus, ProductionPreview, ProductionRequirementLine, Product, ProductType, Warehouse, Branch
 } from '../types';
 import { costVariationOf } from './productionOrderInsights';
 import s from './Production.module.css';
 
-const PRODUCIBLE_TYPES = ['INTERMEDIATE', 'PRODUCT_FOR_SALE', 'BOTH'];
+const PRODUCIBLE_TYPES: ProductType[] = ['INTERMEDIATE', 'PRODUCT_FOR_SALE', 'BOTH'];
 
 function errMsg(error: unknown, fallback: string): string {
     if (typeof error === 'object' && error !== null && 'response' in error) {
@@ -52,11 +55,6 @@ function formatDate(value?: string | null): string {
     return new Date(value).toLocaleDateString('es-ES', { day: '2-digit', month: 'short', year: 'numeric' });
 }
 
-/** Agrupa por receta; sin receta, por producto. */
-function recipeKey(order: ProductionOrder): string {
-    return order.recipeId ? `r${order.recipeId}` : `p${order.productId}`;
-}
-
 /** Rendimiento real (producido / planificado) solo para órdenes finalizadas. */
 function yieldPct(order: ProductionOrder): number | null {
     const planned = Number(order.plannedQuantity);
@@ -78,19 +76,27 @@ export default function ProductionOrders() {
     const isSuperAdmin = userRoleNames.includes('SUPERADMIN');
     const canOverrideNegativeStock = userRoleNames.some((role) => ['SUPERADMIN', 'ADMIN'].includes(role));
 
-    const [orders, setOrders] = useState<ProductionOrder[]>([]);
-    const [loading, setLoading] = useState(true);
-    const [loadError, setLoadError] = useState<string | null>(null);
-    const [formError, setFormError] = useState<string | null>(null);
+    const [formLoadError, setFormLoadError] = useState<string | null>(null);
     const [statusFilter, setStatusFilter] = useState('all');
-    const [searchQuery, setSearchQuery] = useState('');
     const [dateFrom, setDateFrom] = useState('');
     const [dateTo, setDateTo] = useState('');
-    const [recipeFilter, setRecipeFilter] = useState<string | null>(null);
+    const [productFilter, setProductFilter] = useState<number | null>(null);
+
+    // Lista paginada en servidor: búsqueda (q), estado, fechas y producto se filtran allá;
+    // los badges de las pestañas vienen de `counts` (conteo por estado del servidor).
+    const list = usePagedQuery<ProductionOrder>(fetchProductionOrdersPage, {
+        filters: {
+            status: statusFilter === 'all' ? undefined : statusFilter,
+            dateFrom,
+            dateTo,
+            productId: productFilter,
+        },
+    });
+    const loadOrders = list.reload;
+    const counts = list.extra?.counts as ProductionOrderCounts | undefined;
 
     // Create flow
     const [isSidebarOpen, setIsSidebarOpen] = useState(false);
-    const [products, setProducts] = useState<Product[]>([]);
     const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
     const [branches, setBranches] = useState<Branch[]>([]);
     const [createForm, setCreateForm] = useState({ productId: '', warehouseId: '', branchId: '', plannedQuantity: '1', notes: '' });
@@ -114,71 +120,22 @@ export default function ProductionOrders() {
     const [cancelReason, setCancelReason] = useState('');
     const [cancelling, setCancelling] = useState(false);
 
-    const loadOrders = useCallback(async () => {
-        setLoading(true);
-        setLoadError(null);
-        try {
-            const res = await productionOrdersAPI.getAll();
-            setOrders(Array.isArray(res.data.data) ? res.data.data : []);
-            setLoadError(null);
-        } catch (error) {
-            console.error('Error loading production orders:', error);
-            setOrders([]);
-            setLoadError(errMsg(error, 'No se pudieron cargar las órdenes de producción.') + ' Las órdenes no cargadas no entran en ningún total.');
-        } finally {
-            setLoading(false);
-        }
-    }, []);
-
     const loadFormDependencies = useCallback(async () => {
-        setFormError(null);
+        setFormLoadError(null);
         try {
-            const [prodRes, whRes, branchRes] = await Promise.all([
-                productsAPI.getAll({ limit: 1000, active: true }),
+            const [whRes, branchRes] = await Promise.all([
                 warehousesAPI.getAll(),
                 isSuperAdmin ? branchesAPI.getAll() : Promise.resolve(null),
             ]);
-            const allProducts: Product[] = Array.isArray(prodRes.data.data) ? prodRes.data.data : [];
-            setProducts(allProducts.filter((p) => PRODUCIBLE_TYPES.includes(p.type)));
             setWarehouses(Array.isArray(whRes.data.data) ? whRes.data.data : []);
             if (branchRes && Array.isArray(branchRes.data.data)) {
                 setBranches(branchRes.data.data);
             }
         } catch (error) {
             console.error('Error loading form dependencies:', error);
-            setFormError(errMsg(error, 'No se pudieron cargar los productos, almacenes o sucursales.'));
+            setFormLoadError(errMsg(error, 'No se pudieron cargar los almacenes o sucursales.'));
         }
     }, [isSuperAdmin]);
-
-    useEffect(() => {
-        void loadOrders();
-    }, [loadOrders]);
-
-    const filteredOrders = useMemo(() => {
-        const searchLower = searchQuery.toLowerCase().trim();
-        return orders.filter((order) => {
-            const matchesStatus = statusFilter === 'all' || order.status === statusFilter;
-            const matchesSearch = !searchLower ||
-                order.code?.toLowerCase().includes(searchLower) ||
-                order.product?.name?.toLowerCase().includes(searchLower) ||
-                order.product?.sku?.toLowerCase().includes(searchLower);
-            const day = (order.date ?? '').slice(0, 10);
-            const matchesDate = (!dateFrom || day >= dateFrom) && (!dateTo || day <= dateTo);
-            const matchesRecipe = !recipeFilter || recipeKey(order) === recipeFilter;
-            return matchesStatus && matchesSearch && matchesDate && matchesRecipe;
-        });
-    }, [orders, statusFilter, searchQuery, dateFrom, dateTo, recipeFilter]);
-
-    const recipeOptions = useMemo(() => {
-        const seen = new Map<string, string>();
-        for (const order of orders) {
-            const key = recipeKey(order);
-            if (key && !seen.has(key)) seen.set(key, order.recipe?.name ?? order.product?.name ?? key);
-        }
-        return [...seen.entries()]
-            .map(([value, label]) => ({ value, label }))
-            .sort((a, b) => a.label.localeCompare(b.label, 'es'));
-    }, [orders]);
 
     // ----- Create flow -----
     const handleOpenCreate = () => {
@@ -245,7 +202,7 @@ export default function ProductionOrders() {
             await productionOrdersAPI.create(payload);
             showSuccess('Orden de producción creada como borrador');
             setIsSidebarOpen(false);
-            void loadOrders();
+            loadOrders();
         } catch (error) {
             showError(errMsg(error, 'Error al crear la orden de producción'));
         } finally {
@@ -272,7 +229,7 @@ export default function ProductionOrders() {
         try {
             await productionOrdersAPI.setStatus(id, status);
             showSuccess('Estado actualizado');
-            await loadOrders();
+            loadOrders();
             if (detailOrder?.id === id) {
                 const res = await productionOrdersAPI.getById(id);
                 setDetailOrder(res.data.data as ProductionOrder);
@@ -318,7 +275,7 @@ export default function ProductionOrders() {
             });
             showSuccess('Producción finalizada e inventario actualizado');
             setFinishOrder(null);
-            void loadOrders();
+            loadOrders();
         } catch (error) {
             showError(errMsg(error, 'Error al finalizar la producción'));
         } finally {
@@ -348,7 +305,7 @@ export default function ProductionOrders() {
             showSuccess('Orden anulada');
             setCancelOrder(null);
             setCancelReason('');
-            void loadOrders();
+            loadOrders();
         } catch (error) {
             showError(errMsg(error, 'Error al anular la orden'));
         } finally {
@@ -360,10 +317,6 @@ export default function ProductionOrders() {
     const canCancel = (status: ProductionOrderStatus) => status !== 'CANCELLED';
     const unitOf = (item: { unit?: string | null; componentProduct?: { unit?: string } | null }) => item.unit ?? item.componentProduct?.unit ?? '';
 
-    const productOptions: Opt<string>[] = products.map((p) => ({
-        value: p.id.toString(),
-        label: p.sku ? `${p.name} (${p.sku})` : p.name,
-    }));
     const warehouseOptions: Opt<string>[] = warehouses.map((w) => ({
         value: w.id.toString(),
         label: w.branch?.name ? `${w.name} (${w.branch.name})` : w.name,
@@ -371,15 +324,6 @@ export default function ProductionOrders() {
     const branchOptions: Opt<string>[] = branches.map((b) => ({ value: b.id.toString(), label: b.name }));
 
     const signed = (value: number) => `${value > 0 ? '+' : value < 0 ? '-' : ''}${formatNumber(Math.abs(value))}`;
-
-    if (loading) {
-        return (
-            <PageContent>
-                <PageHeader title="Órdenes de producción" description="Produce intermedios y terminados consumiendo insumos del inventario" />
-                <div role="status" aria-label="Cargando órdenes…"><Skeleton height={240} /></div>
-            </PageContent>
-        );
-    }
 
     const columns: Column<ProductionOrder>[] = [
         { key: 'code', header: 'Código / fecha', render: (order) => <><span className={s.cellTitle}>{order.code}</span><span className={s.cellSub}>{formatDate(order.date)}</span></> },
@@ -549,7 +493,7 @@ export default function ProductionOrders() {
                 tabs={STATUS_FILTERS.map(({ value, label }) => ({
                     id: value,
                     label,
-                    badge: loadError ? undefined : value === 'all' ? orders.length : orders.filter((order) => order.status === value).length,
+                    badge: list.error || !counts ? undefined : counts[value as keyof ProductionOrderCounts] ?? 0,
                 }))}
             />
 
@@ -559,35 +503,31 @@ export default function ProductionOrders() {
                     aria-label="Buscar orden"
                     prefix={<Search size={14} aria-hidden="true" />}
                     placeholder="Buscar por código o producto..."
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
+                    value={list.search}
+                    onChange={(e) => list.setSearch(e.target.value)}
                 />
                 <DateInput aria-label="Desde" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} />
                 <DateInput aria-label="Hasta" value={dateTo} onChange={(e) => setDateTo(e.target.value)} />
-                <AppSelect
-                    aria-label="Filtrar por receta"
-                    options={recipeOptions}
-                    value={recipeFilter}
-                    onChange={setRecipeFilter}
-                    placeholder="Todas las recetas"
+                <ProductAsyncSelect
+                    aria-label="Filtrar por producto"
+                    type={PRODUCIBLE_TYPES}
+                    active={null}
+                    value={productFilter}
+                    onChange={(id) => setProductFilter(id)}
+                    placeholder="Todos los productos"
                     isClearable
                 />
             </TableToolbar>
 
-            {loadError ? (
-                <LoadErrorState message={loadError} onRetry={() => { void loadOrders(); }} />
-            ) : (
             <DataTable<ProductionOrder>
+                {...list.tableProps}
                 ariaLabel="Órdenes de producción"
                 columns={columns}
-                rows={filteredOrders}
                 rowKey={(order) => order.id}
-                resetKey={`${statusFilter}-${searchQuery}-${dateFrom}-${dateTo}-${recipeFilter}`}
                 footerLabel="Total finalizadas (página)"
                 onRowClick={(order) => void handleOpenDetail(order.id)}
                 empty={<EmptyState icon={Factory} title="No se encontraron órdenes de producción" />}
             />
-            )}
 
             <FullScreenModal
                 isOpen={isSidebarOpen}
@@ -603,15 +543,15 @@ export default function ProductionOrders() {
                 )}
             >
                 <div className={s.form}>
-                    {formError && <LoadErrorState message={formError} onRetry={() => void loadFormDependencies()} />}
+                    {formLoadError && <LoadErrorState message={formLoadError} onRetry={() => void loadFormDependencies()} />}
                     <FormSection title="Datos de la producción">
                         <FormGrid>
                             <Field label="Producto a producir" htmlFor="prod-product" required>
-                                <AppSelect<string>
+                                <ProductAsyncSelect
                                     inputId="prod-product"
-                                    options={productOptions}
-                                    value={createForm.productId || null}
-                                    onChange={(v) => setCreateForm((prev) => ({ ...prev, productId: v ?? '' }))}
+                                    type={PRODUCIBLE_TYPES}
+                                    value={createForm.productId ? Number(createForm.productId) : null}
+                                    onChange={(id) => setCreateForm((prev) => ({ ...prev, productId: id ? String(id) : '' }))}
                                     placeholder="Seleccione el producto (intermedio o terminado)"
                                 />
                             </Field>

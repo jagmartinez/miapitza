@@ -5,6 +5,8 @@ import { AppSelect, Badge, Button, DataTable, DateInput, EmptyState, Field, form
 import HrLoading from '../../components/hr/HrLoading';
 import HrModalFormShell, { HrModalFooterSlot } from '../../components/hr/HrModalFormShell';
 import { collectAllPages } from '../../components/hr/collectAllPages';
+import { hrCount, hrPaged, useHrCounts } from '../../components/hr/hrPaged';
+import { usePagedQuery } from '../../hooks/usePagedQuery';
 import PayrollComponentForm from '../../components/hr/PayrollComponentForm';
 import PayrollOnlineNotice from '../../components/hr/PayrollOnlineNotice';
 import PayrollOperationWorkspace from '../../components/hr/payroll-operation-workspace';
@@ -102,17 +104,15 @@ export default function PayrollManagement() {
   const [lookups, setLookups] = useState<HrOrganizationCatalogs>(EMPTY_LOOKUPS);
   const [rules, setRules] = useState<HrPayrollRuleVersion[]>([]);
   const [periods, setPeriods] = useState<HrPayrollPeriod[]>([]);
-  const [regularRuns, setRegularRuns] = useState<HrPayrollRun[]>([]);
-  const [aguinaldoRuns, setAguinaldoRuns] = useState<HrPayrollRun[]>([]);
   const [activeKind, setActiveKind] = useState<HrPayrollRunKind>('REGULAR');
   const [status, setStatus] = useState('');
-  const [searchQuery, setSearchQuery] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [workspaceLoading, setWorkspaceLoading] = useState(false);
   const [selected, setSelected] = useState<HrPayrollRunDetail | null>(null);
+  const [previousRun, setPreviousRun] = useState<HrPayrollRun | null>(null);
   const [selectedPaymentConcepts, setSelectedPaymentConcepts] = useState<HrPayrollPaymentConceptDefinition[]>([]);
   const [selectedIncomeTaxApplicability, setSelectedIncomeTaxApplicability] = useState<'APPLIES' | 'DOES_NOT_APPLY' | null>(null);
   const [createPanel, setCreatePanel] = useState<CreatePanel>(null);
@@ -124,23 +124,20 @@ export default function PayrollManagement() {
   const [searchParams, setSearchParams] = useSearchParams();
   const runParam = searchParams.get('corrida');
 
+  // Reglas y periodos se cargan completos a propósito: alimentan los selectores del formulario de
+  // corrida y el aviso "operationReady" (son catálogos cortos). Las corridas sí paginan en el servidor.
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [organization, ruleResult, periodResult, runResult, aguinaldoResult] = await Promise.all([
+      const [organization, ruleResult, periodResult] = await Promise.all([
         hrClient.getOrganization(),
         collectAllPages((page) => payrollClient.getRules({ page, limit: 100 })),
         collectAllPages((page) => payrollClient.getPeriods({ page, limit: 100 })),
-        collectAllPages((page) => payrollClient.getRuns('REGULAR', { page, limit: 100 })),
-        collectAllPages((page) => payrollClient.getRuns('AGUINALDO', { page, limit: 100 })),
       ]);
       setLookups(organization);
       setRules(ruleResult);
       setPeriods(periodResult);
-      setRegularRuns(runResult);
-      setAguinaldoRuns(aguinaldoResult);
-      setSelected((current) => current && [...runResult, ...aguinaldoResult].some((run) => run.id === current.id && run.kind === current.kind) ? current : null);
     } catch (loadError) {
       setError(getPayrollErrorMessage(loadError, 'No fue posible cargar nómina y aguinaldo.'));
     } finally {
@@ -150,16 +147,46 @@ export default function PayrollManagement() {
 
   useEffect(() => { void load(); }, [load]);
 
-  const openWorkspace = useCallback(async (run: HrPayrollRun) => {
+  // Corridas: paginación, búsqueda (código de corrida, código de periodo o año) y estado en el servidor.
+  const runFilters = { status: status || undefined };
+  const regularList = usePagedQuery<HrPayrollRun>(
+    (p) => payrollClient.getRuns('REGULAR', { ...runFilters, search: p.q, page: p.page, limit: p.limit }).then(hrPaged),
+    { filters: runFilters, enabled: activeKind === 'REGULAR' && !runParam },
+  );
+  const aguinaldoList = usePagedQuery<HrPayrollRun>(
+    (p) => payrollClient.getRuns('AGUINALDO', { ...runFilters, search: p.q, page: p.page, limit: p.limit }).then(hrPaged),
+    { filters: runFilters, enabled: activeKind === 'AGUINALDO' && !runParam },
+  );
+  const runList = activeKind === 'REGULAR' ? regularList : aguinaldoList;
+  const [countsTick, setCountsTick] = useState(0);
+  const counts = useHrCounts(
+    {
+      REGULAR: () => hrCount((q) => payrollClient.getRuns('REGULAR', q)),
+      AGUINALDO: () => hrCount((q) => payrollClient.getRuns('AGUINALDO', q)),
+    },
+    'runs',
+    countsTick,
+    !runParam
+  );
+  const refreshRuns = () => {
+    runList.reload();
+    setCountsTick((tick) => tick + 1);
+  };
+
+  const openWorkspace = useCallback(async (run: { kind: HrPayrollRunKind; id: number }) => {
     setWorkspaceLoading(true);
     try {
-      const [workspace, revisions] = await Promise.all([
-        payrollClient.getRunWorkspace(run.kind, run.id),
-        payrollClient.getRuleConfigurations(run.ruleVersionId),
+      const workspace = await payrollClient.getRunWorkspace(run.kind, run.id);
+      const [revisions, earlier] = await Promise.all([
+        payrollClient.getRuleConfigurations(workspace.ruleVersionId),
+        // Corrida anterior para comparar el neto: se pide al servidor en vez de buscarla en la lista visible.
+        payrollClient.getRuns(run.kind, { createdBefore: workspace.createdAt, excludeStatus: 'VOID,DRAFT', page: 1, limit: 1 })
+          .then((result) => result.items, () => [] as HrPayrollRun[]),
       ]);
       const configurationRevisionId = workspace.configurationRevisionId ?? workspace.ruleVersion?.activeConfigurationRevisionId;
       const configuration = revisions.find((revision) => revision.id === configurationRevisionId)?.configuration;
       setSelected(workspace);
+      setPreviousRun(earlier.find((item) => item.id !== workspace.id && item.totals) ?? null);
       setSelectedPaymentConcepts(configuration?.statutory.paymentConceptCatalog ?? []);
       setSelectedIncomeTaxApplicability(configuration?.statutory.companyTaxRegime.incomeTaxApplicability ?? null);
     } catch (workspaceError) {
@@ -170,25 +197,27 @@ export default function PayrollManagement() {
   }, [showError]);
 
   // The run detail is its own view, addressed by ?corrida=KIND-ID so the browser back button returns to the list.
-  const allRuns = useMemo(() => [...regularRuns, ...aguinaldoRuns], [aguinaldoRuns, regularRuns]);
   const targetRun = useMemo(() => {
     if (!runParam) return null;
     const [kind, idText] = runParam.split('-');
-    return allRuns.find((run) => run.kind === kind && run.id === Number(idText)) ?? null;
-  }, [allRuns, runParam]);
+    const id = Number(idText);
+    if ((kind !== 'REGULAR' && kind !== 'AGUINALDO') || !Number.isInteger(id) || id <= 0) return null;
+    return { kind: kind as HrPayrollRunKind, id };
+  }, [runParam]);
 
   useEffect(() => {
     if (!runParam) {
       openedRunKey.current = null;
       setSelected(null);
+      setPreviousRun(null);
       return;
     }
-    if (loading || error || workspaceLoading || !targetRun) return;
+    if (workspaceLoading || !targetRun) return;
     if (activeKind !== targetRun.kind) setActiveKind(targetRun.kind);
     if (openedRunKey.current === runParam) return;
     openedRunKey.current = runParam;
     void openWorkspace(targetRun);
-  }, [activeKind, error, loading, openWorkspace, runParam, targetRun, workspaceLoading]);
+  }, [activeKind, openWorkspace, runParam, targetRun, workspaceLoading]);
 
   const openRun = (run: HrPayrollRun) => {
     setSearchParams((params) => { params.set('corrida', `${run.kind}-${run.id}`); return params; });
@@ -197,16 +226,8 @@ export default function PayrollManagement() {
     setSearchParams((params) => { params.delete('corrida'); return params; });
   };
 
-  const previousRun = useMemo(() => {
-    if (!selected) return null;
-    const pool = selected.kind === 'REGULAR' ? regularRuns : aguinaldoRuns;
-    return pool
-      .filter((run) => run.id !== selected.id && run.status !== 'VOID' && run.totals && new Date(run.createdAt) < new Date(selected.createdAt))
-      .sort((left, right) => new Date(right.createdAt).getTime() - new Date(left.createdAt).getTime())[0] ?? null;
-  }, [aguinaldoRuns, regularRuns, selected]);
-
   const refreshWorkspace = async (run: HrPayrollRun) => {
-    await load();
+    refreshRuns();
     await openWorkspace(run);
   };
 
@@ -247,7 +268,7 @@ export default function PayrollManagement() {
       showSuccess(kind === 'AGUINALDO' ? 'Aguinaldo creado. El siguiente paso es calcularlo.' : 'Corrida creada. El siguiente paso es calcularla.');
       setCreatePanel(null);
       setActiveKind(kind);
-      await load();
+      setCountsTick((tick) => tick + 1);
       openRun(created);
     } catch (mutationError) {
       showError(getPayrollErrorMessage(mutationError, 'No fue posible crear la corrida.'));
@@ -355,21 +376,6 @@ export default function PayrollManagement() {
     } finally { setDownloading(false); }
   };
 
-  const runs = activeKind === 'REGULAR' ? regularRuns : aguinaldoRuns;
-  const filteredRuns = useMemo(() => {
-    const query = searchQuery.trim().toLocaleLowerCase();
-    const byStatus = status ? runs.filter((run) => run.status === status) : runs;
-    if (!query) return byStatus;
-    return byStatus.filter((run) => [
-      run.code,
-      runPeriodLabel(run),
-      run.period?.dateFrom,
-      run.period?.dateTo,
-      run.period?.payDate,
-      run.cutoffDate,
-      run.year != null ? String(run.year) : '',
-    ].some((value) => value?.toLocaleLowerCase().includes(query)));
-  }, [runs, searchQuery, status]);
   const activeRules = rules.filter((rule) => rule.status === 'ACTIVE');
   const operationReady = activeRules.length > 0 && (activeKind === 'AGUINALDO' || periods.some((period) => period.status !== 'VOID'));
 
@@ -378,7 +384,7 @@ export default function PayrollManagement() {
       {runParam ? (
         <div id="payroll-run-detail" className={form.stack}>
           <PayrollOnlineNotice online={online} />
-          {loading || workspaceLoading || (targetRun && !selected) ? <HrLoading text="Abriendo la corrida…" /> : selected ? (
+          {workspaceLoading || (targetRun && !selected && openedRunKey.current !== runParam) ? <HrLoading text="Abriendo la corrida…" /> : selected ? (
             <PayrollOperationWorkspace
               run={selected}
               previous={previousRun ? { code: previousRun.code, netPay: previousRun.totals?.netPay } : null}
@@ -425,8 +431,8 @@ export default function PayrollManagement() {
           setSelected(null);
         }}
         tabs={[
-          { id: 'REGULAR', label: 'Nómina ordinaria', badge: regularRuns.length },
-          { id: 'AGUINALDO', label: 'Aguinaldo', badge: aguinaldoRuns.length },
+          { id: 'REGULAR', label: 'Nómina ordinaria', badge: counts.REGULAR },
+          { id: 'AGUINALDO', label: 'Aguinaldo', badge: counts.AGUINALDO },
         ]}
       />
 
@@ -444,15 +450,12 @@ export default function PayrollManagement() {
         <div role="tabpanel" id={`payroll-panel-${activeKind.toLowerCase()}`} aria-label={activeKind === 'REGULAR' ? 'Corridas de nómina' : 'Corridas de aguinaldo'}>
           <DataTable<HrPayrollRun>
             ariaLabel={activeKind === 'REGULAR' ? 'Corridas de nómina' : 'Corridas de aguinaldo'}
-            rows={filteredRuns}
+            {...runList.tableProps}
             rowKey={(run) => `${run.kind}-${run.id}`}
-            loading={loading}
-            pagination={{ mode: 'client' }}
-            resetKey={`${activeKind}|${searchQuery}|${status}`}
             onRowClick={openRun}
             toolbar={(
               <TableToolbar actions={activeKind === 'REGULAR' ? <Button variant="ghost" icon={FilePlus2} onClick={() => setCreatePanel({ kind: 'period' })}>Periodos</Button> : undefined}>
-                <Input id="payroll-run-search" type="search" aria-label="Buscar código o periodo" prefix={<Search size={14} aria-hidden="true" />} value={searchQuery} onChange={(event) => setSearchQuery(event.target.value)} placeholder="Buscar código o periodo (ej. 2026-Q1)" />
+                <Input id="payroll-run-search" type="search" aria-label="Buscar código o periodo" prefix={<Search size={14} aria-hidden="true" />} value={runList.search} onChange={(event) => runList.setSearch(event.target.value)} placeholder="Buscar código o periodo (ej. 2026-Q1)" />
                 {/* Excepción documentada: las pestañas segmentan por tipo de corrida; el estado queda como filtro secundario. */}
                 <AppSelect<string>
                   aria-label="Estado"
@@ -469,13 +472,13 @@ export default function PayrollManagement() {
             empty={(
               <EmptyState
                 title="No hay corridas que coincidan con los filtros."
-                description={runs.length === 0 ? 'Crea una corrida para iniciar el cálculo, revisión y pago.' : 'Prueba otro código, periodo o estado.'}
-                action={runs.length === 0 ? <Button variant="primary" onClick={() => setCreatePanel({ kind: 'run', runKind: activeKind })} disabled={!operationReady}>Crear primera corrida</Button> : undefined}
+                description={!runList.search.trim() && !status ? 'Crea una corrida para iniciar el cálculo, revisión y pago.' : 'Prueba otro código, periodo o estado.'}
+                action={!runList.search.trim() && !status ? <Button variant="primary" onClick={() => setCreatePanel({ kind: 'run', runKind: activeKind })} disabled={!operationReady}>Crear primera corrida</Button> : undefined}
               />
             )}
             columns={[
               { key: 'code', header: 'Corrida', render: (run) => <span className={form.cellStack}><span className={form.cellTitle}>{run.code}</span><span className={form.cellSub}>Creada {formatDate(run.createdAt)}</span></span> },
-              { key: 'period', header: 'Periodo', type: 'date', render: (run) => runPeriodLabel(run) },
+              { key: 'period', header: 'Periodo', render: (run) => runPeriodLabel(run) },
               { key: 'status', header: 'Estado', type: 'status', render: (run) => <PayrollStatusPill status={run.status} /> },
               { key: 'employees', header: 'Empleados', type: 'number', render: (run) => (isRunCalculated(run) && run.totals ? formatNumber(run.totals.employeeCount, 0) : 'N/D') },
               { key: 'gross', header: 'Ingresos', type: 'money', render: (run) => (isRunCalculated(run) && run.totals ? runMoney(run.totals.currency, run.totals.grossIncome) : 'N/D') },

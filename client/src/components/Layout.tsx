@@ -1,5 +1,5 @@
 import { Outlet, useNavigate, useLocation } from 'react-router-dom';
-import { useMemo, useState } from 'react';
+import { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import { LogOut } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
 import { useLanguage } from '../hooks/useLanguage';
@@ -13,6 +13,21 @@ import SyncStatus from './SyncStatus';
 import { AppShell, IconButton, Topbar } from '@/ui';
 import { NAV_GROUPS, activeNavId, visibleNav } from '../navigation/navConfig';
 import { getUserAccentColor } from '../utils/authz';
+import './Layout.css';
+
+/** Permite a una página ocultar el riel de navegación mientras lo necesite (p. ej. Mesas en vista Plano). */
+const ShellNavContext = createContext<(hidden: boolean) => void>(() => undefined);
+
+/** Oculta el riel lateral mientras `hidden` sea true; se restaura al cambiar a false o al desmontar la página.
+ *  La barra superior sigue visible y su botón de menú abre la navegación en un panel. */
+// eslint-disable-next-line react-refresh/only-export-components
+export function useHideShellNav(hidden: boolean) {
+    const setNavHidden = useContext(ShellNavContext);
+    useEffect(() => {
+        setNavHidden(hidden);
+        return () => setNavHidden(false);
+    }, [hidden, setNavHidden]);
+}
 
 const COLLAPSED_KEY = 'ui.nav.collapsed';
 
@@ -27,6 +42,8 @@ export default function Layout() {
     const [collapsed, setCollapsed] = useState(() => {
         try { return localStorage.getItem(COLLAPSED_KEY) !== 'false'; } catch { return true; }
     });
+
+    const [navHidden, setNavHidden] = useState(false);
 
     const nav = useMemo(() => visibleNav(NAV_GROUPS, user), [user]);
     const currentGroup = useMemo(() => {
@@ -52,6 +69,8 @@ export default function Layout() {
 
     return (
         <ConfirmProvider>
+            <ShellNavContext.Provider value={setNavHidden}>
+            <div className="app-layout" data-nav-hidden={navHidden ? 'true' : undefined}>
             <AppShell
                 nav={nav}
                 collapsed={collapsed}
@@ -82,6 +101,8 @@ export default function Layout() {
                 </ErrorBoundary>
                 <SyncStatus />
             </AppShell>
+            </div>
+            </ShellNavContext.Provider>
             <MobileBottomNav nav={nav} footer={logoutButton} />
         </ConfirmProvider>
     );

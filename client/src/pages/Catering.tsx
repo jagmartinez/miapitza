@@ -9,7 +9,7 @@ import {
 } from 'lucide-react';
 import {
     AppSelect, Badge, Button, Checkbox, DataTable, DateInput, EmptyState, Field, FormGrid, FormSection, FullScreenModal, IconButton,
-    Input, LoadErrorState, NumberInput, PageContent, PageHeader, SegmentedControl, Skeleton, TableToolbar, Tabs, Textarea,
+    Input, LoadErrorState, NumberInput, PageContent, PageHeader, Pagination, SegmentedControl, Skeleton, TableToolbar, Tabs, Textarea,
     formatQty, type Column, type Tone,
 } from '@/ui';
 import { cateringAPI, menuAPI, paymentsAPI, branchesAPI, settingsAPI, warehousesAPI } from '../services/api';
@@ -21,6 +21,7 @@ import { getUserRoleNames } from '../utils/authz';
 import type { Branch, MenuItem, PaymentMethod, Warehouse } from '../types';
 import type { CurrencySettings } from '../utils/currency';
 import { useCurrency } from '../hooks/useCurrency';
+import { normalizePaged, usePagedQuery } from '../hooks/usePagedQuery';
 import { formatLocalDateInput } from '../utils/dateInput';
 import { newIdempotencyKey } from '../utils/idempotency';
 import { filterMenuItemsByCategory, getMenuCategoryOptions } from '../utils/cateringMenuFilter';
@@ -196,8 +197,11 @@ export default function Catering() {
     const { error: showError, warning: showWarning, success: showSuccess } = useAppToast();
     const userRoleNames = getUserRoleNames(user);
     const canManageCatering = userRoleNames.some((role) => ['SUPERADMIN', 'ADMIN'].includes(role));
-    const [events, setEvents] = useState<CateringEvent[]>([]);
-    const [loading, setLoading] = useState(true);
+    // Calendario: ventana de fechas sin paginar. Tarjetas y tabla usan la lista paginada del servidor.
+    const [calendarEvents, setCalendarEvents] = useState<CateringEvent[]>([]);
+    const [calendarLoading, setCalendarLoading] = useState(false);
+    // El esqueleto solo se muestra antes de la primera respuesta: luego el calendario (y su navegación) sigue montado.
+    const [calendarLoadedOnce, setCalendarLoadedOnce] = useState(false);
     const [eventsError, setEventsError] = useState<string | null>(null);
     const [isSidebarOpen, setIsSidebarOpen] = useState(false);
     const [savingEvent, setSavingEvent] = useState(false);
@@ -208,7 +212,6 @@ export default function Catering() {
     const [currentWeek, setCurrentWeek] = useState(new Date());
     const [currentDay, setCurrentDay] = useState(new Date());
     const [filterStatus, setFilterStatus] = useState('all');
-    const [searchQuery, setSearchQuery] = useState('');
     const [activeTab, setActiveTab] = useState<CateringTab>('info');
 
     // Master data
@@ -331,20 +334,67 @@ export default function Catering() {
         }
     }, [contractPdfBusyId, showError, showSuccess]);
 
-    const loadEvents = useCallback(async () => {
+    // Tarjetas/tabla: paginación, búsqueda (evento, lugar o cliente) y estado en el servidor.
+    const list = usePagedQuery<CateringEvent>(
+        (params) => cateringAPI.getAllEvents(params).then((response) => normalizePaged<CateringEvent>(response.data)),
+        {
+            enabled: viewMode !== 'calendar',
+            filters: { status: filterStatus === 'all' ? undefined : filterStatus },
+        },
+    );
+    const { reload: reloadList } = list;
+    const statusCounts = list.extra?.counts as Partial<Record<string, number>> | undefined;
+    const hasListFilters = filterStatus !== 'all' || list.search.trim() !== '';
+
+    // Ventana visible del calendario en hora local (inclusive), enviada como ISO.
+    const calendarWindow = (() => {
+        let start: Date;
+        let end: Date;
+        if (calendarViewMode === 'month') {
+            start = new Date(currentMonth.getFullYear(), currentMonth.getMonth(), 1);
+            end = new Date(currentMonth.getFullYear(), currentMonth.getMonth() + 1, 0);
+        } else if (calendarViewMode === 'week') {
+            start = new Date(currentWeek.getFullYear(), currentWeek.getMonth(), currentWeek.getDate() - currentWeek.getDay());
+            end = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 6);
+        } else {
+            start = new Date(currentDay.getFullYear(), currentDay.getMonth(), currentDay.getDate());
+            end = start;
+        }
+        const endInclusive = new Date(end.getFullYear(), end.getMonth(), end.getDate(), 23, 59, 59, 999);
+        return { startDate: start.toISOString(), endDate: endInclusive.toISOString() };
+    })();
+    const calendarStart = calendarWindow.startDate;
+    const calendarEnd = calendarWindow.endDate;
+
+    const calendarRequestRef = useRef(0);
+    const loadCalendarEvents = useCallback(async () => {
+        const requestId = ++calendarRequestRef.current;
         try {
-            setLoading(true);
-            const response = await cateringAPI.getAllEvents();
-            setEvents(response.data.data);
+            setCalendarLoading(true);
+            const response = await cateringAPI.getAllEvents({ startDate: calendarStart, endDate: calendarEnd });
+            if (requestId !== calendarRequestRef.current) return;
+            setCalendarEvents(response.data.data);
+            setCalendarLoadedOnce(true);
             setEventsError(null);
         } catch (error) {
+            if (requestId !== calendarRequestRef.current) return;
             console.error('Error loading catering events:', error);
             setEventsError('No se pudieron cargar los eventos de catering.');
             showError(getApiErrorMessage(error, 'No se pudieron cargar los eventos de catering'));
         } finally {
-            setLoading(false);
+            if (requestId === calendarRequestRef.current) setCalendarLoading(false);
         }
-    }, [showError]);
+    }, [calendarStart, calendarEnd, showError]);
+
+    useEffect(() => {
+        if (viewMode === 'calendar') void loadCalendarEvents();
+    }, [viewMode, loadCalendarEvents]);
+
+    /** Tras crear/editar/pagar/eliminar: refresca la lista y, si está visible, el calendario. */
+    const loadEvents = useCallback(() => {
+        reloadList();
+        if (viewMode === 'calendar') void loadCalendarEvents();
+    }, [reloadList, viewMode, loadCalendarEvents]);
 
     const loadMasterData = useCallback(async () => {
         try {
@@ -370,9 +420,8 @@ export default function Catering() {
     }, [showError]);
 
     useEffect(() => {
-        loadEvents();
         loadMasterData();
-    }, [loadEvents, loadMasterData]);
+    }, [loadMasterData]);
 
     const handleOpenSidebar = async (event?: CateringEvent, tab: CateringTab = 'info') => {
         setAvailabilityAlerts([]);
@@ -686,12 +735,6 @@ export default function Catering() {
 
 
 
-    const filteredEvents = events.filter(e => {
-        const matchesStatus = filterStatus === 'all' || e.status === filterStatus;
-        const matchesSearch = e.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-            (e.customer?.name || '').toLowerCase().includes(searchQuery.toLowerCase());
-        return matchesStatus && matchesSearch;
-    });
 
     const handleDeleteEvent = async (event: CateringEvent) => {
         if (!canManageCatering) return;
@@ -919,7 +962,7 @@ export default function Catering() {
     };
 
     const getEventsForDate = (date: Date) => {
-        return events.filter(e => {
+        return calendarEvents.filter(e => {
             const eventDate = new Date(e.date);
             return eventDate.getDate() === date.getDate() &&
                 eventDate.getMonth() === date.getMonth() &&
@@ -937,10 +980,10 @@ export default function Catering() {
 
     const renderEventsContent = () => {
         if (viewMode === 'calendar') {
-            if (loading) return <Skeleton height={320} />;
-            if (eventsError) return <LoadErrorState message={eventsError} onRetry={() => void loadEvents()} />;
+            if (!calendarLoadedOnce && !eventsError) return <Skeleton height={320} />;
+            if (eventsError) return <LoadErrorState message={eventsError} onRetry={() => void loadCalendarEvents()} />;
             return (
-                <section className="catering-calendar" aria-label="Calendario de eventos">
+                <section className="catering-calendar" aria-label="Calendario de eventos" aria-busy={calendarLoading}>
                     <div className="catering-calendar__bar">
                         <div className="catering-calendar__nav">
                             <IconButton icon={ChevronLeft} label="Periodo anterior" onClick={handlePrevPeriod} />
@@ -1075,36 +1118,34 @@ export default function Catering() {
         if (viewMode === 'table') {
             return (
                 <DataTable<CateringEvent>
+                    {...list.tableProps}
                     ariaLabel="Eventos de catering"
-                    rows={filteredEvents}
                     rowKey={(event) => event.id}
                     columns={tableColumns}
-                    loading={loading}
-                    error={eventsError}
-                    onRetry={() => void loadEvents()}
-                    resetKey={`${filterStatus}-${searchQuery}`}
                     onRowClick={(event) => void handleOpenSidebar(event)}
-                    empty={events.length === 0
+                    empty={!hasListFilters
                         ? <EmptyState icon={FileText} title="Aún no hay eventos de catering" description="Registra la primera cotización para empezar." />
                         : <EmptyState icon={FileText} title="No hay eventos con estos filtros" />}
                 />
             );
         }
 
-        if (loading) return <Skeleton height={240} />;
-        if (eventsError) return <LoadErrorState message={eventsError} onRetry={() => void loadEvents()} />;
-        if (filteredEvents.length === 0) {
+        if (list.loading && list.items.length === 0) return <Skeleton height={240} />;
+        if (list.error) return <LoadErrorState message={list.error} onRetry={list.reload} />;
+        if (list.items.length === 0) {
             return (
                 <EmptyState
                     icon={FileText}
-                    title={events.length === 0 ? 'Aún no hay eventos de catering' : 'No hay eventos con estos filtros'}
-                    description={events.length === 0 ? 'Registra la primera cotización para empezar.' : undefined}
+                    title={!hasListFilters ? 'Aún no hay eventos de catering' : 'No hay eventos con estos filtros'}
+                    description={!hasListFilters ? 'Registra la primera cotización para empezar.' : undefined}
                 />
             );
         }
+        const gridPagination = list.tableProps.pagination;
         return (
-            <div className="catering-grid">
-                {filteredEvents.map((event) => (
+            <>
+            <div className="catering-grid" aria-busy={list.loading}>
+                {list.items.map((event) => (
                     <article key={event.id} className="catering-card">
                         <button
                             type="button"
@@ -1142,6 +1183,14 @@ export default function Catering() {
                     </article>
                 ))}
             </div>
+            <Pagination
+                label="Paginación de eventos"
+                page={gridPagination.page}
+                pageSize={gridPagination.pageSize}
+                total={gridPagination.total}
+                onChange={gridPagination.onChange}
+            />
+            </>
         );
     };
 
@@ -1187,7 +1236,8 @@ export default function Catering() {
                     ] as const).map(([id, label]) => ({
                         id,
                         label,
-                        badge: id === 'all' ? events.length : events.filter((event) => event.status === id).length,
+                        // Conteos del servidor (mismos filtros salvo el estado); sin datos fiables no se muestra 0.
+                        badge: !statusCounts || list.error ? undefined : statusCounts[id] ?? 0,
                     }))}
                 />
             )}
@@ -1198,8 +1248,8 @@ export default function Catering() {
                         type="search"
                         aria-label="Buscar evento o cliente"
                         placeholder="Buscar evento o cliente..."
-                        value={searchQuery}
-                        onChange={(e) => setSearchQuery(e.target.value)}
+                        value={list.search}
+                        onChange={(e) => list.setSearch(e.target.value)}
                     />
                 </TableToolbar>
             )}

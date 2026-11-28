@@ -4,6 +4,8 @@
 }
 .ui-overlay--confirm { align-items: center; justify-content: center; z-index: calc(var(--ui-z-modal) + 50); padding: var(--ui-space-4); }
 .ui-overlay--drawer { justify-content: flex-end; }
+.ui-overlay--drawer-left { justify-content: flex-start; }
+.ui-overlay--drawer-left .ui-drawer { border-left: 0; border-right: 1px solid var(--ui-border); }
 
 .ui-confirm {
   width: 28rem; max-width: 100%; background: var(--ui-surface); color: var(--ui-text);
@@ -19,6 +21,11 @@
   border-left: 1px solid var(--ui-border); display: flex; flex-direction: column;
 }
 .ui-drawer--sm { width: 20rem; }
+/* Menú de navegación en Drawer: mismo ancho, encabezado de marca y espaciado que el riel lateral. */
+.ui-drawer--nav { width: 256px; }
+.ui-drawer--nav > .ui-drawer__header { min-height: 56px; gap: 0; padding: 0 var(--ui-space-2) 0 0; }
+.ui-drawer--nav > .ui-drawer__header > .ui-shell__brand { flex: 1; min-width: 0; border-bottom: 0; padding-right: 0; }
+.ui-drawer--nav > .ui-drawer__body { display: flex; flex-direction: column; padding: 0; }
 .ui-drawer__header, .ui-drawer__footer {
   display: flex; align-items: center; justify-content: space-between; gap: var(--ui-space-2);
   padding: var(--ui-space-3) calc(var(--ui-space-4) + var(--ui-modal-pad-extra));

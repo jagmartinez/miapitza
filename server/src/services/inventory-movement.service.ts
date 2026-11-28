@@ -99,6 +99,34 @@ export class InventoryMovementService {
         });
     }
 
+    /** Total de movimientos con los mismos filtros que getAll (paginación opt-in). */
+    static async countAll(companyId: number, filters?: Parameters<typeof InventoryMovementService.getAll>[1]) {
+        return prisma.inventoryMovement.count({ where: InventoryMovementService.buildListWhere(companyId, filters) });
+    }
+
+    private static buildListWhere(companyId: number, filters?: {
+        warehouseId?: number;
+        branchId?: number;
+        productId?: number;
+        type?: 'IN' | 'OUT' | 'ADJUSTMENT' | 'TRANSFER';
+        startDate?: Date;
+        endDate?: Date;
+    }): Prisma.InventoryMovementWhereInput {
+        const where: Prisma.InventoryMovementWhereInput = { companyId };
+        if (filters?.branchId) {
+            where.warehouse = { OR: [{ branchId: filters.branchId }, { branchId: null }] };
+        }
+        if (filters?.warehouseId) where.warehouseId = filters.warehouseId;
+        if (filters?.productId) where.productId = filters.productId;
+        if (filters?.type) where.type = filters.type;
+        if (filters?.startDate || filters?.endDate) {
+            where.createdAt = {};
+            if (filters.startDate) where.createdAt.gte = filters.startDate;
+            if (filters.endDate) where.createdAt.lte = filters.endDate;
+        }
+        return where;
+    }
+
     static async getAll(companyId: number, filters?: {
         warehouseId?: number;
         branchId?: number;
@@ -109,35 +137,7 @@ export class InventoryMovementService {
         page?: number;
         limit?: number;
     }) {
-        const where: Prisma.InventoryMovementWhereInput = { companyId };
-
-        if (filters?.branchId) {
-            where.warehouse = {
-                OR: [{ branchId: filters.branchId }, { branchId: null }]
-            };
-        }
-
-        if (filters?.warehouseId) {
-            where.warehouseId = filters.warehouseId;
-        }
-
-        if (filters?.productId) {
-            where.productId = filters.productId;
-        }
-
-        if (filters?.type) {
-            where.type = filters.type;
-        }
-
-        if (filters?.startDate || filters?.endDate) {
-            where.createdAt = {};
-            if (filters.startDate) {
-                where.createdAt.gte = filters.startDate;
-            }
-            if (filters.endDate) {
-                where.createdAt.lte = filters.endDate;
-            }
-        }
+        const where = InventoryMovementService.buildListWhere(companyId, filters);
 
         const page = filters?.page || 1;
         const limit = Math.min(filters?.limit || 100, 500);
@@ -894,6 +894,38 @@ export class InventoryMovementService {
     }
 
     // Get kardex (movement history) for a product
+    /** Kardex paginado (opt-in): mismo filtro y orden cronológico (createdAt asc, id asc) que getKardex. */
+    static async getKardexPaged(
+        productId: number,
+        companyId: number,
+        page: { skip: number; take: number },
+        warehouseId?: number,
+        branchId?: number,
+    ) {
+        const where = InventoryMovementService.buildKardexWhere(productId, companyId, warehouseId, branchId);
+        const [items, total] = await Promise.all([
+            prisma.inventoryMovement.findMany({
+                where,
+                include: {
+                    warehouse: { select: { id: true, name: true } },
+                    user: { select: { name: true } },
+                },
+                orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+                skip: page.skip,
+                take: page.take,
+            }),
+            prisma.inventoryMovement.count({ where }),
+        ]);
+        return { items, total };
+    }
+
+    private static buildKardexWhere(productId: number, companyId: number, warehouseId?: number, branchId?: number) {
+        const where: Prisma.InventoryMovementWhereInput = { productId, companyId };
+        if (branchId) where.warehouse = { OR: [{ branchId }, { branchId: null }] };
+        if (warehouseId) where.warehouseId = warehouseId;
+        return where;
+    }
+
     static async getKardex(productId: number, companyId: number, warehouseId?: number, branchId?: number) {
         const where: Prisma.InventoryMovementWhereInput = { productId, companyId };
 

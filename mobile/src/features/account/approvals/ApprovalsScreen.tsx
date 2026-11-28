@@ -5,6 +5,9 @@ import { useToast } from '../../../ui/Toast';
 import { useAccountNav } from '../AccountNav';
 import { instantText, shiftText } from '../format';
 import { useSessionRestored } from '../useSessionRestored';
+import { usePagedList, type PagedList } from '../../../data/usePagedList';
+import type { Page } from '../../../data/paging';
+import { LoadMore } from '../../../ui/LoadMore';
 import { toHrError, type HrApi, type HrSwap } from '../hrApi';
 import { REASON_MAX, validReason } from '../requests/common';
 import type { HrAttendanceCorrection, HrLeaveRequest, HrOvertimeRequest } from '@web/types/hr-workforce';
@@ -34,6 +37,12 @@ interface Item {
 }
 
 type Loaded = Item[] | 'error' | null;
+type PagedKind = Exclude<Kind, 'swap'>;
+
+/** Pending requests per page and tab. */
+export const APPROVALS_PAGE_SIZE = 20;
+const itemId = (i: Item) => i.id;
+const mapPage = <T,>(page: Page<T>, to: (row: T) => Item): Page<Item> => ({ items: page.items.map(to), total: page.total });
 
 const who = (name: string | null | undefined, id: number | null | undefined) => (name?.trim() ? name : `Empleado #${id ?? '?'}`);
 const day = (d?: string | null) => (d ? `${d.slice(8, 10)}/${d.slice(5, 7)}/${d.slice(0, 4)}` : '');
@@ -175,34 +184,47 @@ export function ApprovalsScreen({ hr }: { hr: HrApi }) {
     const { back } = useAccountNav();
     const toast = useToast();
     const [tab, setTab] = useState<Kind>('leave');
-    const [data, setData] = useState<Record<Kind, Loaded>>({ leave: null, overtime: null, correction: null, swap: null });
     const [errors, setErrors] = useState<Record<string, string>>({});
     const [busy, setBusy] = useState<Set<string>>(new Set());
     const inFlight = useRef(new Set<string>());
     const [rejecting, setRejecting] = useState<Item | null>(null);
 
-    const load = useCallback(
-        (kind: Kind) => {
-            const get: Record<Kind, () => Promise<Item[]>> = {
-                leave: async () => (await hr.pendingLeave()).map(fromLeave),
-                overtime: async () => (await hr.pendingOvertime()).map(fromOvertime),
-                correction: async () => (await hr.pendingCorrections()).map(fromCorrection),
-                swap: async () => (await hr.pendingSwaps()).map(fromSwap),
-            };
-            setData((d) => ({ ...d, [kind]: null }));
-            get[kind]().then(
-                (items) => setData((d) => ({ ...d, [kind]: items })),
-                () => setData((d) => ({ ...d, [kind]: 'error' })),
-            );
-        },
-        [hr],
-    );
+    // Permisos, horas extra and correcciones are read page by page; the tab badge is the server's total.
+    const leave = usePagedList<Item>(async (p, l) => mapPage(await hr.pendingLeavePage(p, l), fromLeave), { limit: APPROVALS_PAGE_SIZE, idOf: itemId, key: 'leave' });
+    const overtime = usePagedList<Item>(async (p, l) => mapPage(await hr.pendingOvertimePage(p, l), fromOvertime), { limit: APPROVALS_PAGE_SIZE, idOf: itemId, key: 'overtime' });
+    const correction = usePagedList<Item>(async (p, l) => mapPage(await hr.pendingCorrectionsPage(p, l), fromCorrection), { limit: APPROVALS_PAGE_SIZE, idOf: itemId, key: 'correction' });
+    const paged: Record<PagedKind, PagedList<Item>> = { leave, overtime, correction };
+    // Swaps are few (only the ones a colleague already accepted) and their list is not paginated.
+    const [swaps, setSwaps] = useState<Loaded>(null);
+    const swapGen = useRef(0);
+    const loadSwaps = useCallback(() => {
+        const mine = ++swapGen.current;
+        setSwaps(null);
+        hr.pendingSwaps().then(
+            (rows) => mine === swapGen.current && setSwaps(rows.map(fromSwap)),
+            () => mine === swapGen.current && setSwaps('error'),
+        );
+    }, [hr]);
     useEffect(() => {
-        TABS.forEach((t) => load(t.kind));
-    }, [load]);
+        loadSwaps();
+        return () => void swapGen.current++;
+    }, [loadSwaps]);
+
+    // Stable handles for the callbacks below (each hook's reload/remove never changes).
+    const reloadOf = useRef<Record<Kind, () => void>>({} as Record<Kind, () => void>);
+    reloadOf.current = { leave: leave.reload, overtime: overtime.reload, correction: correction.reload, swap: loadSwaps };
+    const removeOf = useRef<Record<PagedKind, (id: string | number) => void>>({} as Record<PagedKind, (id: string | number) => void>);
+    removeOf.current = { leave: leave.remove, overtime: overtime.remove, correction: correction.remove };
+    const load = useCallback((kind: Kind) => reloadOf.current[kind](), []);
+
+    const loadedOf = (kind: Kind): Loaded => (kind === 'swap' ? swaps : paged[kind].error ? 'error' : paged[kind].items);
+    const countOf = (kind: Kind): number => {
+        if (kind === 'swap') return Array.isArray(swaps) ? swaps.length : 0;
+        return paged[kind].items ? paged[kind].total : 0;
+    };
 
     useSessionRestored(() => {
-        TABS.forEach((t) => data[t.kind] === 'error' && load(t.kind));
+        TABS.forEach((t) => loadedOf(t.kind) === 'error' && load(t.kind));
     });
 
     const decide = useCallback(
@@ -219,10 +241,8 @@ export function ApprovalsScreen({ hr }: { hr: HrApi }) {
                 else if (item.kind === 'correction') await hr.decideCorrection(item.id, decision, reason, opts);
                 else if (decision === 'APPROVED') await hr.approveSwap(item.id, '');
                 else await hr.rejectSwap(item.id);
-                setData((d) => {
-                    const cur = d[item.kind];
-                    return Array.isArray(cur) ? { ...d, [item.kind]: cur.filter((i) => i.id !== item.id) } : d;
-                });
+                if (item.kind === 'swap') setSwaps((cur) => (Array.isArray(cur) ? cur.filter((i) => i.id !== item.id) : cur));
+                else removeOf.current[item.kind](itemId(item));
                 setRejecting(null);
                 toast.show(decision === 'APPROVED' ? 'Solicitud aprobada' : 'Solicitud rechazada');
                 return null;
@@ -246,17 +266,18 @@ export function ApprovalsScreen({ hr }: { hr: HrApi }) {
         [hr, toast, load],
     );
 
-    const current = data[tab];
+    const current = loadedOf(tab);
+    const currentPaged = tab === 'swap' ? null : paged[tab];
     return (
         <main className="rq">
             <ScreenHeader title="Por aprobar" onBack={back} />
             <div className="ap-tabs" role="tablist">
                 {TABS.map((t) => {
-                    const list = data[t.kind];
+                    const count = countOf(t.kind);
                     return (
                         <button key={t.kind} type="button" role="tab" aria-selected={tab === t.kind} className={`ap-tab ${tab === t.kind ? 'ap-tab-on' : ''}`} onClick={() => setTab(t.kind)}>
                             {t.label}
-                            {Array.isArray(list) && list.length > 0 && <span className="ap-count">{list.length}</span>}
+                            {count > 0 && <span className="ap-count">{count}</span>}
                         </button>
                     );
                 })}
@@ -283,6 +304,18 @@ export function ApprovalsScreen({ hr }: { hr: HrApi }) {
                             onReject={() => setRejecting(item)}
                         />
                     ))}
+                {currentPaged?.items && (
+                    <LoadMore
+                        shown={currentPaged.items.length}
+                        total={currentPaged.total}
+                        hasMore={currentPaged.hasMore}
+                        loading={currentPaged.loadingMore}
+                        error={currentPaged.moreError ? toHrError(currentPaged.moreError).message : null}
+                        onMore={currentPaged.loadMore}
+                        loadedMore={currentPaged.loadedMore}
+                        noun="solicitudes"
+                    />
+                )}
             </div>
             {rejecting && <RejectSheet item={rejecting} onClose={() => setRejecting(null)} onConfirm={async (reason) => {
                         const msg = await decide(rejecting, 'REJECTED', reason);

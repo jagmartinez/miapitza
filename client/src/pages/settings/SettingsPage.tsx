@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Button, ConfirmDialog, Drawer, Input, LoadErrorState, PageContent, PageHeader, ScopeSelector, SettingsRow, Skeleton, UnsavedChangesBar,
@@ -39,6 +39,8 @@ const ADMIN_LINKS = [
 const normalize = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 const fmtDate = (iso: string) => new Date(iso).toLocaleString('es-NI', { dateStyle: 'medium', timeStyle: 'short' });
 
+const HISTORY_PAGE_SIZE = 30;
+
 export default function SettingsPage() {
   const toast = useAppToast();
   const [sections, setSections] = useState<SectionDef[]>([]);
@@ -60,9 +62,41 @@ export default function SettingsPage() {
 
   const { draft, set, reset, dirtyKeys, errors, discard, changes } = useSettingsDraft(defs, resolved);
 
+  const [historyPage, setHistoryPage] = useState(1);
+  const [historyHasMore, setHistoryHasMore] = useState(false);
+  const [historyLoadingMore, setHistoryLoadingMore] = useState(false);
+
+  const historyReq = useRef(0);
+  const historyKey = (h: SettingHistoryEntry) => `${h.createdAt}|${h.name}|${h.branchId ?? ''}|${h.userName ?? ''}`;
+
   const loadHistory = useCallback(async () => {
-    try { setHistory(await fetchHistory(undefined, 50)); } catch { setHistory([]); }
+    const req = ++historyReq.current;
+    try {
+      const rows = await fetchHistory(undefined, HISTORY_PAGE_SIZE, 1);
+      if (req !== historyReq.current) return;
+      setHistory(rows);
+      setHistoryPage(1);
+      setHistoryHasMore(rows.length >= HISTORY_PAGE_SIZE);
+    } catch { if (req === historyReq.current) { setHistory([]); setHistoryHasMore(false); } }
   }, []);
+
+  const loadMoreHistory = async () => {
+    setHistoryLoadingMore(true);
+    const req = historyReq.current;
+    try {
+      const next = historyPage + 1;
+      const rows = await fetchHistory(undefined, HISTORY_PAGE_SIZE, next);
+      if (req !== historyReq.current) return;
+      setHistory((cur) => {
+        const seen = new Set(cur.map(historyKey));
+        return [...cur, ...rows.filter((r) => !seen.has(historyKey(r)))];
+      });
+      setHistoryPage(next);
+      setHistoryHasMore(rows.length >= HISTORY_PAGE_SIZE);
+    } catch { /* se conserva lo ya cargado; el usuario puede reintentar */ } finally {
+      setHistoryLoadingMore(false);
+    }
+  };
 
   useEffect(() => {
     let alive = true;
@@ -298,6 +332,9 @@ export default function SettingsPage() {
             ))}
           </ul>
         )}
+        {historyHasMore ? (
+          <Button variant="ghost" size="sm" loading={historyLoadingMore} onClick={() => void loadMoreHistory()}>Cargar más</Button>
+        ) : null}
       </Drawer>
 
       <ConfirmDialog

@@ -10,6 +10,7 @@ import { branchesAPI, cashRegistersAPI, cashShiftsAPI } from '../services/api';
 import { Unlock, Eye, Plus } from 'lucide-react';
 import type { Branch, CashRegister, CashShift } from '../types';
 import { useCurrency } from '../hooks/useCurrency';
+import { normalizePaged, usePagedQuery } from '../hooks/usePagedQuery';
 import { formatLocalDateInput } from '../utils/dateInput';
 import styles from './CashRegisters.module.css';
 import {
@@ -25,7 +26,6 @@ export default function CashRegisters() {
     const { formatMoney } = useCurrency();
     const canCreateRegister = hasAnyRole(user, ['ADMIN', 'SUPERADMIN']);
     const [registers, setRegisters] = useState<CashRegister[]>([]);
-    const [shifts, setShifts] = useState<CashShift[]>([]);
     const [loading, setLoading] = useState(true);
     const [loadError, setLoadError] = useState<string | null>(null);
     const [viewTab, setViewTab] = useState<'registers' | 'history'>('registers');
@@ -83,30 +83,19 @@ export default function CashRegisters() {
         return () => { cancelled = true; };
     }, [showError, user?.branchId]);
 
-    const loadShifts = useCallback(async () => {
-        try {
-            setLoading(true);
-            setLoadError(null);
-            const res = await cashShiftsAPI.getAll({
-                startDate,
-                endDate: endDate + 'T23:59:59.999Z'
-            });
-            setShifts(res.data.data);
-        } catch (error: unknown) {
-            setLoadError(getApiErrorMessage(error, 'No se pudieron cargar los turnos de caja'));
-            notifyError(error, 'No se pudieron cargar los turnos de caja');
-        } finally {
-            setLoading(false);
-        }
-    }, [startDate, endDate]);
+    // Historial de turnos: paginado, búsqueda (caja, cajero o #turno) y rango de fechas en el servidor.
+    const shiftList = usePagedQuery<CashShift>(
+        (params) => cashShiftsAPI.getAll(params).then((res) => normalizePaged<CashShift>(res.data)),
+        {
+            enabled: viewTab === 'history',
+            filters: { startDate, endDate: endDate ? endDate + 'T23:59:59.999Z' : undefined },
+        },
+    );
+    const { setSearch: setShiftSearch } = shiftList;
 
     useEffect(() => {
-        if (viewTab === 'registers') {
-            loadRegisters();
-        } else {
-            loadShifts();
-        }
-    }, [viewTab, loadRegisters, loadShifts]);
+        if (viewTab === 'registers') loadRegisters();
+    }, [viewTab, loadRegisters]);
 
     const handleCreateRegister = async (e: React.FormEvent) => {
         e.preventDefault();
@@ -211,10 +200,6 @@ export default function CashRegisters() {
         (r.branch?.name || '').toLowerCase().includes(query)
     );
 
-    const filteredShifts = shifts.filter((s) =>
-        (s.register?.name || s.cashRegister?.name || '').toLowerCase().includes(query) ||
-        (s.user?.name || '').toLowerCase().includes(query)
-    );
 
     const registerColumns: Column<CashRegister>[] = [
         { key: 'name', header: 'Caja', render: (r) => <strong>{r.name}</strong> },
@@ -274,7 +259,9 @@ export default function CashRegisters() {
                 title="Cajas Registradoras"
                 description={viewTab === 'registers'
                     ? `${formatNumber(registers.length, 0)} cajas registradas`
-                    : `${formatNumber(shifts.length, 0)} turnos encontrados`}
+                    : (shiftList.loading || shiftList.error)
+                        ? 'Turnos de caja'
+                        : `${formatNumber(shiftList.total, 0)} turnos encontrados`}
                 actions={viewTab === 'registers' && canCreateRegister ? (
                     <Button variant="primary" icon={Plus} onClick={() => {
                         setActiveTab('general');
@@ -301,7 +288,10 @@ export default function CashRegisters() {
                     aria-label="Buscar"
                     placeholder={viewTab === 'registers' ? 'Buscar caja o sucursal...' : 'Buscar por caja o cajero...'}
                     value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
+                    onChange={(e) => {
+                        setSearchQuery(e.target.value);
+                        setShiftSearch(e.target.value);
+                    }}
                 />
                 {viewTab === 'history' && (
                     <>
@@ -331,16 +321,11 @@ export default function CashRegisters() {
                 />
             ) : (
                 <DataTable<CashShift>
+                    {...shiftList.tableProps}
                     ariaLabel="Historial de turnos de caja"
                     columns={shiftColumns}
-                    rows={filteredShifts}
                     rowKey={(s) => s.id}
-                    loading={loading}
-                    defaultPageSize={25}
-                    resetKey={`${searchQuery}|${startDate}|${endDate}`}
                     onRowClick={(s) => navigate(`/cash-shifts/${s.id}`)}
-                    error={loadError}
-                    onRetry={() => void loadShifts()}
                     empty="No se encontró actividad en el rango seleccionado"
                 />
             )}

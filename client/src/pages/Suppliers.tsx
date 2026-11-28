@@ -1,7 +1,8 @@
 import { useState, useEffect } from 'react';
+import { normalizePaged, usePagedQuery } from '../hooks/usePagedQuery';
 import { getApiErrorMessage } from '../utils/apiError';
 import { notifyError } from '../services/notify';
-import { suppliersAPI, settingsAPI } from '../services/api';
+import api, { suppliersAPI, settingsAPI } from '../services/api';
 import { formatCurrency, type CurrencySettings } from '../utils/currency';
 import { useAuth } from '../hooks/useAuth';
 import { useConfirmDialog } from '../context/ConfirmContext';
@@ -42,8 +43,6 @@ export default function Suppliers() {
     /** Backend: DELETE /suppliers — SUPERADMIN only */
     const canDeleteSupplier = hasAnyRole(user, ['SUPERADMIN']);
 
-    const [suppliers, setSuppliers] = useState<Supplier[]>([]);
-    const [loading, setLoading] = useState(true);
     const [isModalOpen, setIsModalOpen] = useState(false);
     const [editingSupplier, setEditingSupplier] = useState<Supplier | null>(null);
     const [formData, setFormData] = useState({
@@ -55,10 +54,21 @@ export default function Suppliers() {
         taxId: '',
         supplyType: ''
     });
-    const [searchTerm, setSearchTerm] = useState('');
     const [supplyTypeFilter, setSupplyTypeFilter] = useState<string | null>(null);
     const [saving, setSaving] = useState(false);
-    const [loadError, setLoadError] = useState<string | null>(null);
+
+    // Búsqueda (nombre, contacto, tipo), filtro por tipo y paginación en el servidor.
+    const list = usePagedQuery<Supplier>(
+        // Las búsquedas no se guardan en la caché offline (una entrada por término).
+        (params) => (params.q
+            ? api.get('/suppliers', { params, skipOfflineCache: true })
+            : suppliersAPI.getAll(params)
+        ).then((res) => normalizePaged<Supplier>(res.data)),
+        { filters: { supplyType: supplyTypeFilter } },
+    );
+    const searchTerm = list.search;
+    const setSearchTerm = list.setSearch;
+    const loadSuppliers = list.reload;
 
     // Price history
     const [showPriceHistory, setShowPriceHistory] = useState(false);
@@ -85,23 +95,10 @@ export default function Suppliers() {
     };
 
     useEffect(() => {
-        loadSuppliers();
         settingsAPI.getAll()
             .then((res) => setSettings(res.data.data || {}))
             .catch((err) => notifyError(err, 'No se pudo cargar la configuración; los montos usan el formato predeterminado', { type: 'warning' }));
     }, []);
-
-    const loadSuppliers = async () => {
-        setLoadError(null);
-        try {
-            const res = await suppliersAPI.getAll();
-            setSuppliers(res.data.data);
-        } catch (error) {
-            setLoadError(getApiErrorMessage(error, 'No se pudieron cargar los proveedores'));
-        } finally {
-            setLoading(false);
-        }
-    };
 
     const handleOpenModal = (supplier?: Supplier) => {
         if (!canManageSupplier) return;
@@ -162,18 +159,6 @@ export default function Suppliers() {
             showError(getApiErrorMessage(error, 'Error al eliminar proveedor'));
         }
     };
-
-    const filteredSuppliers = suppliers.filter(s => {
-        const matchesSearch = s.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-            (s.contact?.toLowerCase().includes(searchTerm.toLowerCase())) ||
-            (s.supplyType?.toLowerCase().includes(searchTerm.toLowerCase()));
-
-        const matchesType = !supplyTypeFilter || s.supplyType === supplyTypeFilter;
-
-        return matchesSearch && matchesType;
-    });
-
-
 
     const columns: Column<Supplier>[] = [
         {
@@ -257,18 +242,15 @@ export default function Suppliers() {
 
             <DataTable<Supplier>
                 ariaLabel="Listado de proveedores"
-                rows={filteredSuppliers}
+                {...list.tableProps}
+                error={list.error ? 'No se pudieron cargar los proveedores' : null}
                 rowKey={(s) => s.id}
                 columns={columns}
-                loading={loading}
-                error={loadError}
-                onRetry={() => { setLoading(true); void loadSuppliers(); }}
-                resetKey={`${searchTerm}|${supplyTypeFilter}`}
                 onRowClick={canManageSupplier ? (s) => handleOpenModal(s) : undefined}
                 empty={(
                     <EmptyState
                         icon={Truck}
-                        title={suppliers.length === 0 ? 'No hay proveedores registrados' : 'No se encontraron proveedores'}
+                        title={searchTerm.trim() || supplyTypeFilter ? 'No se encontraron proveedores' : 'No hay proveedores registrados'}
                         action={searchTerm || supplyTypeFilter ? (
                             <Button onClick={() => { setSearchTerm(''); setSupplyTypeFilter(null); }}>Limpiar filtros</Button>
                         ) : undefined}

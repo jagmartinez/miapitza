@@ -69,15 +69,21 @@ beforeEach(() => {
 });
 
 describe('Profile page', () => {
-    it('muestra el encabezado, las cuatro pestañas y el resumen con datos reales (sin 0 inventados)', async () => {
+    it('muestra el encabezado, las cinco pestañas y el resumen con datos reales (sin 0 inventados)', async () => {
         renderAt();
         expect(await screen.findByRole('heading', { level: 1, name: 'Mi perfil' })).toBeInTheDocument();
         const tabs = screen.getByRole('tablist', { name: 'Secciones de mi perfil' });
-        expect(within(tabs).getAllByRole('tab').map((t) => t.textContent)).toEqual(['Resumen', 'Seguridad y accesos', 'Preferencias', 'Notificaciones']);
+        expect(within(tabs).getAllByRole('tab').map((t) => t.textContent)).toEqual(['Resumen', 'Mis datos', 'Seguridad y accesos', 'Preferencias', 'Notificaciones']);
         const sales = await screen.findByRole('region', { name: 'Ventas de hoy' });
         await waitFor(() => expect(sales).toHaveTextContent('4 órdenes'));
         expect(screen.getByText(/Perfil completo al/)).toBeInTheDocument();
         expect(await screen.findByRole('table', { name: 'Actividad reciente' })).toBeInTheDocument();
+    });
+
+    it('Mis datos vive en su propia pestaña y no en el resumen', async () => {
+        renderAt('/profile?tab=datos');
+        expect(await screen.findByRole('form', { name: 'Editar información' })).toBeInTheDocument();
+        expect(screen.queryByRole('table', { name: 'Actividad reciente' })).toBeNull();
     });
 
     it('si las ventas no cargan dice "No disponible" y no 0', async () => {

@@ -2,6 +2,8 @@ import { Request, Response, NextFunction } from 'express';
 import { ReservationService } from '../services/reservation.service';
 import { getErrorMessage } from '../utils/error';
 import { assertBranchAccess, BranchScopeError, isCompanyWide, resolveBranchScope } from '../utils/branch-scope';
+import { buildPagination, parsePagination, sendPaged } from '../utils/pagination';
+import { readQueryDate, readSearchQuery } from '../utils/sales-list-query';
 
 export class ReservationController {
     private static resolveBranchScope(req: Request, requestedBranchId?: number): number | undefined {
@@ -43,6 +45,21 @@ export class ReservationController {
 
             if (req.query.date) {
                 filters.date = new Date(req.query.date as string);
+            }
+
+            // Ventana de fechas opcional (calendario). Solo se aplica si viene; sin ella la respuesta es la de siempre.
+            const startDate = readQueryDate(req.query.startDate);
+            const endDate = readQueryDate(req.query.endDate);
+            if (startDate) filters.startDate = startDate;
+            if (endDate) filters.endDate = endDate;
+
+            const pg = parsePagination(req.query);
+            if (pg) {
+                const q = readSearchQuery(req.query);
+                if (q) filters.q = q;
+                const sort = req.query.sort === 'upcoming' ? 'upcoming' : 'date_desc';
+                const { items, total, counts } = await ReservationService.getPaged(companyId, filters, pg, sort);
+                return sendPaged(res, items, buildPagination(pg.page, pg.limit, total), { counts });
             }
 
             const reservations = await ReservationService.getAll(companyId, filters);

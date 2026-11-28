@@ -23,11 +23,14 @@ const sheet = (o: Partial<RecentSheet>): RecentSheet => ({
 });
 const user = { name: 'Ana Perez', color: null };
 
+const pageOf = (list: RecentSheet[]) => vi.fn((_status: string, _page: number, _size: number) => Promise.resolve({ items: list, total: list.length }));
+
 function renderHome(list: RecentSheet[], extra: Partial<Parameters<typeof InventoryHome>[0]> = {}) {
     const recent = vi.fn(() => Promise.resolve(list));
+    const recentPage = pageOf(list);
     const props = { onNew: vi.fn(), onContinue: vi.fn(), onSwitchUser: vi.fn(), ...extra };
-    render(<InventoryHome api={{ recent }} user={user} {...props} />);
-    return { recent, ...props };
+    render(<InventoryHome api={{ recent, recentPage }} user={user} {...props} />);
+    return { recent, recentPage, ...props };
 }
 
 describe('InventoryHome', () => {
@@ -50,18 +53,21 @@ describe('InventoryHome', () => {
     });
 
     it('recent table filters Todos / En revisión / Aprobados', async () => {
-        renderHome([
+        const { recentPage } = renderHome([
             sheet({ id: 1, warehouseName: 'Cocina', status: 'SUBMITTED', displayStatus: 'EN_REVISION' }),
             sheet({ id: 2, warehouseName: 'Bar', status: 'APPROVED', displayStatus: 'APROBADO', result: { differences: 0, value: 0 } }),
         ]);
         await screen.findAllByTestId('recent-row');
         expect(screen.getAllByTestId('recent-row')).toHaveLength(2);
         fireEvent.click(screen.getByRole('button', { name: 'En revisión' }));
-        expect(screen.getAllByTestId('recent-row').map((r) => r.textContent)).toEqual([expect.stringContaining('Cocina')]);
+        await waitFor(() => expect(screen.getAllByTestId('recent-row').map((r) => r.textContent)).toEqual([expect.stringContaining('Cocina')]));
         fireEvent.click(screen.getByRole('button', { name: 'Aprobados' }));
-        expect(screen.getAllByTestId('recent-row').map((r) => r.textContent)).toEqual([expect.stringContaining('Bar')]);
+        await waitFor(() => expect(screen.getAllByTestId('recent-row').map((r) => r.textContent)).toEqual([expect.stringContaining('Bar')]));
         fireEvent.click(screen.getByRole('button', { name: 'Todos' }));
-        expect(screen.getAllByTestId('recent-row')).toHaveLength(2);
+        await waitFor(() => expect(screen.getAllByTestId('recent-row')).toHaveLength(2));
+        // The filter is applied by the server, from page 1.
+        expect(recentPage.mock.calls.map((c) => c[0])).toEqual(['all', 'review', 'approved', 'all']);
+        expect(recentPage.mock.calls.every((c) => c[1] === 1)).toBe(true);
     });
 
     it('recent result shows Sin diferencias, N diferencias · value, N a recontar, and — while in review', async () => {
@@ -106,8 +112,9 @@ describe('InventoryHome', () => {
     });
 
     it('load error shows inline retry, never an empty list', async () => {
-        const recent = vi.fn().mockRejectedValueOnce(new Error('x')).mockResolvedValue([sheet({ warehouseName: 'Bar' })]);
-        render(<InventoryHome api={{ recent }} user={user} onNew={vi.fn()} onContinue={vi.fn()} onSwitchUser={vi.fn()} />);
+        const recent = vi.fn().mockResolvedValue([sheet({ warehouseName: 'Bar' })]);
+        const recentPage = vi.fn().mockRejectedValueOnce(new Error('x')).mockResolvedValue({ items: [sheet({ warehouseName: 'Bar' })], total: 1 });
+        render(<InventoryHome api={{ recent, recentPage }} user={user} onNew={vi.fn()} onContinue={vi.fn()} onSwitchUser={vi.fn()} />);
         await screen.findByRole('alert');
         expect(screen.queryByText('Sin conteos.')).toBeNull();
         expect(screen.queryByRole('table')).toBeNull();
@@ -290,11 +297,73 @@ describe('NewCountScreen', () => {
 describe('InventoryHome open sheets (M13)', () => {
     it('a returned sheet older than the first page still shows under En curso', async () => {
         const old = sheet({ id: 3, warehouseName: 'Bodega vieja', displayStatus: 'DEVUELTO', status: 'DRAFT' } as Partial<RecentSheet>);
-        const recent = vi.fn((status?: string) => Promise.resolve(status === 'open' ? [old] : [sheet({ id: 90, warehouseName: 'Bar', displayStatus: 'APROBADO', status: 'APPROVED' } as Partial<RecentSheet>)]));
-        render(<InventoryHome api={{ recent }} user={user} onNew={vi.fn()} onContinue={vi.fn()} onSwitchUser={vi.fn()} />);
+        const recent = vi.fn((status?: string) => Promise.resolve(status === 'open' ? [old] : []));
+        const recentPage = pageOf([sheet({ id: 90, warehouseName: 'Bar', displayStatus: 'APROBADO', status: 'APPROVED' } as Partial<RecentSheet>)]);
+        render(<InventoryHome api={{ recent, recentPage }} user={user} onNew={vi.fn()} onContinue={vi.fn()} onSwitchUser={vi.fn()} />);
         const card = await screen.findByTestId('open-sheet');
         expect(within(card).getByText('Bodega vieja')).toBeInTheDocument();
         expect(recent).toHaveBeenCalledWith('open');
-        expect(recent).toHaveBeenCalledWith('all');
+        expect(recentPage).toHaveBeenCalledWith('all', 1, 20);
+    });
+});
+
+describe('InventoryHome Recientes paging', () => {
+    const many = (from: number, n: number, o: Partial<RecentSheet> = {}) =>
+        Array.from({ length: n }, (_, i) => sheet({ id: from + i, warehouseName: `Bodega ${from + i}`, status: 'APPROVED', displayStatus: 'APROBADO', result: { differences: 0, value: 0 }, ...o }));
+
+    it('Cargar más appends the next page, drops repeated rows and ends the list', async () => {
+        const recentPage = vi.fn((_s: string, page: number) =>
+            // Page 2 repeats the last row of page 1 (a count started meanwhile shifted the offsets).
+            Promise.resolve(page === 1 ? { items: many(1, 20), total: 26 } : { items: many(20, 6), total: 26 }),
+        );
+        render(<InventoryHome api={{ recent: vi.fn().mockResolvedValue([]), recentPage }} user={user} onNew={vi.fn()} onContinue={vi.fn()} onSwitchUser={vi.fn()} />);
+        expect(await screen.findAllByTestId('recent-row')).toHaveLength(20);
+        fireEvent.click(screen.getByRole('button', { name: /Cargar más/ }));
+        await waitFor(() => expect(screen.getAllByTestId('recent-row')).toHaveLength(25));
+        expect(recentPage).toHaveBeenLastCalledWith('all', 2, 20);
+        // 25 of 26 shown: the server count still says more, the next (short, all repeated) page closes the list.
+        fireEvent.click(screen.getByRole('button', { name: /Cargar más/ }));
+        expect(await screen.findByText('No hay más conteos · 25 en total')).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: /Cargar más/ })).toBeNull();
+    });
+
+    it('rows added on top do not close the list early: a page of repeats moves on to the next page', async () => {
+        const all = many(1, 30);
+        const recentPage = vi.fn((_s: string, page: number, size: number) => {
+            // Page 1 read, then 5 rows landed on top: every later page is shifted down by 5.
+            const shift = page === 1 ? 0 : 5;
+            const rows = all.slice((page - 1) * size - shift, page * size - shift);
+            return Promise.resolve({ items: rows, total: 35 });
+        });
+        render(<InventoryHome api={{ recent: vi.fn().mockResolvedValue([]), recentPage }} user={user} onNew={vi.fn()} onContinue={vi.fn()} onSwitchUser={vi.fn()} />);
+        await screen.findAllByTestId('recent-row');
+        fireEvent.click(screen.getByRole('button', { name: /Cargar más/ }));
+        await waitFor(() => expect(screen.getAllByTestId('recent-row')).toHaveLength(30));
+        expect(screen.queryByText('No hay más conteos', { exact: false })).toBeNull();
+    });
+
+    it('a failed page 1 keeps En curso and the filters on screen', async () => {
+        const open = sheet({ id: 3, warehouseName: 'Bodega abierta', displayStatus: 'EN_CURSO', status: 'DRAFT' } as Partial<RecentSheet>);
+        const recent = vi.fn((status?: string) => Promise.resolve(status === 'open' ? [open] : []));
+        const recentPage = vi.fn().mockRejectedValue(new OfflineError());
+        render(<InventoryHome api={{ recent, recentPage }} user={user} onNew={vi.fn()} onContinue={vi.fn()} onSwitchUser={vi.fn()} />);
+        await screen.findByRole('alert');
+        expect(screen.getByTestId('open-sheet')).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Todos' })).toBeInTheDocument();
+    });
+
+    it('a failed later page keeps the rows and offers a retry', async () => {
+        const recentPage = vi
+            .fn()
+            .mockResolvedValueOnce({ items: many(1, 20), total: 30 })
+            .mockRejectedValueOnce(new OfflineError())
+            .mockResolvedValueOnce({ items: many(21, 10), total: 30 });
+        render(<InventoryHome api={{ recent: vi.fn().mockResolvedValue([]), recentPage }} user={user} onNew={vi.fn()} onContinue={vi.fn()} onSwitchUser={vi.fn()} />);
+        await screen.findAllByTestId('recent-row');
+        fireEvent.click(screen.getByRole('button', { name: /Cargar más/ }));
+        expect(await screen.findByText('Requiere conexión para cargar más conteos.')).toBeInTheDocument();
+        expect(screen.getAllByTestId('recent-row')).toHaveLength(20);
+        fireEvent.click(screen.getByRole('button', { name: /Reintentar/ }));
+        await waitFor(() => expect(screen.getAllByTestId('recent-row')).toHaveLength(30));
     });
 });

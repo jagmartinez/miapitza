@@ -24,6 +24,42 @@ describe('RH UX/UI V2 schedule and legal configuration contract', () => {
     expect(scheduleStyles).not.toContain('.hr-schedule-filters');
   });
 
+  // Escala a miles de colaboradores: búsqueda y paginación 25/50/100 en el servidor (roster)
+  // y matriz con encabezado de días y columna de colaborador fijos.
+  it('scales the weekly schedule with search, pagination and sticky header/column', () => {
+    const weekView = read('./ScheduleWeekView.tsx');
+    const weekViewStyles = read('./ScheduleWeekView.css');
+    expect(schedules).toContain('aria-label="Buscar colaborador"');
+    expect(schedules).not.toContain('aria-label="Usuario"');
+    expect(schedules).toContain('<AppSelect<string> aria-label="Puesto"');
+    expect(schedules).toContain('size="compact"');
+    // Paginación y búsqueda en el servidor (roster): la vista no filtra ni pagina en memoria.
+    expect(weekView).not.toContain('useTablePagination');
+    expect(weekView).toContain('const SCHEDULE_PAGE_SIZE_OPTIONS = [25, 50, 100]');
+    expect(weekView).toContain('serverPagination');
+    expect(weekView).toContain('dayCounts?.[day]');
+    expect(schedules).toContain('scheduleClient.getScheduleRoster({');
+    expect(schedules).toContain('SEARCH_DEBOUNCE_MS = 300');
+    expect(schedules).toContain('activeRequest !== requestId.current');
+    expect(schedules).toContain('disabled: filtersLocked,');
+    expect(schedules).toMatch(/onChange=\{\(event\) => setSearch\(event\.target\.value\)\}\s*disabled=\{filtersLocked\}/);
+    expect(weekView).toContain('<Pagination');
+    expect(weekView).toContain('shiftsByUser');
+    expect(weekViewStyles).toMatch(/\.hr-schedule-matrix-row > :first-child \{\s*position: sticky;\s*left: 0;/);
+    expect(weekViewStyles).toContain('overflow: auto;');
+  });
+
+  it('writes one shift at a time and never re-sends the whole week from paged data', () => {
+    expect(schedules).toContain('scheduleClient.addScheduleShift(');
+    expect(schedules).toContain('scheduleClient.updateScheduleShift(');
+    expect(schedules).toContain('scheduleClient.deleteScheduleShift(');
+    expect(schedules).toContain('seedFromPublished: true');
+    expect(schedules).not.toContain('scheduleClient.updateSchedule(');
+    expect(schedules).not.toContain('scheduleClient.getSchedules(');
+    expect(schedules).not.toContain('existingShiftApiInput');
+    expect(schedules).not.toContain('seedDraftFromPublished');
+  });
+
   it('hides the positive online payroll notice while preserving the offline warning', () => {
     expect(legalSettings).toContain('{!online && <PayrollOnlineNotice online={online} />}');
     expect(legalSettings).not.toContain('\n      <PayrollOnlineNotice online={online} />');
@@ -43,10 +79,18 @@ describe('RH UX/UI V2 schedule and legal configuration contract', () => {
   });
 
   it('organizes legal settings as a control center with one selected-version workspace', () => {
-    // Layout migrado: centro de control y espacio de la versión abierta con paneles de un solo nivel (form.panel / form.split).
+    // Layout plano: centro de control sin tarjeta, versión abierta con pestañas (Resumen / Parámetros / Versiones),
+    // tasas como lista de definición y tabla progresiva de IR como DataTable; activar va en un modal con pie.
     expect(legalSettings).toContain('aria-label="Centro de control legal de nómina"');
     expect(legalSettings).toContain('aria-label="Espacio de trabajo de la versión abierta"');
-    expect(legalSettings).toContain('className={form.split}');
+    expect(legalSettings).not.toContain('className={form.split}');
+    expect(legalSettings).not.toContain('className={form.panel}');
+    expect(legalSettings).toContain('<Tabs');
+    expect(legalSettings).toContain('ariaLabel="Tabla progresiva de IR laboral"');
+    expect(legalSettings).toContain("header: 'Sobre exceso'");
+    expect(legalSettings).toContain('className="hr-legal-rates"');
+    expect(legalSettings).toMatch(/<FullScreenModal\s+size="compact"[\s\S]*footer=\{\([\s\S]*Activar versión legal/);
     expect(legalStyles).toContain('.hr-legal-readonly-operational dl');
+    expect(legalStyles).toContain('.hr-legal-rates dd');
   });
 });

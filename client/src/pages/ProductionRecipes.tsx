@@ -1,33 +1,36 @@
-import { useState, useEffect, useMemo } from 'react';
-import { productionRecipesAPI, productsAPI, unitsAPI } from '../services/api';
+import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import { productionRecipesAPI, unitsAPI } from '../services/api';
 import {
     AppSelect, Badge, Button, Checkbox, DataTable, EmptyState, Field, FormGrid, FormSection, FullScreenModal, IconButton, Input,
     PageContent, PageHeader, Skeleton, TableToolbar, Tabs, Textarea, formatNumber, formatPercent,
     type Column, type Opt, type Tone, LoadErrorState, Tooltip,
 } from '@/ui';
+import { usePagedQuery } from '../hooks/usePagedQuery';
+import {
+    fetchProductionRecipesPage, fetchRecipeCostAlerts,
+    type ProductionRecipeCounts, type ProductionRecipeRow, type ProductionRecipeUsedIn, type RecipeCostAlerts,
+} from '../services/productionPaged';
+import ProductAsyncSelect from '../components/ProductAsyncSelect';
 import { useAuth } from '../hooks/useAuth';
 import { useConfirmDialog } from '../context/ConfirmContext';
 import { useAppToast } from '../context/ToastContext';
 import { useCurrency } from '../hooks/useCurrency';
 import { getUserRoleNames } from '../utils/authz';
-import { FlaskConical, Plus, Pencil, Power, Copy, Trash2, Save, Eye, X, Search } from 'lucide-react';
-
-/** Columnas de la lista cuando el detalle ocupa el panel derecho (maestro-detalle). */
-const MASTER_KEYS = ['product', 'status', 'unitCost'];
+import { FlaskConical, Plus, Pencil, Power, Copy, Trash2, Save, Eye, Search } from 'lucide-react';
 import type { ProductionRecipe, Product, UnitOfMeasure, RecipeCost } from '../types';
 import {
-    COST_VARIATION_ALERT_PCT, costVariation, ingredientWeights, previousVersion, usedIn,
+    COST_VARIATION_ALERT_PCT, costVariation, ingredientWeights,
     type CostVariation,
 } from './recipeInsights';
 import s from './Production.module.css';
-
-import { getApiErrorMessage } from '../utils/apiError';
 
 interface ComponentRow {
     key: string;
     componentProductId: string;
     quantity: string;
     unitId: string;
+    /** Nombre ya conocido del componente (al editar) para no pedirlo de nuevo al servidor. */
+    label?: string;
 }
 
 /** Product types that can be produced (act as a recipe output). */
@@ -54,6 +57,10 @@ function makeRowKey(): string {
     return Math.random().toString(36).slice(2, 11);
 }
 
+function productLabel(p: Pick<Product, 'name' | 'type'>): string {
+    return `${p.name} — ${TYPE_LABELS[p.type] ?? p.type}`;
+}
+
 function displayedYieldUnit(recipe: ProductionRecipe): string {
     return recipe.yieldUnitAbbreviation?.trim()
         || recipe.yieldUnit?.abbreviation?.trim()
@@ -76,23 +83,32 @@ export default function ProductionRecipes() {
     const canManage = userRoleNames.some((role) => ['SUPERADMIN', 'ADMIN', 'BODEGA', 'CHEF'].includes(role));
     const canDelete = userRoleNames.some((role) => ['SUPERADMIN', 'ADMIN'].includes(role));
 
-    const [recipes, setRecipes] = useState<ProductionRecipe[]>([]);
-    const [products, setProducts] = useState<Product[]>([]);
     const [units, setUnits] = useState<UnitOfMeasure[]>([]);
-    const [loading, setLoading] = useState(true);
-    const [viewingRecipe, setViewingRecipe] = useState<ProductionRecipe | null>(null);
+    const [viewingRecipe, setViewingRecipe] = useState<ProductionRecipeRow | null>(null);
+    const viewSeq = useRef(0);
     const [detailLoading, setDetailLoading] = useState(false);
 
     const [statusFilter, setStatusFilter] = useState<'all' | 'ACTIVE' | 'DRAFT' | 'INACTIVE'>('all');
-    const [searchQuery, setSearchQuery] = useState('');
     const [focus, setFocus] = useState<'all' | 'rising' | 'nocost'>('all');
     const [loadError, setLoadError] = useState<string | null>(null);
+    const [alerts, setAlerts] = useState<RecipeCostAlerts | null>(null);
+
+    // Lista paginada en servidor: búsqueda (q), estado y alerta de costo se filtran allá;
+    // cada fila trae su versión anterior con costo (variación) y los badges vienen de `counts`.
+    const list = usePagedQuery<ProductionRecipeRow>(fetchProductionRecipesPage, {
+        filters: {
+            status: statusFilter === 'all' ? undefined : statusFilter,
+            focus: focus === 'all' ? undefined : focus,
+        },
+    });
+    const counts = list.extra?.counts as ProductionRecipeCounts | undefined;
 
     // Sidebar / form state
     const [isSidebarOpen, setIsSidebarOpen] = useState(false);
     const [editingRecipe, setEditingRecipe] = useState<ProductionRecipe | null>(null);
     const [saving, setSaving] = useState(false);
     const [productId, setProductId] = useState('');
+    const [selectedProduct, setSelectedProduct] = useState<Pick<Product, 'name'> | null>(null);
     const [name, setName] = useState('');
     const [yieldQuantity, setYieldQuantity] = useState('');
     const [yieldUnitId, setYieldUnitId] = useState('');
@@ -104,9 +120,31 @@ export default function ProductionRecipes() {
     const [previewCostLoading, setPreviewCostLoading] = useState(false);
     const [activeFormTab, setActiveFormTab] = useState<'recipe' | 'components' | 'cost'>('recipe');
 
-    useEffect(() => {
-        loadAll();
+    /** Conteo de alertas de costo de todo el catálogo (cálculo costoso: solo al cargar y tras cambios). */
+    const loadAlerts = useCallback(async () => {
+        try {
+            setAlerts(await fetchRecipeCostAlerts());
+        } catch (error) {
+            console.error('Error loading recipe cost alerts:', error);
+            setAlerts(null);
+        }
     }, []);
+
+    const loadUnits = useCallback(async () => {
+        setLoadError(null);
+        try {
+            const unitsRes = await unitsAPI.getAll();
+            setUnits(Array.isArray(unitsRes.data.data) ? unitsRes.data.data : []);
+        } catch (error) {
+            console.error('Error loading units:', error);
+            setLoadError(errMsg(error, 'No se pudieron cargar las unidades de medida.'));
+        }
+    }, []);
+
+    useEffect(() => {
+        void loadUnits();
+        void loadAlerts();
+    }, [loadUnits, loadAlerts]);
 
     useEffect(() => {
         if (!isSidebarOpen || !productId || !yieldQuantity) {
@@ -154,90 +192,44 @@ export default function ProductionRecipes() {
         };
     }, [isSidebarOpen, productId, yieldQuantity, yieldUnitId, rows]);
 
-    const loadAll = async () => {
-        setLoading(true);
-        setLoadError(null);
-        try {
-            const [recipesRes, productsRes, unitsRes] = await Promise.all([
-                productionRecipesAPI.getAll(),
-                productsAPI.getAll({ limit: 1000, active: true }),
-                unitsAPI.getAll(),
-            ]);
-            setRecipes(Array.isArray(recipesRes.data.data) ? recipesRes.data.data : []);
-            setProducts(Array.isArray(productsRes.data.data) ? productsRes.data.data : []);
-            setUnits(Array.isArray(unitsRes.data.data) ? unitsRes.data.data : []);
-            setLoadError(null);
-        } catch (error) {
-            console.error('Error loading production recipes:', error);
-            setRecipes([]);
-            setLoadError(errMsg(error, 'No se pudieron cargar las recetas, productos o unidades.') + ' Las recetas no disponibles no se muestran ni entran en ningún total.');
-        } finally {
-            setLoading(false);
-        }
-    };
-
+    /** Tras un cambio: recarga la página actual y el conteo de alertas. */
     const loadRecipes = async () => {
-        try {
-            const res = await productionRecipesAPI.getAll();
-            setRecipes(Array.isArray(res.data.data) ? res.data.data : []);
-            setLoadError(null);
-        } catch (error) {
-            console.error('Error reloading production recipes:', error);
-            setLoadError(getApiErrorMessage(error, 'No se pudo actualizar el listado de recetas (se conserva la última información disponible)'));
-        }
+        list.reload();
+        await loadAlerts();
     };
 
-    const handleView = async (recipe: ProductionRecipe) => {
-        setViewingRecipe(recipe);
+    const closeView = () => {
+        viewSeq.current += 1;
+        setViewingRecipe(null);
+    };
+
+    /** Acepta una fila completa o una receta de "Se usa en" (sin componentes hasta cargar el detalle). */
+    const handleView = async (recipe: ProductionRecipeRow | ProductionRecipeUsedIn) => {
+        const seq = ++viewSeq.current;
+        setViewingRecipe({ components: [], ...recipe } as ProductionRecipeRow);
         setDetailLoading(true);
         try {
             const response = await productionRecipesAPI.getById(recipe.id);
-            setViewingRecipe(response.data.data as ProductionRecipe);
+            if (seq !== viewSeq.current) return;
+            setViewingRecipe(response.data.data as ProductionRecipeRow);
         } catch (error: unknown) {
+            if (seq !== viewSeq.current) return;
             showError(errMsg(error, 'No se pudo cargar el detalle de la receta'));
             setViewingRecipe(null);
         } finally {
-            setDetailLoading(false);
+            if (seq === viewSeq.current) setDetailLoading(false);
         }
     };
-
-    const producibleProducts = useMemo(
-        () => products.filter((p) => PRODUCIBLE_TYPES.includes(p.type)),
-        [products]
-    );
-
-    const productOptions: Opt<string>[] = useMemo(
-        () => producibleProducts.map((p) => ({
-            value: String(p.id),
-            label: `${p.name}${p.sku ? ` (${p.sku})` : ''} — ${TYPE_LABELS[p.type]}`,
-        })),
-        [producibleProducts]
-    );
-
-    const componentOptions: Opt<string>[] = useMemo(
-        () => products
-            .filter((p) => String(p.id) !== productId)
-            .map((p) => ({
-                value: String(p.id),
-                label: `${p.name}${p.sku ? ` (${p.sku})` : ''} — ${TYPE_LABELS[p.type]}`,
-            })),
-        [products, productId]
-    );
 
     const unitOptions: Opt<string>[] = useMemo(
         () => units.map((u) => ({ value: String(u.id), label: `${u.name} (${u.abbreviation})` })),
         [units]
     );
 
-    const productById = useMemo(() => {
-        const map = new Map<number, Product>();
-        products.forEach((p) => map.set(p.id, p));
-        return map;
-    }, [products]);
-
     const resetForm = () => {
         setEditingRecipe(null);
         setProductId('');
+        setSelectedProduct(null);
         setName('');
         setYieldQuantity('');
         setYieldUnitId('');
@@ -269,6 +261,7 @@ export default function ProductionRecipes() {
         }
         setEditingRecipe(recipe);
         setProductId(String(recipe.productId));
+        setSelectedProduct(recipe.product ?? null);
         setName(recipe.name || '');
         setYieldQuantity(recipe.yieldQuantity != null ? String(recipe.yieldQuantity) : '');
         setYieldUnitId(recipe.yieldUnitId != null ? String(recipe.yieldUnitId) : '');
@@ -280,6 +273,7 @@ export default function ProductionRecipes() {
                     componentProductId: String(c.componentProductId),
                     quantity: c.quantity != null ? String(c.quantity) : '',
                     unitId: c.unitId != null ? String(c.unitId) : '',
+                    label: c.componentProduct?.name,
                 }))
                 : [emptyRow()]
         );
@@ -292,10 +286,10 @@ export default function ProductionRecipes() {
         resetForm();
     };
 
-    const handleProductChange = (value: string) => {
-        setProductId(value);
+    const handleProductChange = (id: number | null, prod: Product | null) => {
+        setProductId(id ? String(id) : '');
+        setSelectedProduct(prod);
         // Default yield unit to the product's base unit when known.
-        const prod = value ? productById.get(Number(value)) : undefined;
         if (prod?.baseUnitId) {
             setYieldUnitId(String(prod.baseUnitId));
         }
@@ -455,49 +449,20 @@ export default function ProductionRecipes() {
         INACTIVE: { tone: 'neutral', label: 'Inactiva' },
     };
 
-    /** Variación contra la versión anterior de cada receta (null = no calculable o sin versión previa). */
-    const variationById = new Map<number, CostVariation | null>(
-        recipes.map((recipe) => [recipe.id, costVariation(recipe, previousVersion(recipe, recipes))])
-    );
-    const isRising = (recipe: ProductionRecipe) => {
-        const v = variationById.get(recipe.id);
-        return recipe.status === 'ACTIVE' && !!v && v.deltaPct >= COST_VARIATION_ALERT_PCT;
-    };
-    const hasNoCost = (recipe: ProductionRecipe) => recipe.status !== 'INACTIVE' && !recipe.cost;
+    /** Variación contra la versión anterior (que el servidor adjunta a cada fila; null = no calculable o sin versión previa). */
+    const variationById = useMemo(() => new Map<number, CostVariation | null>(
+        list.items.map((recipe) => [recipe.id, costVariation(recipe, recipe.previousVersion)])
+    ), [list.items]);
 
-    const filteredRecipes = recipes.filter((recipe) => {
-        const matchesStatus = statusFilter === 'all' || recipe.status === statusFilter;
-        const matchesFocus = focus === 'all' || (focus === 'rising' ? isRising(recipe) : hasNoCost(recipe));
-        const q = searchQuery.trim().toLowerCase();
-        if (!q) return matchesStatus && matchesFocus;
-        const matchesSearch =
-            (recipe.product?.name || '').toLowerCase().includes(q) ||
-            (recipe.product?.sku || '').toLowerCase().includes(q) ||
-            (recipe.name || '').toLowerCase().includes(q);
-        return matchesStatus && matchesFocus && matchesSearch;
-    });
-
-    const risingCount = recipes.filter(isRising).length;
-    const noCostCount = recipes.filter(hasNoCost).length;
-    const countBy = (status: ProductionRecipe['status']) => recipes.filter((r) => r.status === status).length;
-
-    const selectedProduct = productId ? productById.get(Number(productId)) : undefined;
-
-    if (loading) {
-        return (
-            <PageContent>
-                <PageHeader title="Recetas de producción" description="Define recetas multinivel para productos intermedios y terminados" />
-                <div role="status" aria-label="Cargando recetas…"><Skeleton height={240} /></div>
-            </PageContent>
-        );
-    }
-
-    const statusTabs: Array<{ id: typeof statusFilter; label: string; badge: number }> = [
-        { id: 'all', label: 'Todas', badge: recipes.length },
-        { id: 'ACTIVE', label: 'Activas', badge: countBy('ACTIVE') },
-        { id: 'DRAFT', label: 'Borradores', badge: countBy('DRAFT') },
-        { id: 'INACTIVE', label: 'Inactivas', badge: countBy('INACTIVE') },
+    const badgeOf = (key: keyof ProductionRecipeCounts) => (list.error || !counts ? undefined : counts[key] ?? 0);
+    const statusTabs: Array<{ id: typeof statusFilter; label: string; badge: number | undefined }> = [
+        { id: 'all', label: 'Todas', badge: badgeOf('all') },
+        { id: 'ACTIVE', label: 'Activas', badge: badgeOf('ACTIVE') },
+        { id: 'DRAFT', label: 'Borradores', badge: badgeOf('DRAFT') },
+        { id: 'INACTIVE', label: 'Inactivas', badge: badgeOf('INACTIVE') },
     ];
+    /** Catálogo vacío de verdad (no por filtros): muestra la invitación a crear la primera receta. */
+    const catalogEmpty = !list.loading && !list.error && counts?.all === 0 && !list.search.trim() && focus === 'all';
 
     const columns: Column<ProductionRecipe>[] = [
         {
@@ -578,20 +543,18 @@ export default function ProductionRecipes() {
         },
     ];
 
-    const detail = viewingRecipe && (() => {
-        const outputProduct = productById.get(viewingRecipe.productId);
-        const outputName = viewingRecipe.product?.name || outputProduct?.name || `Producto #${viewingRecipe.productId}`;
-        const outputSku = viewingRecipe.product?.sku || outputProduct?.sku;
-        const outputType = outputProduct?.type || viewingRecipe.product?.type;
+    const detailModal = viewingRecipe && (() => {
+        const outputName = viewingRecipe.product?.name || `Producto #${viewingRecipe.productId}`;
+        const outputSku = viewingRecipe.product?.sku;
+        const outputType = viewingRecipe.product?.type;
         const yieldUnit = displayedYieldUnit(viewingRecipe);
         const statusLabel = viewingRecipe.status === 'ACTIVE' ? 'Activa' : viewingRecipe.status === 'DRAFT' ? 'Borrador' : 'Inactiva';
         const unitCost = viewingRecipe.cost ? Number(viewingRecipe.cost.unitCost) : null;
-        const previous = previousVersion(viewingRecipe, recipes);
+        // Versión anterior y "Se usa en" vienen del servidor (GET /production-recipes/:id).
+        const previous = viewingRecipe.previousVersion ?? null;
         const variation = costVariation(viewingRecipe, previous);
         const weights = new Map(ingredientWeights(viewingRecipe).map((w) => [w.componentProductId, w.pct]));
-        const parents = usedIn(viewingRecipe, recipes);
-
-        if (detailLoading) return <Skeleton height={240} />;
+        const parents = viewingRecipe.usedIn ?? [];
 
         const componentRows = viewingRecipe.components.map((component, index) => {
             const costLine = viewingRecipe.cost?.lines.find((line) => line.componentProductId === component.componentProductId);
@@ -609,117 +572,121 @@ export default function ProductionRecipes() {
         type ComponentRow = (typeof componentRows)[number];
 
         return (
-            <div className={s.recipeDetail} data-testid="production-recipe-detail">
-                <header className={s.recipeHead}>
-                    <div className={s.cellStack}>
-                        <h2 className={s.recipeTitle}>{outputName}</h2>
-                        <div className={s.recipeMeta}>
-                            <Badge tone={STATUS_TONE_BY_RECIPE[viewingRecipe.status].tone} dot>{statusLabel} · v{viewingRecipe.version}</Badge>
-                            {outputSku && <span className={s.cellSub}>SKU {outputSku}</span>}
-                            {viewingRecipe.name && <span className={s.cellSub}>{viewingRecipe.name}</span>}
-                        </div>
-                    </div>
-                    <div className={s.rowActions}>
-                        {canManage && <Button icon={Copy} onClick={() => void handleCreateVersion(viewingRecipe)}>Nueva versión</Button>}
+            <FullScreenModal
+                isOpen
+                onClose={closeView}
+                title={outputName}
+                breadcrumb={['Recetas de producción']}
+                status={<Badge tone={STATUS_TONE_BY_RECIPE[viewingRecipe.status].tone} dot>{statusLabel} · v{viewingRecipe.version}</Badge>}
+                subtitle={[outputSku ? `SKU ${outputSku}` : null, viewingRecipe.name || null].filter(Boolean).join(' · ') || undefined}
+                footer={({ requestClose }) => (
+                    <>
+                        <Button variant="ghost" onClick={requestClose}>Cerrar</Button>
+                        {canManage && <Button icon={Copy} disabled={detailLoading} onClick={() => void handleCreateVersion(viewingRecipe)}>Nueva versión</Button>}
                         {canManage && viewingRecipe.status === 'DRAFT' && (
-                            <Button variant="primary" icon={Pencil} onClick={() => { const recipe = viewingRecipe; setViewingRecipe(null); handleOpenEdit(recipe); }}>
+                            <Button variant="primary" icon={Pencil} disabled={detailLoading} onClick={() => { const recipe = viewingRecipe; closeView(); handleOpenEdit(recipe); }}>
                                 Editar receta
                             </Button>
                         )}
-                        <IconButton icon={X} label="Cerrar detalle" tooltip="Cerrar" onClick={() => setViewingRecipe(null)} />
-                    </div>
-                </header>
+                    </>
+                )}
+            >
+                {detailLoading ? (
+                    <div role="status" aria-label="Cargando detalle de la receta"><Skeleton height={240} /></div>
+                ) : (
+                    <div className={s.recipeDetail} data-testid="production-recipe-detail">
+                        {variation && Math.abs(variation.deltaPct) >= 0.005 && (
+                            <div className={`${s.variation} ${variation.deltaPct >= COST_VARIATION_ALERT_PCT ? s.variationUp : ''}`} role="status">
+                                <strong>
+                                    El costo unitario {variation.deltaPct > 0 ? 'subió' : 'bajó'} {formatPercent(Math.abs(variation.deltaPct))} frente a la v{previous?.version}
+                                </strong>
+                                <span>
+                                    De {formatMoney(variation.previousUnitCost)} a {formatMoney(variation.unitCost)}.
+                                    {variation.cause ? ` Insumo causante: ${variation.cause.name} (${variation.cause.deltaUnitCost > 0 ? '+' : '-'}${formatMoney(Math.abs(variation.cause.deltaUnitCost))} por unidad).` : ''}
+                                </span>
+                            </div>
+                        )}
 
-                {variation && Math.abs(variation.deltaPct) >= 0.005 && (
-                    <div className={`${s.variation} ${variation.deltaPct >= COST_VARIATION_ALERT_PCT ? s.variationUp : ''}`} role="status">
-                        <strong>
-                            El costo unitario {variation.deltaPct > 0 ? 'subió' : 'bajó'} {formatPercent(Math.abs(variation.deltaPct))} frente a la v{previous?.version}
-                        </strong>
-                        <span>
-                            De {formatMoney(variation.previousUnitCost)} a {formatMoney(variation.unitCost)}.
-                            {variation.cause ? ` Insumo causante: ${variation.cause.name} (${variation.cause.deltaUnitCost > 0 ? '+' : '-'}${formatMoney(Math.abs(variation.cause.deltaUnitCost))} por unidad).` : ''}
-                        </span>
+                        <dl className={s.facts}>
+                            <div><dt>Rendimiento del lote</dt><dd>{formatNumber(viewingRecipe.yieldQuantity, 2)} {yieldUnit}</dd></div>
+                            <div><dt>Costo del lote</dt><dd>{viewingRecipe.cost ? formatMoney(viewingRecipe.cost.batchCost) : 'N/D'}</dd></div>
+                            <div><dt>Costo unitario</dt><dd>{unitCost === null ? 'N/D' : formatMoney(unitCost)}</dd></div>
+                            <div><dt>Tipo de producto</dt><dd>{outputType ? TYPE_LABELS[outputType] : 'Sin clasificar'}</dd></div>
+                        </dl>
+                        {viewingRecipe.costError && <p className={s.cellSub} role="alert">{viewingRecipe.costError}</p>}
+
+                        <section aria-label="Componentes de la preparación" className={s.recipeSection}>
+                            <h3 className={s.recipeSectionTitle}>
+                                Componentes de la preparación
+                                <span className={s.cellSub}>Costos al promedio ponderado vigente</span>
+                            </h3>
+                            <DataTable<ComponentRow>
+                                ariaLabel="Componentes de la receta"
+                                rows={componentRows}
+                                rowKey={(row) => row.key}
+                                minWidth="0"
+                                variant="flat"
+                                hidePaginationIfSinglePage
+                                footerLabel="Total del lote"
+                                empty="La receta no tiene componentes."
+                                columns={[
+                                    {
+                                        key: 'name',
+                                        header: 'Insumo',
+                                        render: (row) => (
+                                            <div className={s.cellStack}>
+                                                <span className={s.cellTitle}>{row.name}</span>
+                                                {row.sku && <span className={s.cellSub}>{row.sku}</span>}
+                                            </div>
+                                        ),
+                                    },
+                                    { key: 'quantity', header: 'Cantidad', type: 'qty', render: (row) => `${formatNumber(row.quantity)} ${row.unit}`.trim() },
+                                    {
+                                        key: 'unitCost', header: `Costo unit. (${symbol})`, type: 'money',
+                                        render: (row) => (row.unitCost === null ? 'N/D' : formatNumber(row.unitCost, row.unitCost !== 0 && Math.abs(row.unitCost) < 1 ? 4 : 2)),
+                                    },
+                                    {
+                                        key: 'totalCost', header: `Costo (${symbol})`, type: 'money', total: true,
+                                        accessor: (row) => row.totalCost ?? 0,
+                                        render: (row) => (row.totalCost === null ? 'N/D' : formatNumber(row.totalCost)),
+                                    },
+                                    {
+                                        key: 'weight', header: '% costo', headerTitle: 'Peso del insumo en el costo del lote', type: 'percent',
+                                        render: (row) => (row.weight === undefined ? 'N/D' : formatPercent(row.weight)),
+                                    },
+                                ]}
+                            />
+                        </section>
+
+                        <section aria-label="Se usa en" className={s.recipeSection}>
+                            <h3 className={s.recipeSectionTitle}>Se usa en</h3>
+                            {parents.length > 0 ? (
+                                <ul className={s.usedIn}>
+                                    {parents.map((parent) => (
+                                        <li key={parent.id}>
+                                            <Button variant="ghost" onClick={() => void handleView(parent)}>
+                                                {parent.product?.name || `Producto #${parent.productId}`} · v{parent.version}
+                                            </Button>
+                                            <Badge tone={STATUS_TONE_BY_RECIPE[parent.status].tone}>{STATUS_TONE_BY_RECIPE[parent.status].label}</Badge>
+                                        </li>
+                                    ))}
+                                </ul>
+                            ) : (
+                                <p className={s.cellSub}>Ninguna receta vigente usa este producto como componente.</p>
+                            )}
+                        </section>
+
+                        <section aria-label="Indicaciones y observaciones" className={s.recipeSection}>
+                            <h3 className={s.recipeSectionTitle}>Indicaciones y observaciones</h3>
+                            <p className={s.cellSub}>{viewingRecipe.notes || 'Esta receta no tiene indicaciones adicionales.'}</p>
+                            <p className={s.cellSub}>
+                                Creada por {viewingRecipe.createdBy?.name || 'usuario no disponible'} el {new Date(viewingRecipe.createdAt).toLocaleString('es-NI')}.
+                                {' '}Última actualización: {new Date(viewingRecipe.updatedAt).toLocaleString('es-NI')}.
+                            </p>
+                        </section>
                     </div>
                 )}
-
-                <dl className={s.facts}>
-                    <div><dt>Rendimiento del lote</dt><dd>{formatNumber(viewingRecipe.yieldQuantity, 2)} {yieldUnit}</dd></div>
-                    <div><dt>Costo del lote</dt><dd>{viewingRecipe.cost ? formatMoney(viewingRecipe.cost.batchCost) : 'N/D'}</dd></div>
-                    <div><dt>Costo unitario</dt><dd>{unitCost === null ? 'N/D' : formatMoney(unitCost)}</dd></div>
-                    <div><dt>Tipo de producto</dt><dd>{outputType ? TYPE_LABELS[outputType] : 'Sin clasificar'}</dd></div>
-                </dl>
-                {viewingRecipe.costError && <p className={s.cellSub} role="alert">{viewingRecipe.costError}</p>}
-
-                <section aria-label="Componentes de la preparación" className={s.recipeSection}>
-                    <h3 className={s.recipeSectionTitle}>
-                        Componentes de la preparación
-                        <span className={s.cellSub}>Costos al promedio ponderado vigente</span>
-                    </h3>
-                    <DataTable<ComponentRow>
-                        ariaLabel="Componentes de la receta"
-                        rows={componentRows}
-                        rowKey={(row) => row.key}
-                        minWidth="0"
-                        variant="flat"
-                        hidePaginationIfSinglePage
-                        footerLabel="Total del lote"
-                        empty="La receta no tiene componentes."
-                        columns={[
-                            {
-                                key: 'name',
-                                header: 'Insumo',
-                                render: (row) => (
-                                    <div className={s.cellStack}>
-                                        <span className={s.cellTitle}>{row.name}</span>
-                                        {row.sku && <span className={s.cellSub}>{row.sku}</span>}
-                                    </div>
-                                ),
-                            },
-                            { key: 'quantity', header: 'Cantidad', type: 'qty', render: (row) => `${formatNumber(row.quantity)} ${row.unit}`.trim() },
-                            {
-                                key: 'unitCost', header: `Costo unit. (${symbol})`, type: 'money',
-                                render: (row) => (row.unitCost === null ? 'N/D' : formatNumber(row.unitCost, row.unitCost !== 0 && Math.abs(row.unitCost) < 1 ? 4 : 2)),
-                            },
-                            {
-                                key: 'totalCost', header: `Costo (${symbol})`, type: 'money', total: true,
-                                accessor: (row) => row.totalCost ?? 0,
-                                render: (row) => (row.totalCost === null ? 'N/D' : formatNumber(row.totalCost)),
-                            },
-                            {
-                                key: 'weight', header: '% costo', headerTitle: 'Peso del insumo en el costo del lote', type: 'percent',
-                                render: (row) => (row.weight === undefined ? 'N/D' : formatPercent(row.weight)),
-                            },
-                        ]}
-                    />
-                </section>
-
-                <section aria-label="Se usa en" className={s.recipeSection}>
-                    <h3 className={s.recipeSectionTitle}>Se usa en</h3>
-                    {parents.length > 0 ? (
-                        <ul className={s.usedIn}>
-                            {parents.map((parent) => (
-                                <li key={parent.id}>
-                                    <Button variant="ghost" onClick={() => void handleView(parent)}>
-                                        {parent.product?.name || `Producto #${parent.productId}`} · v{parent.version}
-                                    </Button>
-                                    <Badge tone={STATUS_TONE_BY_RECIPE[parent.status].tone}>{STATUS_TONE_BY_RECIPE[parent.status].label}</Badge>
-                                </li>
-                            ))}
-                        </ul>
-                    ) : (
-                        <p className={s.cellSub}>Ninguna receta vigente usa este producto como componente.</p>
-                    )}
-                </section>
-
-                <section aria-label="Indicaciones y observaciones" className={s.recipeSection}>
-                    <h3 className={s.recipeSectionTitle}>Indicaciones y observaciones</h3>
-                    <p className={s.cellSub}>{viewingRecipe.notes || 'Esta receta no tiene indicaciones adicionales.'}</p>
-                    <p className={s.cellSub}>
-                        Creada por {viewingRecipe.createdBy?.name || 'usuario no disponible'} el {new Date(viewingRecipe.createdAt).toLocaleString('es-NI')}.
-                        {' '}Última actualización: {new Date(viewingRecipe.updatedAt).toLocaleString('es-NI')}.
-                    </p>
-                </section>
-            </div>
+            </FullScreenModal>
         );
     })();
 
@@ -744,8 +711,8 @@ export default function ProductionRecipes() {
                     aria-label="Buscar receta"
                     placeholder="Buscar por producto, SKU o receta..."
                     prefix={<Search size={14} aria-hidden="true" />}
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
+                    value={list.search}
+                    onChange={(e) => list.setSearch(e.target.value)}
                 />
                 <AppSelect<'all' | 'rising' | 'nocost'>
                     aria-label="Filtrar por alerta de costo"
@@ -753,43 +720,33 @@ export default function ProductionRecipes() {
                     isSearchable={false}
                     options={[
                         { value: 'all', label: 'Todas las alertas de costo' },
-                        { value: 'rising', label: `Costo al alza (${formatNumber(risingCount, 0)})` },
-                        { value: 'nocost', label: `Sin costo calculable (${formatNumber(noCostCount, 0)})` },
+                        { value: 'rising', label: alerts ? `Costo al alza (${formatNumber(alerts.rising, 0)})` : 'Costo al alza' },
+                        { value: 'nocost', label: alerts ? `Sin costo calculable (${formatNumber(alerts.nocost, 0)})` : 'Sin costo calculable' },
                     ]}
                     value={focus}
                     onChange={(v) => setFocus(v ?? 'all')}
                 />
             </TableToolbar>
 
-            {/* Sin receta seleccionada la tabla usa todo el ancho; el panel aparece al elegir una fila. */}
-            {loadError && <LoadErrorState message={loadError} onRetry={() => { void loadAll(); }} />}
-            <div className={detail ? s.masterDetail : undefined}>
-                <div className={s.master}>
-                    <DataTable<ProductionRecipe>
-                        ariaLabel="Recetas de producción"
-                        columns={detail ? columns.filter((c) => MASTER_KEYS.includes(c.key)) : columns}
-                        rows={filteredRecipes}
-                        rowKey={(recipe) => recipe.id}
-                        resetKey={`${statusFilter}-${focus}-${searchQuery}`}
-                        minWidth={detail ? '0' : '64rem'}
-                        rowTone={(recipe) => (recipe.id === viewingRecipe?.id ? 'primary' : undefined)}
-                        onRowClick={(recipe) => void handleView(recipe)}
-                        empty={
-                            <EmptyState
-                                icon={FlaskConical}
-                                title={recipes.length === 0 ? 'Aún no hay recetas de producción' : 'No se encontraron recetas con los filtros seleccionados'}
-                                description={recipes.length === 0 ? 'Crea la primera para empezar.' : undefined}
-                                action={canManage && recipes.length === 0 ? <Button variant="primary" icon={Plus} onClick={handleOpenCreate}>Nueva receta</Button> : undefined}
-                            />
-                        }
+            {loadError && <LoadErrorState message={loadError} onRetry={() => { void loadUnits(); }} />}
+            <DataTable<ProductionRecipeRow>
+                {...list.tableProps}
+                ariaLabel="Recetas de producción"
+                columns={columns}
+                rowKey={(recipe) => recipe.id}
+                minWidth="64rem"
+                onRowClick={(recipe) => void handleView(recipe)}
+                empty={
+                    <EmptyState
+                        icon={FlaskConical}
+                        title={catalogEmpty ? 'Aún no hay recetas de producción' : 'No se encontraron recetas con los filtros seleccionados'}
+                        description={catalogEmpty ? 'Crea la primera para empezar.' : undefined}
+                        action={canManage && catalogEmpty ? <Button variant="primary" icon={Plus} onClick={handleOpenCreate}>Nueva receta</Button> : undefined}
                     />
-                </div>
-                {detail && (
-                    <aside className={s.detail} aria-label="Detalle de la receta">
-                        {detail}
-                    </aside>
-                )}
-            </div>
+                }
+            />
+
+            {detailModal}
 
             <FullScreenModal
                 isOpen={isSidebarOpen}
@@ -816,11 +773,13 @@ export default function ProductionRecipes() {
                         <FormSection title="Datos de la receta">
                             <FormGrid>
                                 <Field label="Producto que genera la receta" htmlFor="pr-product" required>
-                                    <AppSelect<string>
+                                    <ProductAsyncSelect
                                         inputId="pr-product"
-                                        options={productOptions}
-                                        value={productId || null}
-                                        onChange={(v) => handleProductChange(v ?? '')}
+                                        type={PRODUCIBLE_TYPES}
+                                        value={productId ? Number(productId) : null}
+                                        selectedLabel={selectedProduct?.name}
+                                        formatLabel={productLabel}
+                                        onChange={handleProductChange}
                                         placeholder="Selecciona un intermedio o producto terminado..."
                                         isDisabled={!!editingRecipe}
                                     />
@@ -875,11 +834,13 @@ export default function ProductionRecipes() {
                                     return (
                                         <div key={row.key} className={s.componentRow}>
                                             <div className={s.componentProduct}>
-                                                <AppSelect<string>
+                                                <ProductAsyncSelect
                                                     aria-label={`Componente ${index + 1}`}
-                                                    options={componentOptions}
-                                                    value={row.componentProductId || null}
-                                                    onChange={(v) => updateRow(row.key, { componentProductId: v ?? '' })}
+                                                    value={row.componentProductId ? Number(row.componentProductId) : null}
+                                                    excludeIds={productId ? [Number(productId)] : undefined}
+                                                    selectedLabel={row.label}
+                                                    formatLabel={productLabel}
+                                                    onChange={(id, product) => updateRow(row.key, { componentProductId: id ? String(id) : '', label: product?.name })}
                                                     placeholder="Componente..."
                                                 />
                                             </div>

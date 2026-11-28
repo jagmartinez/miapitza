@@ -43,7 +43,8 @@ describe('RH migrado al design system (@/ui)', () => {
     for (const name of TABLE_PAGES) {
       const source = pages.find((page) => page.name === name)!.source;
       expect(source, name).toContain('<DataTable');
-      expect(source, name).toMatch(/pagination=\{\{ mode: '(client|server)'/);
+      // mode 'server' llega por usePagedQuery(...).tableProps.
+      expect(source, name).toMatch(/pagination=\{\{ mode: '(client|server)'|\.tableProps\}/);
     }
   });
 

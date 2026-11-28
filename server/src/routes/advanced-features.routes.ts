@@ -5,6 +5,7 @@ import { DynamicPricingService } from '../services/dynamic-pricing.service';
 import { RecipeScalingService } from '../services/recipe-scaling.service';
 import { TicketPrintingService } from '../services/ticket-printing.service';
 import { BankReconciliationService } from '../services/bank-reconciliation.service';
+import { buildPagination, parsePagination, sendPaged } from '../utils/pagination';
 import { authMiddleware, requireRole } from '../middlewares/auth';
 import { ADMINS, CASHIERS, INVENTORY, KITCHEN, OPERATIONS } from '../constants/roles';
 import { validate } from '../middlewares/validate';
@@ -60,7 +61,12 @@ router.get('/waste/report', requireRole(...INVENTORY), async (req: Request, res:
             branchId
         });
 
-        res.json({ success: true, data: report });
+        // Paginación opt-in (page/limit/pageSize): data = detalle de la página; summary y byReason
+        // (rango completo) van como hermanos. Sin ellos, la forma de siempre { data: { summary, byReason, details } }.
+        const pg = parsePagination(req.query);
+        if (!pg) return res.json({ success: true, data: report });
+        const { details, ...totals } = report;
+        return sendPaged(res, details.slice(pg.skip, pg.skip + pg.take), buildPagination(pg.page, pg.limit, details.length), totals);
     } catch (error: unknown) {
         if (error instanceof BranchScopeError) return next(error);
         next({ statusCode: 500, message: getErrorMessage(error) });
@@ -242,6 +248,14 @@ router.get('/reconciliation', requireRole(...CASHIERS), async (req: Request, res
             parsedEndDate,
             branchId
         );
+        // Opt-in: los agregados (totals, reconciliation) siempre cubren TODO el periodo;
+        // solo se pagina el detalle por turno (shiftDetails).
+        const pg = parsePagination(req.query);
+        if (pg) {
+            // `data` es el arreglo de turnos de la página; los agregados del periodo van como hermanos.
+            const { shiftDetails, ...aggregates } = status;
+            return sendPaged(res, shiftDetails.slice(pg.skip, pg.skip + pg.take), buildPagination(pg.page, pg.limit, shiftDetails.length), aggregates);
+        }
         res.json({ success: true, data: status });
     } catch (error: unknown) {
         if (error instanceof BranchScopeError) return next(error);
@@ -253,6 +267,11 @@ router.get('/reconciliation/pending', requireRole(...CASHIERS), async (req: Requ
     try {
         const companyId = req.user!.companyId;
         const branchId = resolveBranchScope(req.user!, req.query.branchId ? parseInt(req.query.branchId as string, 10) : undefined);
+        const pg = parsePagination(req.query);
+        if (pg) {
+            const page = await BankReconciliationService.getPendingReconciliationsPage(companyId, branchId, pg);
+            return sendPaged(res, page.items, buildPagination(pg.page, pg.limit, page.total));
+        }
         const pending = await BankReconciliationService.getPendingReconciliations(companyId, branchId);
         res.json({ success: true, data: pending });
     } catch (error: unknown) {
@@ -276,6 +295,11 @@ router.post('/reconciliation/deposit', requireRole(...ADMINS), validate(s.record
 router.get('/reconciliation/deposits', requireRole(...CASHIERS), async (req: Request, res: Response, next: NextFunction) => {
     try {
         const branchId = resolveBranchScope(req.user!, req.query.branchId ? parseInt(req.query.branchId as string, 10) : undefined);
+        const pg = parsePagination(req.query);
+        if (pg) {
+            const page = await BankReconciliationService.getDeposits(req.user!.companyId, branchId, pg) as { items: unknown[]; total: number };
+            return sendPaged(res, page.items, buildPagination(pg.page, pg.limit, page.total));
+        }
         const deposits = await BankReconciliationService.getDeposits(req.user!.companyId, branchId);
         res.json({ success: true, data: deposits });
     } catch (error: unknown) {

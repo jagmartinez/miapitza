@@ -1,0 +1,7 @@
+/* Contenedor neutro del shell: no altera la maquetación de AppShell. */
+.app-layout { display: contents; }
+
+/* Página que pide ocultar el riel (Mesas en vista Plano): el contenido usa todo el ancho y la
+   navegación queda accesible desde el botón de menú de la barra superior (abre el panel lateral). */
+.app-layout[data-nav-hidden='true'] .ui-shell__rail { display: none; }
+.app-layout[data-nav-hidden='true'] .ui-shell__menubtn { display: inline-flex; }

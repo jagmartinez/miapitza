@@ -26,7 +26,8 @@ describe('reconstrucción RH: criterios de aceptación integrados', () => {
     [attendance, leave, benefits, payroll].forEach((source) => {
       expect(source).toContain('<PageHeader');
       expect(source).toContain('<DataTable');
-      expect(source).toContain("pagination={{ mode: 'client' }}");
+      // Paginación en servidor: usePagedQuery entrega las filas y la paginación modo 'server' vía tableProps.
+      expect(source).toMatch(/pagination=\{\{ mode: 'client' \}\}|\.tableProps\}/);
       expect(source).toMatch(/icon=\{|table-action-btn/);
     });
     // Acciones por fila con Button/IconButton de @/ui (antes .table-action-btn).
@@ -48,7 +49,9 @@ describe('reconstrucción RH: criterios de aceptación integrados', () => {
     expect(payroll).toContain('<DataTable<HrPayrollRun>');
     expect(payroll).toContain("header: 'Acciones'");
     expect(payroll).toContain('Buscar código o periodo');
-    expect(payroll).toContain('filteredRuns');
+    expect(payroll).toContain('usePagedQuery<HrPayrollRun>');
+    expect(payroll).toContain('search: p.q');
+    expect(payroll).not.toContain('filteredRuns');
     expect(payroll).toContain("params.set('corrida'");
     expect(payroll).toContain('Volver a corridas');
     expect(payroll).not.toContain('autoOpenedRunKey');
@@ -76,7 +79,9 @@ describe('reconstrucción RH: criterios de aceptación integrados', () => {
 
   it('no oculta registros por el límite de una página del servidor y conserva semántica accesible', () => {
     [attendance, leave, payroll].forEach((source) => {
-      expect(source).toContain('collectAllPages');
+      // Las tablas visibles paginan en el servidor (no juntan todas las páginas en memoria).
+      expect(source).toContain('usePagedQuery');
+      expect(source).toContain('.tableProps}');
       // Pestañas propias con aria-controls o Tabs de @/ui con panel role="tabpanel" etiquetado.
       expect(source).toMatch(/aria-controls=|<HrTabs|<Tabs/);
       expect(source).toContain('role="tabpanel"');

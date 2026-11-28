@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
+import { normalizePaged, usePagedQuery } from '../hooks/usePagedQuery';
 import { notifyError } from '../services/notify';
 import { useNavigate } from 'react-router-dom';
 import { purchaseOrdersAPI, autoPurchaseOrdersAPI, branchesAPI, suppliersAPI } from '../services/api';
@@ -7,7 +8,7 @@ import {
     AppSelect, Badge, Button, Checkbox, DataTable, DateInput, EmptyState, Field, FormGrid, FormSection, FullScreenModal, Skeleton,
     IconButton, Input, NumberInput, PageContent, PageHeader, TableToolbar, Tabs, Textarea, Tooltip,
     formatMoney, formatNumber,
-    type Column, LoadErrorState,
+    type Column,
 } from '@/ui';
 import PurchaseOrderForm from './PurchaseOrderForm';
 import PurchaseOrderImport from '../components/PurchaseOrderImport';
@@ -20,7 +21,6 @@ import type { CurrencySettings } from '../utils/currency';
 import { formatLocalDateInput } from '../utils/dateInput';
 import { getIdempotentAttempt, type IdempotentAttempt } from '../utils/idempotency';
 import { PURCHASE_ORDER_STATUS_LABELS, purchaseOrderDateVisibility, purchaseOrderPayable } from '../utils/purchaseOrderReceipt';
-import { getApiErrorMessage } from '../utils/apiError';
 import { BANK_OPTIONS } from '../constants/purchaseOrderOptions';
 import type { AutoPurchaseSuggestion, Branch, PurchaseOrder, PurchaseOrderPayment, Supplier } from '../types';
 import styles from './compras.module.css';
@@ -94,12 +94,8 @@ export default function PurchaseOrders() {
     const canManagePurchaseOrders = userRoleNames.some((role) => ['SUPERADMIN', 'ADMIN', 'BODEGA'].includes(role));
     const canDeletePurchaseOrders = userRoleNames.some((role) => ['SUPERADMIN', 'ADMIN'].includes(role));
     const navigate = useNavigate();
-    const [orders, setOrders] = useState<PurchaseOrder[]>([]);
-    const [loading, setLoading] = useState(true);
-    const [ordersLoadError, setOrdersLoadError] = useState<string | null>(null);
     const [statusFilter, setStatusFilter] = useState('all');
     const [paymentFilter, setPaymentFilter] = useState<'all' | 'due' | 'overdue'>('all');
-    const [searchQuery, setSearchQuery] = useState('');
     const [showSuggestionsSidebar, setShowSuggestionsSidebar] = useState(false);
     const [isSidebarOpen, setIsSidebarOpen] = useState(false);
     const [editingOrderId, setEditingOrderId] = useState<number | undefined>(undefined);
@@ -135,8 +131,30 @@ export default function PurchaseOrders() {
     });
     const [endDate, setEndDate] = useState(() => formatLocalDateInput());
 
+    // Paginación, búsqueda (#id, proveedor, factura), fechas, pago y conteos por estado en el servidor.
+    const list = usePagedQuery<PurchaseOrder>(
+        // Las búsquedas no se guardan en la caché offline (una entrada por término).
+        (params) => (params.q
+            ? api.get('/purchase-orders', { params, skipOfflineCache: true })
+            : purchaseOrdersAPI.getAll(params)
+        ).then((res) => normalizePaged<PurchaseOrder>(res.data)),
+        {
+            filters: {
+                status: statusFilter === 'all' ? undefined : statusFilter,
+                payment: paymentFilter === 'all' ? undefined : paymentFilter,
+                startDate,
+                endDate,
+            },
+        },
+    );
+    const orders = list.items;
+    const statusCounts = list.extra?.counts as Partial<Record<string, number>> | undefined;
+    const ordersLoadError = list.error
+        ? 'No se pudieron cargar las órdenes de compra (la lista puede estar incompleta o desactualizada)'
+        : null;
+    const loadOrders = list.reload;
+
     useEffect(() => {
-        loadOrders();
         loadSettings();
     }, []);
 
@@ -146,20 +164,6 @@ export default function PurchaseOrders() {
             setSettings(response.data.data || {});
         } catch (error) {
             notifyError(error, 'No se pudo cargar la configuración; los montos usan el formato predeterminado', { type: 'warning' });
-        }
-    };
-
-    const loadOrders = async () => {
-        setLoading(true);
-        try {
-            const res = await purchaseOrdersAPI.getAll();
-            setOrders(Array.isArray(res.data.data) ? res.data.data : []);
-            setOrdersLoadError(null);
-        } catch (error) {
-            console.error('Error loading purchase orders:', error);
-            setOrdersLoadError(getApiErrorMessage(error, 'No se pudieron cargar las órdenes de compra (la lista puede estar incompleta o desactualizada)'));
-        } finally {
-            setLoading(false);
         }
     };
 
@@ -251,28 +255,6 @@ export default function PurchaseOrders() {
             setCreatingAutoPurchaseOrder(false);
         }
     };
-
-
-    const filteredOrders = orders.filter(order => {
-        const matchesStatus = statusFilter === 'all' || order.status === statusFilter;
-
-        const searchLower = searchQuery.toLowerCase();
-        const matchesSearch =
-            String(order.id).includes(searchLower) ||
-            order.supplier?.name.toLowerCase().includes(searchLower) ||
-            (order.invoiceNumber && order.invoiceNumber.toLowerCase().includes(searchLower));
-
-        // Date range (local YYYY-MM-DD). Partially received orders with a pending
-        // balance stay visible outside the range; see purchaseOrderDateVisibility.
-        const matchesDate = purchaseOrderDateVisibility(order, { startDate, endDate, statusFilter }).visible;
-
-        const owesSupplier = order.invoiceType === 'CREDIT' && order.paymentStatus !== 'PAID'
-            && order.status !== 'CANCELLED' && order.status !== 'DRAFT';
-        const matchesPayment = paymentFilter === 'all'
-            || (owesSupplier && (paymentFilter === 'due' || (!!order.paymentDueDate && new Date(order.paymentDueDate).getTime() < Date.now())));
-
-        return matchesStatus && matchesSearch && matchesDate && matchesPayment;
-    });
 
 
     const handleOpenForm = (id?: number) => {
@@ -637,7 +619,6 @@ export default function PurchaseOrders() {
                 )}
             />
 
-            {ordersLoadError && <LoadErrorState message={ordersLoadError} onRetry={() => { void loadOrders(); }} />}
 
             <Tabs
                 ariaLabel="Filtrar por estado de la orden"
@@ -646,7 +627,7 @@ export default function PurchaseOrders() {
                 tabs={STATUS_OPTIONS.map(({ value, label }) => ({
                     id: value,
                     label,
-                    badge: ordersLoadError ? undefined : value === 'all' ? orders.length : orders.filter((order) => order.status === value).length,
+                    badge: ordersLoadError || !statusCounts ? undefined : statusCounts[value] ?? 0,
                 }))}
             />
 
@@ -673,8 +654,8 @@ export default function PurchaseOrders() {
                     aria-label="Buscar orden"
                     placeholder="Buscar por ID, proveedor o factura..."
                     prefix={<Search size={14} aria-hidden="true" />}
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
+                    value={list.search}
+                    onChange={(e) => list.setSearch(e.target.value)}
                 />
                 <AppSelect
                     inputId="po-payment-filter"
@@ -694,10 +675,9 @@ export default function PurchaseOrders() {
             <DataTable
                 ariaLabel="Órdenes de compra"
                 columns={orderColumns}
-                rows={filteredOrders}
+                {...list.tableProps}
+                error={ordersLoadError}
                 rowKey={(o) => o.id}
-                loading={loading}
-                resetKey={`${statusFilter}|${paymentFilter}|${searchQuery}|${startDate}|${endDate}`}
                 onRowClick={canManagePurchaseOrders ? (o) => handleOpenForm(o.id) : undefined}
                 empty="No se encontraron órdenes de compra"
             />

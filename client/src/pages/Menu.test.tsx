@@ -16,6 +16,7 @@ vi.mock('../context/ToastContext', () => ({ useAppToast: () => ({ error: vi.fn()
 vi.mock('../services/api', () => {
   const ok = (data: unknown) => Promise.resolve({ data: { success: true, data } });
   return {
+    default: { get: () => ok([]) },
     menuAPI: { getAll: (...a: unknown[]) => mocks.getAll(...a) },
     productsAPI: { getAll: () => ok([]) },
     categoriesAPI: { getAll: () => ok([{ id: 1, name: 'Platos', active: true, showInMenu: true }]) },

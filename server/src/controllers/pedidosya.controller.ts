@@ -1,5 +1,6 @@
 import type { NextFunction, Request, Response } from 'express';
 import { PedidosYaService } from '../services/pedidosya.service';
+import { buildPagination, parsePagination, sendPaged } from '../utils/pagination';
 import { resolveBranchScope } from '../utils/branch-scope';
 
 export class PedidosYaController {
@@ -74,6 +75,12 @@ export class PedidosYaController {
         try {
             const companyId = req.user!.companyId;
             const status = req.query.status as string | undefined;
+            const pg = parsePagination(req.query);
+            if (pg) {
+                const q = typeof req.query.q === 'string' ? req.query.q : typeof req.query.search === 'string' ? req.query.search : undefined;
+                const page = await PedidosYaService.getWebhookLogsPage(companyId, { status, q }, pg);
+                return sendPaged(res, page.items, buildPagination(pg.page, pg.limit, page.total), { counts: page.counts });
+            }
             const limit = req.query.limit ? Number(req.query.limit) : undefined;
             const logs = await PedidosYaService.getWebhookLogs(companyId, { status, limit });
             res.json({ success: true, data: logs });
@@ -85,6 +92,12 @@ export class PedidosYaController {
     static async getOrderSyncs(req: Request, res: Response, next: NextFunction) {
         try {
             const companyId = req.user!.companyId;
+            const pg = parsePagination(req.query);
+            if (pg) {
+                const q = typeof req.query.q === 'string' ? req.query.q : typeof req.query.search === 'string' ? req.query.search : undefined;
+                const page = await PedidosYaService.getOrderSyncsPage(companyId, { q }, pg);
+                return sendPaged(res, page.items, buildPagination(pg.page, pg.limit, page.total));
+            }
             const limit = req.query.limit ? Number(req.query.limit) : undefined;
             const syncs = await PedidosYaService.getOrderSyncs(companyId, { limit });
             res.json({ success: true, data: syncs });

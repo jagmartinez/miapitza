@@ -7,7 +7,7 @@ import { useAuth } from '../hooks/useAuth';
 import { hasAnyRole } from '../utils/authz';
 import {
     ArrowLeft, Package as PackageIcon, Ruler,
-    Weight, Beaker, Hash, Wand2, Trash2, Star, StarOff, Info
+    Weight, Beaker, Hash, Wand2, Trash2, Star, StarOff, Info, Pencil, ChevronUp, Save
 } from 'lucide-react';
 import type { Product, ProductAllowedUnit, UnitOfMeasure } from '../types';
 import {
@@ -75,6 +75,8 @@ export default function ProductUnitSettings() {
     const [newAllowedUnitId, setNewAllowedUnitId] = useState('');
     const [loading, setLoading] = useState(true);
     const [saving, setSaving] = useState(false);
+    /** Acordeón: solo un editor de equivalencia abierto a la vez. */
+    const [expandedUnitId, setExpandedUnitId] = useState<number | null>(null);
 
     const parsedProductId = Number(productId);
 
@@ -152,6 +154,7 @@ export default function ProductUnitSettings() {
         const parsedBase = Number(nextBaseUnitId);
         if (!parsedBase) return;
         setEditableAllowedUnits((prev) => ensureBaseUnitIncluded(parsedBase, prev));
+        setExpandedUnitId((prev) => (prev === parsedBase ? null : prev));
     };
 
     const suggestFactor = (unit: UnitOfMeasure): number | null => {
@@ -185,6 +188,8 @@ export default function ProductUnitSettings() {
             }
         ]);
         setNewAllowedUnitId('');
+        // Sin sugerencia el factor queda vacío: se abre el editor para definirlo.
+        if (suggested == null) setExpandedUnitId(parsedUnitId);
     };
 
     const updateUnit = (unitId: number, patch: Partial<EditableAllowedUnit>) => {
@@ -216,6 +221,7 @@ export default function ProductUnitSettings() {
             return;
         }
         setEditableAllowedUnits((prev) => prev.filter((u) => u.unitId !== unitId));
+        setExpandedUnitId((prev) => (prev === unitId ? null : prev));
     };
 
     const setDefault = (unitId: number) => {
@@ -258,6 +264,7 @@ export default function ProductUnitSettings() {
             if (!Number.isFinite(factor) || factor <= 0) {
                 const unitObj = allUnits.find((u) => u.id === unit.unitId);
                 showWarning(`Define un factor válido para ${unitObj?.name || `unidad #${unit.unitId}`}`);
+                setExpandedUnitId(unit.unitId);
                 return;
             }
             uniqueByUnit.set(unit.unitId, {
@@ -334,11 +341,6 @@ export default function ProductUnitSettings() {
                         <Button variant="secondary" icon={Ruler} onClick={() => navigate('/units-of-measure')}>
                             Catálogo de unidades
                         </Button>
-                        {canMutate && (
-                            <Button variant="primary" onClick={handleSave} loading={saving}>
-                                Guardar conversiones
-                            </Button>
-                        )}
                     </>
                 )}
             />
@@ -363,6 +365,7 @@ export default function ProductUnitSettings() {
                 />
             ) : (
                 <div className={s.grid}>
+                    <div className={s.baseColumn}>
                     <FormSection step={1} title="Unidad base del producto" description="El inventario interno se controla en esta unidad.">
                         <Field label="Unidad base interna" htmlFor="puc-base-unit">
                             <AppSelect
@@ -391,6 +394,7 @@ export default function ProductUnitSettings() {
                             </div>
                         )}
                     </FormSection>
+                    </div>
 
                     <FormSection step={2} title="Unidades permitidas y conversiones" description="Define qué unidades acepta este producto y a cuánto equivale cada una.">
                         {canMutate && (
@@ -426,10 +430,14 @@ export default function ProductUnitSettings() {
                                     const suggestion = baseUnit ? suggestFactor(unit) : null;
                                     const canSuggest = !isBase && suggestion != null;
                                     const baseAbbr = baseUnit?.abbreviation || 'base';
+                                    const factor = Number(row.conversionFactor);
+                                    const hasFactor = row.conversionFactor !== '' && Number.isFinite(factor) && factor > 0;
+                                    const isOpen = !isBase && expandedUnitId === unit.id;
+                                    const editorId = `puc-editor-${unit.id}`;
                                     return (
-                                        <li key={unit.id} className={s.unitRow}>
+                                        <li key={unit.id} className={`${s.unitRow}${isOpen ? ` ${s.unitRowOpen}` : ''}`}>
                                             <div className={s.unitHead}>
-                                                <span className={s.unitIcon} aria-hidden="true"><Icon size={18} /></span>
+                                                <span className={s.unitIcon} aria-hidden="true"><Icon size={16} /></span>
                                                 <div className={s.unitTitle}>
                                                     <strong>{unit.name}</strong>
                                                     <span className={s.muted}>{unit.abbreviation} · {TYPE_LABEL[unit.measurementType]}</span>
@@ -438,8 +446,25 @@ export default function ProductUnitSettings() {
                                                     {isBase ? <Badge tone="primary">Unidad base</Badge> : <Badge>Permitida</Badge>}
                                                     {row.isDefault && <Badge tone="warning">Por defecto</Badge>}
                                                 </div>
-                                                {canMutate && (
-                                                    <div className={s.rowActions}>
+                                                <span className={s.equivalence} data-testid={`puc-summary-${unit.id}`}>
+                                                    {isBase
+                                                        ? `1 ${unit.abbreviation} = 1 ${unit.abbreviation}`
+                                                        : hasFactor
+                                                            ? `1 ${unit.abbreviation} = ${formatNumber(factor)} ${baseAbbr}`
+                                                            : <Badge tone="danger">Sin equivalencia</Badge>}
+                                                </span>
+                                                <div className={s.rowActions}>
+                                                    {!isBase && (
+                                                        <IconButton
+                                                            icon={isOpen ? ChevronUp : Pencil}
+                                                            label={isOpen ? `Cerrar equivalencia de ${unit.name}` : `Editar equivalencia de ${unit.name}`}
+                                                            tooltip={isOpen ? 'Cerrar' : (canMutate ? 'Editar equivalencia' : 'Ver equivalencia')}
+                                                            aria-expanded={isOpen}
+                                                            aria-controls={isOpen ? editorId : undefined}
+                                                            onClick={() => setExpandedUnitId(isOpen ? null : unit.id)}
+                                                        />
+                                                    )}
+                                                    {canMutate && (<>
                                                         <IconButton
                                                             icon={row.isDefault ? Star : StarOff}
                                                             label={row.isDefault ? 'Unidad por defecto al mostrar' : 'Marcar como unidad por defecto al mostrar'}
@@ -455,11 +480,11 @@ export default function ProductUnitSettings() {
                                                             onClick={() => removeAllowedUnit(unit.id)}
                                                             disabled={isBase}
                                                         />
-                                                    </div>
-                                                )}
+                                                    </>)}
+                                                </div>
                                             </div>
 
-                                            {isBase ? (
+                                            {isBase && (
                                                 <p className={s.note}>
                                                     <Info size={14} aria-hidden="true" />
                                                     <span>
@@ -467,8 +492,9 @@ export default function ProductUnitSettings() {
                                                         No se edita: define la conversión en las otras unidades.
                                                     </span>
                                                 </p>
-                                            ) : (
-                                                <div className={s.conversion}>
+                                            )}
+                                            {isOpen && (
+                                                <div className={s.conversion} id={editorId}>
                                                     <div className={s.convHead}>
                                                         <span className={s.convLabel}>Equivalencia</span>
                                                         {canSuggest && canMutate && (
@@ -535,6 +561,17 @@ export default function ProductUnitSettings() {
                             </ul>
                         )}
                     </FormSection>
+                </div>
+            )}
+
+            {canMutate && allUnits.length > 0 && (
+                <div className={s.saveBar} role="region" aria-label="Acciones de conversiones">
+                    <span className={s.muted}>
+                        {editableAllowedUnits.length} {editableAllowedUnits.length === 1 ? 'unidad configurada' : 'unidades configuradas'}
+                    </span>
+                    <Button variant="primary" icon={Save} onClick={handleSave} loading={saving}>
+                        Guardar conversiones
+                    </Button>
                 </div>
             )}
 

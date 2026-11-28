@@ -88,6 +88,8 @@ export default function HrDashboard() {
     }, [loadDashboard]);
 
     // Indicadores de nómina (antes en /rh/nomina): solo con permiso de lectura de nómina.
+    // collectAllPages se mantiene a propósito: los KPI (última corrida pagada, incidencias bloqueantes y
+    // próximo pago) se calculan sobre el conjunto completo de corridas; no es una tabla paginada.
     useEffect(() => {
         if (!canReadPayroll) return;
         let cancelled = false;

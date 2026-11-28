@@ -1,7 +1,8 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { getApiErrorMessage } from '../utils/apiError';
 import { notifyError } from '../services/notify';
-import { Ban, CreditCard, Download, FileMinus, RotateCcw } from 'lucide-react';
+import { Ban, CreditCard, Download, FileMinus, Printer, RotateCcw } from 'lucide-react';
+import { renderInvoiceHtml, renderInvoiceLoadingHtml } from '../utils/invoicePrint';
 import {
     AppSelect, Badge, Button, DataTable, Field, FormGrid, FormSection, FullScreenModal, IconButton, Input, NumberInput,
     PageContent, PageHeader, TableToolbar, Tabs, Textarea, formatMoney, formatNumber,
@@ -194,6 +195,32 @@ export default function InvoiceHistory() {
     useEffect(() => {
         setPage(1);
     }, [dateFilter, debouncedSearch]);
+
+    /** Reimprime el ticket (80 mm) desde el snapshot fiscal persistido; la ventana se abre dentro del clic para evitar el bloqueo de emergentes. */
+    const printTicket = async (orderId: number) => {
+        const ticketWindow = window.open('', '_blank');
+        if (!ticketWindow) {
+            showError('No se pudo abrir el ticket. Permite ventanas emergentes e inténtalo de nuevo.');
+            return;
+        }
+        try {
+            ticketWindow.document.write(renderInvoiceLoadingHtml(orderId));
+            ticketWindow.document.close();
+            const res = await invoicesAPI.getData(orderId);
+            const html = renderInvoiceHtml(res.data?.data);
+            if (ticketWindow.closed) return;
+            ticketWindow.document.open();
+            ticketWindow.document.write(html);
+            ticketWindow.document.close();
+            ticketWindow.focus();
+            window.setTimeout(() => {
+                if (!ticketWindow.closed) ticketWindow.print();
+            }, 250);
+        } catch (err) {
+            if (!ticketWindow.closed) ticketWindow.close();
+            showError(getApiErrorMessage(err, 'No se pudo preparar el ticket de la factura.'));
+        }
+    };
 
     const downloadPdf = async (orderId: number, invoiceNumber: string) => {
         try {
@@ -482,10 +509,11 @@ export default function InvoiceHistory() {
             ),
         },
         {
-            key: 'actions', header: 'Acciones', width: '172px', type: 'actions',
+            key: 'actions', header: 'Acciones', width: '212px', type: 'actions',
             render: (invoice) => (
                 <span className={styles.rowActions}>
                     <IconButton size="sm" icon={Download} tooltip="Descargar PDF" label={`Descargar PDF de ${invoice.invoiceNumber}`} onClick={() => void downloadPdf(invoice.id, invoice.invoiceNumber)} />
+                    <IconButton size="sm" icon={Printer} tooltip="Imprimir ticket" label={`Imprimir ticket de ${invoice.invoiceNumber}`} onClick={() => void printTicket(invoice.id)} />
                     <IconButton size="sm" icon={CreditCard} tooltip="Pagos" label={`Pagos de ${invoice.invoiceNumber}`} onClick={() => void openPaymentHistory(invoice)} />
                     {invoice.fiscalStatus === 'ISSUED' && invoice.status === 'UNPAID'
                         && invoice.orderStatus !== 'DELIVERED' && mayCancelInvoice && (

@@ -1,4 +1,4 @@
-import type { Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import prisma from '../utils/prisma';
 import { getErrorMessage } from '../utils/error';
 import { AuditLogService } from './audit-log.service';
@@ -57,6 +57,14 @@ export class ProductService {
         branchId?: number;
         page?: number;
         limit?: number;
+        /** Texto libre: coincide por nombre o SKU (LIKE, sin distinguir mayúsculas en la colación de MySQL). */
+        search?: string;
+        /** Varios tipos a la vez (OR). Si viene junto con `type`, gana `types`. */
+        types?: ProductTypeValue[];
+        /** Solo productos con fila de existencia (Stock) en esa bodega de la empresa. */
+        warehouseId?: number;
+        /** Solo estos ids (resolver etiquetas de seleccionados sin cargar todo el catálogo). */
+        ids?: number[];
     }) {
         const where: Prisma.ProductWhereInput = { companyId };
 
@@ -66,8 +74,23 @@ export class ProductService {
             ? { warehouse: { OR: [{ branchId: filters.branchId }, { branchId: null }] } }
             : undefined;
 
-        if (filters?.type) {
+        if (filters?.types && filters.types.length > 0) {
+            where.type = filters.types.length === 1 ? filters.types[0] : { in: filters.types };
+        } else if (filters?.type) {
             where.type = filters.type;
+        }
+
+        const search = filters?.search?.trim();
+        if (search) {
+            where.OR = [{ name: { contains: search } }, { sku: { contains: search } }];
+        }
+
+        if (filters?.warehouseId) {
+            where.stocks = { some: { warehouseId: filters.warehouseId, companyId } };
+        }
+
+        if (filters?.ids && filters.ids.length > 0) {
+            where.id = { in: filters.ids };
         }
 
         if (filters?.storageType) {
@@ -82,8 +105,9 @@ export class ProductService {
             where.active = filters.active;
         }
 
-        const page = filters?.page || 1;
-        const limit = Math.min(filters?.limit || 100, 500);
+        // Forma y tope históricos (default 100, máx 500): la app móvil y los lookups dependen de ellos.
+        const page = Math.max(1, filters?.page || 1);
+        const limit = Math.max(1, Math.min(filters?.limit || 100, 500));
         const skip = (page - 1) * limit;
 
         const [data, total] = await Promise.all([
@@ -107,9 +131,8 @@ export class ProductService {
                         }
                     }
                 },
-                orderBy: {
-                    name: 'asc'
-                },
+                // id como desempate: orden estable entre páginas con nombres repetidos.
+                orderBy: [{ name: 'asc' }, { id: 'asc' }],
                 skip,
                 take: limit
             }),
@@ -133,7 +156,7 @@ export class ProductService {
             return { ...rest, totalStock, costQuality };
         });
 
-        return { data: mapped, pagination: { page, limit, total, totalPages: Math.ceil(total / limit) } };
+        return { data: mapped, pagination: { page, limit, pageSize: limit, total, totalPages: Math.ceil(total / limit) } };
     }
 
     static async getById(id: number, companyId: number) {
@@ -489,6 +512,60 @@ export class ProductService {
         }
 
         return deleted;
+    }
+
+    /**
+     * Stock bajo paginado en la base de datos (opt-in). Mismo predicado que getLowStock:
+     * producto activo con minStock > 0 y existencia total (bodegas de la sucursal + CENTRAL
+     * si hay alcance de sucursal) <= minStock; sin filas de Stock cuenta como 0.
+     * Orden estable: nombre asc, id asc.
+     */
+    static async getLowStockPaged(companyId: number, page: { skip: number; take: number }, branchId?: number) {
+        const branchJoin = branchId
+            ? Prisma.sql`INNER JOIN \`Warehouse\` w ON w.id = s.warehouseId AND (w.branchId = ${branchId} OR w.branchId IS NULL)`
+            : Prisma.empty;
+        const lowStockFrom = Prisma.sql`
+            FROM \`Product\` p
+            LEFT JOIN (
+                SELECT s.productId, SUM(s.quantity) AS qty
+                FROM \`Stock\` s
+                ${branchJoin}
+                WHERE s.companyId = ${companyId}
+                GROUP BY s.productId
+            ) st ON st.productId = p.id
+            WHERE p.companyId = ${companyId}
+              AND p.active = true
+              AND p.minStock > 0
+              AND COALESCE(st.qty, 0) <= p.minStock`;
+        const [idRows, countRows] = await Promise.all([
+            prisma.$queryRaw<{ id: number }[]>`SELECT p.id ${lowStockFrom} ORDER BY p.name ASC, p.id ASC LIMIT ${page.take} OFFSET ${page.skip}`,
+            prisma.$queryRaw<{ total: bigint | number }[]>`SELECT COUNT(*) AS total ${lowStockFrom}`,
+        ]);
+        const ids = idRows.map((row) => Number(row.id));
+        const total = Number(countRows[0]?.total ?? 0);
+        if (ids.length === 0) return { items: [], total };
+        const products = await prisma.product.findMany({
+            where: { id: { in: ids }, companyId },
+            include: {
+                stocks: {
+                    where: branchId ? { warehouse: { OR: [{ branchId }, { branchId: null }] } } : undefined,
+                    include: {
+                        warehouse: {
+                            select: {
+                                id: true,
+                                name: true,
+                                branchId: true,
+                                branch: { select: { name: true, code: true } },
+                            },
+                        },
+                    },
+                },
+                category: { select: { id: true, name: true } },
+            },
+        });
+        const byId = new Map(products.map((product) => [product.id, product]));
+        const items = ids.map((id) => byId.get(id)).filter((product): product is NonNullable<typeof product> => !!product);
+        return { items, total };
     }
 
     static async getLowStock(companyId: number, branchId?: number, page?: number, limit?: number) {

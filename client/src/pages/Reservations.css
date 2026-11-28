@@ -130,3 +130,5 @@ button.res-item:focus-visible { outline: none; box-shadow: var(--ui-focus-ring);
     .res-day__slot { flex-direction: column; min-height: auto; }
     .res-day__hour { width: 100%; text-align: left; border-right: 0; border-bottom: 1px solid var(--ui-border); }
 }
+
+.reservation-form { display: flex; flex-direction: column; gap: var(--ui-space-6); }

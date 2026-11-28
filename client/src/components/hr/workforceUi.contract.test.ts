@@ -54,9 +54,11 @@ describe('Phase 4 workforce UI safety contract', () => {
     expect(leave).toContain('<AppSelect');
   });
 
-  it('loads every authoritative server page and exposes accessible tabs and column headers', () => {
+  it('pages, filters and counts on the server and exposes accessible tabs and column headers', () => {
     [attendance, leave].forEach((source) => {
-      expect(source).toContain('collectAllPages');
+      expect(source).not.toContain('collectAllPages');
+      expect(source).toContain('usePagedQuery');
+      expect(source).toContain('useHrCounts');
       expect(source).toContain('<Tabs');
       expect(source).toContain('role="tabpanel"');
       expect(source).toContain('columns={[');

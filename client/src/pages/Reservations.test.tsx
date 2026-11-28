@@ -9,7 +9,12 @@ const { upcoming, rows } = vi.hoisted(() => { const future = (h: number) => new 
 ] }; });
 vi.mock('../services/api', () => ({
     reservationsAPI: {
-        getAll: vi.fn().mockResolvedValue({ data: { data: rows } }),
+        // Contrato paginado del servidor: estado y búsqueda se filtran allá; los conteos de pestañas vienen en `counts`.
+        getAll: vi.fn().mockImplementation(async (params: { status?: string; page?: number } = {}) => {
+            const data = params.status ? rows.filter((r) => r.status === params.status) : rows;
+            if (!params.page) return { data: { success: true, data } };
+            return { data: { success: true, data, pagination: { page: 1, limit: 25, pageSize: 25, total: data.length, totalPages: 1 }, counts: { all: 2, PENDING: 1, CONFIRMED: 1, COMPLETED: 0, CANCELLED: 0, NO_SHOW: 0 } } };
+        }),
         getUpcoming: (...a: unknown[]) => upcoming(...a),
     },
     branchesAPI: { getAll: vi.fn().mockResolvedValue({ data: { data: [{ id: 1, name: 'Centro' }] } }) },
@@ -43,6 +48,9 @@ describe('Reservations (design system)', () => {
         expect(screen.queryByRole('group', { name: 'Indicadores del salón' })).toBeNull();
         expect(screen.queryByRole('region', { name: 'Próxima reserva' })).toBeNull();
         expect(upcoming).not.toHaveBeenCalled();
+        // La tabla pide la página al servidor (próximas primero) y no descarga todo el historial.
+        const { reservationsAPI } = await import('../services/api');
+        expect(reservationsAPI.getAll).toHaveBeenCalledWith(expect.objectContaining({ page: 1, limit: 25, sort: 'upcoming' }));
     });
 
     it('filtra por estado con las pestañas', async () => {
@@ -51,14 +59,19 @@ describe('Reservations (design system)', () => {
         await within(table).findByText('Luis Pérez');
         await userEvent.click(screen.getByRole('tab', { name: 'Pendientes 1' }));
         expect(within(table).queryByText('Luis Pérez')).toBeNull();
-        expect(within(table).getByText('Marta Gómez')).toBeInTheDocument();
+        expect(await within(table).findByText('Marta Gómez')).toBeInTheDocument();
+        const { reservationsAPI } = await import('../services/api');
+        expect(reservationsAPI.getAll).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'PENDING', page: 1 }));
     });
 
-    it('abre el formulario en FullScreenModal con pestañas', async () => {
+    it('abre el formulario en FullScreenModal en un solo bloque, sin pestañas', async () => {
         upcoming.mockResolvedValue({ data: { data: [] } });
         render(<Reservations />);
         await userEvent.click(await screen.findByRole('button', { name: /Nueva reservación/ }));
         expect(await screen.findByRole('dialog')).toBeInTheDocument();
-        expect(screen.getByRole('tab', { name: 'Reserva' })).toBeInTheDocument();
+        expect(screen.queryByRole('tab', { name: 'Reserva' })).toBeNull();
+        expect(screen.getByLabelText(/Nombre del cliente/)).toBeInTheDocument();
+        expect(screen.getByLabelText(/Número de personas/)).toBeInTheDocument();
+        expect(screen.getByLabelText(/Notas adicionales/)).toBeInTheDocument();
     });
 });

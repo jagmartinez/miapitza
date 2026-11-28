@@ -72,6 +72,8 @@ export class OrderController {
                 invoicedEndDate?: Date;
                 invoicedOnly?: boolean;
                 search?: string;
+                statuses?: Array<'OPEN' | 'SENT_TO_KITCHEN' | 'IN_PREPARATION' | 'READY' | 'DELIVERED' | 'CANCELLED'>;
+                openAccount?: boolean;
                 page?: number;
                 limit?: number;
             } = {};
@@ -130,6 +132,22 @@ export class OrderController {
                 // Bounded free text; matched server-side against order number,
                 // customer name and table number within the caller's scope.
                 filters.search = req.query.search.trim().slice(0, 100);
+            }
+
+            const rawStatuses = Array.isArray(req.query.statuses)
+                ? req.query.statuses.filter((v): v is string => typeof v === 'string').join(',')
+                : req.query.statuses;
+            if (typeof rawStatuses === 'string' && rawStatuses.trim()) {
+                const allowed = ['OPEN', 'SENT_TO_KITCHEN', 'IN_PREPARATION', 'READY', 'DELIVERED', 'CANCELLED'] as const;
+                const statuses = rawStatuses.split(',')
+                    .map((value) => value.trim())
+                    .filter((value): value is typeof allowed[number] => (allowed as readonly string[]).includes(value));
+                // Todos desconocidos: `in: []` devuelve lista vacia (no se ignora el filtro para no devolver de mas).
+                filters.statuses = statuses;
+            }
+
+            if (req.query.openAccount === 'true') {
+                filters.openAccount = true;
             }
 
             if (req.query.page) {

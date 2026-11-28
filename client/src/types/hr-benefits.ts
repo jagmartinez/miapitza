@@ -304,6 +304,8 @@ export interface HrBenefitsActionInput extends HrBenefitsTransitionPayload {
 
 export interface HrBenefitsFilters {
   status?: string;
+  /** Búsqueda en servidor por código, empleado y detalle (destino, motivo o nombre de deducción). */
+  search?: string;
   userId?: number;
   branchId?: number;
   dateFrom?: string;

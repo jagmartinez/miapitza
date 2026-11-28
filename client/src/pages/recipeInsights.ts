@@ -18,7 +18,7 @@ export function previousVersion(recipe: ProductionRecipe, all: ProductionRecipe[
 }
 
 /** Aporte de cada insumo al costo de una unidad base producida. */
-function perUnitContribution(recipe: ProductionRecipe): Map<number, { name: string; value: number }> {
+function perUnitContribution(recipe: Pick<ProductionRecipe, 'cost'>): Map<number, { name: string; value: number }> {
   const out = new Map<number, { name: string; value: number }>();
   const yieldBase = Number(recipe.cost?.yieldBaseQuantity) || 0;
   if (!recipe.cost || yieldBase <= 0) return out;
@@ -28,8 +28,11 @@ function perUnitContribution(recipe: ProductionRecipe): Map<number, { name: stri
   return out;
 }
 
-/** null si alguna de las dos versiones no tiene costo calculable (nunca se asume 0). */
-export function costVariation(recipe: ProductionRecipe, previous: ProductionRecipe | undefined): CostVariation | null {
+/**
+ * null si alguna de las dos versiones no tiene costo calculable (nunca se asume 0).
+ * `previous` solo necesita su costo (sirve la `previousVersion` que adjunta el servidor).
+ */
+export function costVariation(recipe: Pick<ProductionRecipe, 'cost'>, previous: Pick<ProductionRecipe, 'cost'> | null | undefined): CostVariation | null {
   if (!previous || !recipe.cost || !previous.cost) return null;
   const unitCost = Number(recipe.cost.unitCost);
   const previousUnitCost = Number(previous.cost.unitCost);

@@ -7,46 +7,55 @@
     background: var(--ui-surface);
 }
 
+/* Barra del plano: título y vista | filtros (izquierda) | zoom y acciones (derecha). Envuelve por grupos
+   cuando el panel de mesa reduce el ancho y en móvil. */
 .table-map-toolbar {
     flex: 0 0 auto;
     display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: var(--ui-space-3);
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: var(--ui-space-2) var(--ui-space-3);
     padding: var(--ui-space-2) var(--ui-space-4);
     border-bottom: 1px solid var(--ui-border);
     background: var(--ui-surface);
     z-index: 5;
 }
 
-.table-map-heading { display: flex; align-items: center; gap: var(--ui-space-3); flex: 0 0 auto; min-width: 0; }
-.table-map-title-block { display: grid; gap: 2px; min-width: 250px; flex: 0 0 auto; }
+.table-map-heading { display: flex; align-items: center; gap: var(--ui-space-3); flex: 0 0 auto; min-width: 0; min-height: var(--ui-control-md); }
+.table-map-title-block { display: grid; gap: 2px; min-width: 0; flex: 0 1 auto; align-self: center; }
 .table-map-title-block strong { color: var(--ui-text); font-size: var(--ui-text-md); }
 .table-map-title-block span { color: var(--ui-text-muted); font-size: var(--ui-text-xs); }
-.table-map-actions { display: flex; align-items: center; justify-content: flex-end; gap: 7px; flex: 1 1 auto; min-width: 0; flex-wrap: nowrap; }
-.table-map-actions output { min-width: 48px; text-align: center; color: var(--ui-text-muted); font-size: var(--ui-text-xs); }
-.table-map-zoom-controls { display: inline-flex; align-items: center; gap: 7px; }
-.table-map-action-divider { flex: 0 0 1px; align-self: stretch; min-height: 24px; width: 1px; background: var(--ui-border); margin: 0 2px; }
-.table-map-status-filter,
-.table-map-area-selector {
-    min-width: 0;
-    flex: 1 1 11rem;
-    max-width: 15rem;
-    display: grid;
+.table-map-filters { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--ui-space-2); flex: 1 1 auto; min-width: 0; }
+.table-map-filters:empty { display: none; }
+.table-map-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--ui-space-2); flex: 0 1 auto; min-width: 0; margin-left: auto; }
+.table-map-actions .ui-button { white-space: nowrap; }
+
+/* Zoom como un solo control compacto. */
+.table-map-zoom-controls {
+    display: inline-flex;
+    align-items: center;
     gap: 2px;
-    color: var(--ui-text-muted);
-    font-size: 10px;
-    font-weight: 750;
-    letter-spacing: .04em;
+    height: var(--ui-control-md);
+    padding: 0 3px;
+    border: 1px solid var(--ui-border);
+    border-radius: var(--ui-radius-md);
+    background: var(--ui-surface);
 }
-.table-map-branch-control { min-width: 0; flex: 1 1 10rem; max-width: 14rem; }
+.table-map-zoom-controls output { min-width: 3rem; text-align: center; color: var(--ui-text-muted); font-size: var(--ui-text-xs); font-variant-numeric: tabular-nums; }
+.table-map-zoom-controls [aria-pressed='true'] { color: var(--ui-primary); }
+
+/* Selects con ancho acorde a sus opciones (no se estiran a todo el espacio libre). */
+.table-map-status-filter { flex: 0 1 12rem; min-width: 9rem; }
+.table-map-zone-filter { flex: 0 1 10rem; min-width: 8rem; }
+.table-map-area-selector { flex: 0 1 14rem; min-width: 10rem; }
+.table-map-branch-control { flex: 0 1 12rem; min-width: 9rem; }
 .table-map-fixed-branch {
-    min-width: 154px;
-    min-height: 40px;
+    min-width: 0;
+    min-height: var(--ui-control-md);
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 5px 10px;
+    padding: 4px 10px;
     border: 1px solid var(--ui-border);
     border-radius: var(--ui-radius-md);
     color: var(--ui-primary);
@@ -346,34 +355,26 @@
 .table-map-legend i.state-pending_payment { background: var(--ui-primary); }
 
 @media (max-width: 900px) {
-    .table-map-toolbar { align-items: flex-start; flex-direction: column; }
-    .table-map-actions { width: 100%; justify-content: flex-start; flex-wrap: wrap; }
     .table-map-workspace { flex-direction: column; }
     .table-map-inspector { flex: 0 0 auto; width: auto; max-height: 38vh; border-left: 0; border-top: 1px solid var(--ui-border); }
 }
 
-@media (min-width: 901px) and (max-width: 1280px) {
-    .table-map-toolbar { align-items: flex-start; }
-    .table-map-title-block { min-width: 210px; }
-    .table-map-actions { flex: 1 1 auto; flex-wrap: wrap; }
-}
-
 @media (max-width: 600px) {
-    .table-map-action-divider { display: none; }
     .table-map-inspector { max-height: 44vh; }
     .table-map-toolbar {
         gap: 8px;
         padding: max(9px, env(safe-area-inset-top)) 10px 9px;
     }
-    .table-map-title-block { min-width: 0; width: 100%; }
+    .table-map-heading,
+    .table-map-title-block,
+    .table-map-filters,
+    .table-map-actions { flex: 1 1 100%; }
     .table-map-title-block strong { font-size: 14px; }
     .table-map-title-block span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .table-map-actions { display: grid; grid-template-columns: minmax(105px, 1fr) minmax(105px, 1fr) 42px; gap: 6px; }
-    .table-map-actions > .table-map-status-filter { width: auto; min-width: 0; flex: none; }
-    .table-map-actions > .table-map-fixed-branch { min-width: 0; }
+    .table-map-filters > * { flex: 1 1 9rem; min-width: 0; }
     .table-map-fixed-branch strong { max-width: 96px; }
-    .table-map-actions > :not(.table-map-status-filter):not(.table-map-fixed-branch):not(.kitchen-notification-bell):not(.table-map-inline-notifications) { grid-column: auto; }
-    .table-map-zoom-controls,
+    .table-map-actions { justify-content: flex-start; margin-left: 0; }
+    .table-map-actions > button { flex: 1 1 auto; }
     .table-map-zoom-only { display: none; }
     .table-map-mobile-areas {
         flex: 0 0 auto;
@@ -400,21 +401,3 @@
 
 .map-table-consumption { display: flex; flex-direction: column; align-items: center; gap: 1px; font-size: 11px; font-weight: 700; line-height: 1.1; color: var(--ui-text); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .map-table-minutes { font-weight: 600; color: var(--table-state-color); }
-
-/* La barra del mapa reparte sus controles en varias líneas en lugar de aplastarlos. */
-.table-map-toolbar { flex-wrap: wrap; row-gap: var(--spacing-sm, 8px); }
-.table-map-actions { flex-wrap: wrap; row-gap: 8px; }
-.table-map-actions .ui-button { white-space: nowrap; }
-.table-map-status-filter, .table-map-zone-filter, .table-map-area-selector { min-width: 10rem; }
-.table-map-branch-control { min-width: 11rem; }
-
-/* Phones: the 42px third column squeezed "Nueva mesa" to an unreadable sliver;
-   use two flexible columns (filter | utilities) so every action keeps its label. */
-@media (max-width: 600px) {
-    .table-map-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-    .table-map-actions > * { min-width: 0; }
-    .table-map-actions > .table-map-status-filter,
-    .table-map-actions > .table-map-branch-control,
-    .table-map-actions > .table-map-zone-filter { flex: 1 1 100%; max-width: none; min-width: 0; }
-    .table-map-actions > button { flex: 1 1 auto; }
-}

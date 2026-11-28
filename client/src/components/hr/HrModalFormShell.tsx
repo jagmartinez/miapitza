@@ -19,10 +19,14 @@ export function HrModalFooterSlot() {
  */
 export function HrModalFormActions({ formRef, children }: { formRef: RefObject<HTMLFormElement | null>; children: ReactNode }) {
   const [slot, setSlot] = useState<HTMLElement | null>(null);
+  // Ancla propia: el ref del <form> padre se asigna DESPUÉS de los layout effects de sus hijos,
+  // así que en el primer commit formRef.current todavía es null. El ancla sí existe aquí.
+  const anchorRef = useRef<HTMLSpanElement>(null);
 
   useLayoutEffect(() => {
-    const form = formRef.current;
-    const found = form?.closest('.ui-fsm')?.querySelector<HTMLElement>(`[${FOOTER_SLOT_ATTR}]`) ?? null;
+    const anchor = anchorRef.current;
+    const form = formRef.current ?? anchor?.closest('form') ?? null;
+    const found = (form ?? anchor)?.closest('.ui-fsm')?.querySelector<HTMLElement>(`[${FOOTER_SLOT_ATTR}]`) ?? null;
     setSlot(found);
     if (!found || !form) return undefined;
     const onEnter = (event: globalThis.KeyboardEvent) => {
@@ -37,17 +41,23 @@ export function HrModalFormActions({ formRef, children }: { formRef: RefObject<H
     return () => form.removeEventListener('keydown', onEnter);
   }, [formRef]);
 
-  if (!slot) return <div className="hr-modal-form-footer">{children}</div>;
+  const anchor = <span ref={anchorRef} className="hr-modal-form-anchor" hidden aria-hidden="true" />;
+  if (!slot) return <>{anchor}<div className="hr-modal-form-footer">{children}</div></>;
 
   const submitFromFooter = (event: MouseEvent<HTMLElement>) => {
     const button = (event.target as HTMLElement).closest<HTMLButtonElement>('button[type="submit"]');
     if (!button || button.disabled) return;
     event.preventDefault();
-    formRef.current?.requestSubmit();
+    (formRef.current ?? anchorRef.current?.closest('form'))?.requestSubmit();
   };
-  return createPortal(
-    <div className="hr-modal-form-footer hr-modal-form-footer--modal" onClick={submitFromFooter}>{children}</div>,
-    slot,
+  return (
+    <>
+      {anchor}
+      {createPortal(
+        <div className="hr-modal-form-footer hr-modal-form-footer--modal" onClick={submitFromFooter}>{children}</div>,
+        slot,
+      )}
+    </>
   );
 }
 

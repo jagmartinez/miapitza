@@ -757,90 +757,203 @@ export class InvoiceService {
 
     static async generateInvoicePDF(orderId: number, companyId: number): Promise<Buffer> {
         const data = await this.getInvoice(orderId, companyId);
-        const doc = new jsPDF();
-        const margin = 15;
-
-        doc.setFontSize(20);
-        doc.text(data.companyName, margin, 20);
-        doc.setFontSize(10);
-        doc.text(`RUC: ${data.companyRuc || 'N/A'}`, margin, 27);
-        doc.text(data.branchName, margin, 32);
-        if (data.branchAddress) doc.text(data.branchAddress, margin, 37);
-        if (data.branchPhone) doc.text(`Tel: ${data.branchPhone}`, margin, 42);
-
-        doc.setFontSize(12);
-        doc.text(`FACTURA: ${data.invoiceNumber}`, 140, 20);
-        doc.text(`FECHA: ${data.date.toLocaleDateString()}`, 140, 27);
-        doc.text(`ORDEN: #${data.orderId}`, 140, 34);
-        doc.setDrawColor(200);
-        doc.line(margin, 50, 195, 50);
-        doc.text(`CLIENTE: ${data.customerName}`, margin, 60);
-        doc.text(`${data.customerTaxIdType || 'Identificacion'}: ${data.customerRuc || 'N/A'}`, margin, 67);
-        let customerY = 67;
-        if (data.customerFiscalAddress) {
-            customerY += 7;
-            doc.text(`Direccion fiscal: ${data.customerFiscalAddress}`, margin, customerY, { maxWidth: 180 });
-        }
-        if (data.customerEmail || data.customerPhone) {
-            customerY += 7;
-            doc.text(
-                [data.customerEmail ? `Correo: ${data.customerEmail}` : '', data.customerPhone ? `Tel: ${data.customerPhone}` : '']
-                    .filter(Boolean)
-                    .join('  |  '),
-                margin,
-                customerY
-            );
-        }
-        doc.line(margin, customerY + 5, 195, customerY + 5);
-
-        autoTable(doc, {
-            head: [['Descripcion', 'Cant.', 'Precio', 'Subtotal']],
-            body: data.items.map((item) => [
-                item.name,
-                item.quantity.toString(),
-                item.price.toFixed(2),
-                item.subtotal.toFixed(2),
-            ]),
-            startY: customerY + 12,
-            margin: { left: margin, right: margin },
-            theme: 'striped',
-            headStyles: { fillColor: [41, 128, 185], textColor: 255 },
-            columnStyles: {
-                1: { halign: 'center' },
-                2: { halign: 'right' },
-                3: { halign: 'right' },
-            },
-        });
-
-        const finalY = (doc as jsPDF & { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 10;
-        doc.text('Subtotal bruto:', 140, finalY);
-        doc.text(data.grossSubtotal.toFixed(2), 195, finalY, { align: 'right' });
-        let detailOffset = 7;
-        if (data.discount > 0) {
-            doc.text('Descuento:', 140, finalY + detailOffset);
-            doc.text(`-${data.discount.toFixed(2)}`, 195, finalY + detailOffset, { align: 'right' });
-            detailOffset += 7;
-        }
-        doc.text('Subtotal neto:', 140, finalY + detailOffset);
-        doc.text(data.subtotal.toFixed(2), 195, finalY + detailOffset, { align: 'right' });
-        detailOffset += 7;
-        doc.text(`IVA (${data.taxRatePercent}%):`, 140, finalY + detailOffset);
-        doc.text(data.tax.toFixed(2), 195, finalY + detailOffset, { align: 'right' });
-
-        if (data.tipAmount > 0) {
-            detailOffset += 7;
-            doc.text(`Propina (${data.tipRatePercent}%):`, 140, finalY + detailOffset);
-            doc.text(data.tipAmount.toFixed(2), 195, finalY + detailOffset, { align: 'right' });
-        }
-        detailOffset += 9;
-        doc.setFontSize(14);
-        doc.setFont('helvetica', 'bold');
-        doc.text('TOTAL:', 140, finalY + detailOffset);
-        doc.text(`${data.currencySymbol} ${data.total.toFixed(2)}`, 195, finalY + detailOffset, { align: 'right' });
-        doc.setFontSize(10);
-        doc.setFont('helvetica', 'normal');
-        doc.text('¡Gracias por su compra!', 105, finalY + detailOffset + 14, { align: 'center' });
-
-        return Buffer.from(doc.output('arraybuffer'));
+        return renderInvoicePdf(data);
     }
+}
+
+/** Montos con separador de miles y 2 decimales (1,234.50). */
+function pdfMoney(value: number): string {
+    return value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+function pdfQuantity(value: number): string {
+    return Number.isInteger(value) ? String(value) : value.toLocaleString('en-US', { maximumFractionDigits: 3 });
+}
+
+function pdfDate(date: Date): string {
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${pad(date.getDate())}/${pad(date.getMonth() + 1)}/${date.getFullYear()} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+type Rgb = [number, number, number];
+
+/**
+ * Factura A4: franja de color, empresa a la izquierda y recuadro con número/fecha/orden a la derecha,
+ * bloque «Facturar a», detalle en tabla con cuadrícula, totales a la derecha y pie con numeración de páginas.
+ */
+export function renderInvoicePdf(data: InvoiceData): Buffer {
+    const doc = new jsPDF({ unit: 'mm', format: 'a4' });
+    const pageW = doc.internal.pageSize.getWidth();
+    const pageH = doc.internal.pageSize.getHeight();
+    const margin = 15;
+    const right = pageW - margin;
+    const ink: Rgb = [17, 24, 39];
+    const muted: Rgb = [100, 108, 122];
+    const accent: Rgb = [37, 55, 120];
+    const line: Rgb = [214, 219, 228];
+    const soft: Rgb = [244, 246, 250];
+    const cur = data.currencySymbol || '';
+
+    doc.setFillColor(...accent);
+    doc.rect(0, 0, pageW, 6, 'F');
+
+    // Empresa.
+    let y = 20;
+    doc.setTextColor(...ink);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(18);
+    const companyLines = doc.splitTextToSize(data.companyName, 105) as string[];
+    doc.text(companyLines, margin, y);
+    y += companyLines.length * 7;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9.5);
+    doc.setTextColor(...muted);
+    const companyInfo = [
+        `RUC: ${data.companyRuc || 'N/A'}`,
+        `Sucursal: ${data.branchName}`,
+        data.branchAddress || '',
+        data.branchPhone ? `Tel: ${data.branchPhone}` : '',
+    ].filter(Boolean);
+    for (const info of companyInfo) {
+        const wrapped = doc.splitTextToSize(info, 105) as string[];
+        doc.text(wrapped, margin, y);
+        y += wrapped.length * 4.6;
+    }
+
+    // Recuadro del documento.
+    const boxW = 66;
+    const boxX = right - boxW;
+    const boxY = 14;
+    const boxH = 34;
+    doc.setDrawColor(...line);
+    doc.setFillColor(...soft);
+    doc.roundedRect(boxX, boxY, boxW, boxH, 2, 2, 'FD');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(13);
+    doc.setTextColor(...accent);
+    doc.text('FACTURA', boxX + boxW / 2, boxY + 8, { align: 'center' });
+    doc.setFontSize(11);
+    doc.setTextColor(...ink);
+    doc.text(data.invoiceNumber, boxX + boxW / 2, boxY + 14.5, { align: 'center' });
+    doc.line(boxX + 4, boxY + 18, boxX + boxW - 4, boxY + 18);
+    doc.setFontSize(9);
+    const boxRows: Array<[string, string]> = [
+        ['Fecha', pdfDate(data.date)],
+        ['Orden', `#${data.orderId}`],
+    ];
+    boxRows.forEach(([label, value], i) => {
+        const rowY = boxY + 24 + i * 5.5;
+        doc.setFont('helvetica', 'normal');
+        doc.setTextColor(...muted);
+        doc.text(label, boxX + 5, rowY);
+        doc.setFont('helvetica', 'bold');
+        doc.setTextColor(...ink);
+        doc.text(value, boxX + boxW - 5, rowY, { align: 'right' });
+    });
+
+    // Cliente.
+    y = Math.max(y, boxY + boxH) + 8;
+    const customerRows: Array<[string, string]> = [
+        [data.customerTaxIdType || 'Identificación', data.customerRuc || 'N/A'],
+    ];
+    if (data.customerFiscalAddress) customerRows.push(['Dirección fiscal', data.customerFiscalAddress]);
+    if (data.customerEmail) customerRows.push(['Correo', data.customerEmail]);
+    if (data.customerPhone) customerRows.push(['Teléfono', data.customerPhone]);
+    doc.setFontSize(9.5);
+    const valueW = right - margin - 44;
+    const wrappedRows = customerRows.map(([label, value]) => [label, doc.splitTextToSize(value, valueW) as string[]] as const);
+    const customerH = 18 + wrappedRows.reduce((h, [, v]) => h + v.length * 4.6, 0);
+    doc.setDrawColor(...line);
+    doc.roundedRect(margin, y, right - margin, customerH, 2, 2, 'S');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.5);
+    doc.setTextColor(...muted);
+    doc.text('FACTURAR A', margin + 4, y + 6);
+    doc.setFontSize(11);
+    doc.setTextColor(...ink);
+    doc.text(data.customerName || 'Cliente general', margin + 4, y + 12);
+    let cy = y + 18;
+    doc.setFontSize(9.5);
+    for (const [label, value] of wrappedRows) {
+        doc.setFont('helvetica', 'normal');
+        doc.setTextColor(...muted);
+        doc.text(label, margin + 4, cy);
+        doc.setTextColor(...ink);
+        doc.text(value, margin + 40, cy);
+        cy += value.length * 4.6;
+    }
+    y += customerH + 6;
+
+    // Detalle.
+    autoTable(doc, {
+        head: [['Descripción', 'Cant.', `Precio (${cur})`, `Importe (${cur})`]],
+        body: data.items.map((item) => [item.name, pdfQuantity(item.quantity), pdfMoney(item.price), pdfMoney(item.subtotal)]),
+        startY: y,
+        margin: { left: margin, right: margin, bottom: 22 },
+        theme: 'grid',
+        styles: { font: 'helvetica', fontSize: 9.5, cellPadding: { top: 2.6, bottom: 2.6, left: 3, right: 3 }, textColor: ink, lineColor: line, lineWidth: 0.2 },
+        headStyles: { fillColor: accent, textColor: 255, fontStyle: 'bold', lineColor: accent },
+        alternateRowStyles: { fillColor: soft },
+        didParseCell: (cell) => {
+            if (cell.section !== 'head') return;
+            if (cell.column.index === 1) cell.cell.styles.halign = 'center';
+            if (cell.column.index >= 2) cell.cell.styles.halign = 'right';
+        },
+        columnStyles: {
+            1: { halign: 'center', cellWidth: 18 },
+            2: { halign: 'right', cellWidth: 32 },
+            3: { halign: 'right', cellWidth: 34 },
+        },
+    });
+
+    // Totales.
+    const totals: Array<[string, string]> = [['Subtotal bruto', pdfMoney(data.grossSubtotal)]];
+    if (data.discount > 0) totals.push(['Descuento', `-${pdfMoney(data.discount)}`]);
+    totals.push(['Subtotal neto', pdfMoney(data.subtotal)]);
+    totals.push([`IVA (${data.taxRatePercent}%)`, pdfMoney(data.tax)]);
+    if (data.tipAmount > 0) totals.push([`Propina (${data.tipRatePercent}%)`, pdfMoney(data.tipAmount)]);
+    let ty = (doc as jsPDF & { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 6;
+    if (ty + totals.length * 6 + 40 > pageH) {
+        doc.addPage();
+        ty = 20;
+    }
+    const tw = 84;
+    const tx = right - tw;
+    doc.setFontSize(9.5);
+    totals.forEach(([label, value], i) => {
+        const rowY = ty + 5 + i * 6;
+        doc.setFont('helvetica', 'normal');
+        doc.setTextColor(...muted);
+        doc.text(label, tx + 3, rowY);
+        doc.setTextColor(...ink);
+        doc.text(value, right - 3, rowY, { align: 'right' });
+    });
+    const totalY = ty + totals.length * 6 + 2;
+    doc.setFillColor(...accent);
+    doc.roundedRect(tx, totalY, tw, 10, 1.5, 1.5, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(12);
+    doc.setTextColor(255, 255, 255);
+    doc.text('TOTAL', tx + 3, totalY + 6.8);
+    doc.text(`${cur} ${pdfMoney(data.total)}`, right - 3, totalY + 6.8, { align: 'right' });
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(10);
+    doc.setTextColor(...muted);
+    doc.text('¡Gracias por su compra!', margin, totalY + 6.8);
+
+    // Pie en todas las páginas.
+    const pages = doc.getNumberOfPages();
+    for (let i = 1; i <= pages; i += 1) {
+        doc.setPage(i);
+        doc.setDrawColor(...line);
+        doc.line(margin, pageH - 14, right, pageH - 14);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(8);
+        doc.setTextColor(...muted);
+        doc.text(`${data.companyName} · Factura ${data.invoiceNumber}`, margin, pageH - 9);
+        doc.text(`Página ${i} de ${pages}`, right, pageH - 9, { align: 'right' });
+    }
+
+    return Buffer.from(doc.output('arraybuffer'));
 }

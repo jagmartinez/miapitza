@@ -402,13 +402,13 @@ export default function Profile() {
                             <div className="profile-stack">
                                 {performanceBlock}
                                 {activityBlock}
-                                {dataBlock}
                             </div>
                             <aside className="profile-stack profile-summary__side" aria-label="Mi RH">
                                 {hrBlock}
                             </aside>
                         </div>
                     )}
+                    {activeTab === 'datos' && dataBlock}
                     {activeTab === 'seguridad' && (
                         <SecurityTab
                             logout={logout}

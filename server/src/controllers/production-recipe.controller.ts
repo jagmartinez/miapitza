@@ -1,6 +1,9 @@
 import { Request, Response, NextFunction } from 'express';
 import { ProductionRecipeService } from '../services/production-recipe.service';
 import { getErrorMessage } from '../utils/error';
+import { parsePagination, buildPagination, sendPaged } from '../utils/pagination';
+
+const RECIPE_STATUSES = new Set(['DRAFT', 'ACTIVE', 'INACTIVE']);
 
 export class ProductionRecipeController {
     static async getAll(req: Request, res: Response, next: NextFunction) {
@@ -10,8 +13,33 @@ export class ProductionRecipeController {
             if (req.query.productId) filters.productId = parseInt(req.query.productId as string);
             if (req.query.status) filters.status = req.query.status as string;
             if (req.query.search) filters.search = req.query.search as string;
-            const data = await ProductionRecipeService.list(companyId, filters);
-            res.json({ success: true, data });
+
+            const pg = parsePagination(req.query);
+            if (!pg) {
+                const data = await ProductionRecipeService.list(companyId, filters);
+                return res.json({ success: true, data });
+            }
+
+            // Modo paginado (opt-in): status admite lista separada por comas; `search` o `q`.
+            const statuses = typeof req.query.status === 'string'
+                ? req.query.status.split(',').map((v) => v.trim()).filter(Boolean)
+                : [];
+            if (statuses.some((v) => !RECIPE_STATUSES.has(v))) {
+                return next({ statusCode: 400, message: 'Estado de receta no válido' });
+            }
+            const focus = req.query.focus === 'rising' || req.query.focus === 'nocost' ? req.query.focus : undefined;
+            const rawSearch = typeof req.query.search === 'string' && req.query.search.trim()
+                ? req.query.search
+                : typeof req.query.q === 'string' ? req.query.q : '';
+            const componentProductId = req.query.componentProductId ? parseInt(req.query.componentProductId as string) : undefined;
+            const { items, total, counts, alerts } = await ProductionRecipeService.listPaged(companyId, {
+                productId: filters.productId && Number.isFinite(filters.productId) ? filters.productId : undefined,
+                statuses,
+                search: rawSearch,
+                componentProductId: componentProductId && Number.isFinite(componentProductId) ? componentProductId : undefined,
+                focus
+            }, pg);
+            return sendPaged(res, items, buildPagination(pg.page, pg.limit, total), alerts ? { counts, alerts } : { counts });
         } catch (error: unknown) {
             next({ statusCode: 500, message: getErrorMessage(error) });
         }
@@ -19,8 +47,10 @@ export class ProductionRecipeController {
 
     static async getById(req: Request, res: Response, next: NextFunction) {
         try {
-            const data = await ProductionRecipeService.getById(parseInt(req.params.id), req.user!.companyId);
-            res.json({ success: true, data });
+            const recipe = await ProductionRecipeService.getById(parseInt(req.params.id), req.user!.companyId);
+            // Campos aditivos: versión anterior con su costo y recetas vigentes que usan este producto.
+            const extras = await ProductionRecipeService.detailExtras(recipe, req.user!.companyId);
+            res.json({ success: true, data: { ...recipe, ...extras } });
         } catch (error: unknown) {
             next({ statusCode: 404, message: getErrorMessage(error) });
         }
@@ -32,6 +62,16 @@ export class ProductionRecipeController {
                 productId: parseInt(req.params.productId)
             });
             res.json({ success: true, data });
+        } catch (error: unknown) {
+            next({ statusCode: 500, message: getErrorMessage(error) });
+        }
+    }
+
+    /** Conteo de alertas de costo (al alza / sin costo calculable) sobre todo el catálogo. */
+    static async getCostAlerts(req: Request, res: Response, next: NextFunction) {
+        try {
+            const sets = await ProductionRecipeService.costAlerts(req.user!.companyId);
+            res.json({ success: true, data: { rising: sets.rising.length, nocost: sets.noCost.length } });
         } catch (error: unknown) {
             next({ statusCode: 500, message: getErrorMessage(error) });
         }

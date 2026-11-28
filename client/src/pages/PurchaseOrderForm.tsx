@@ -3,7 +3,8 @@ import { useParams, useNavigate } from 'react-router-dom';
 import { useConfirmDialog } from '../context/ConfirmContext';
 import { useAppToast } from '../context/ToastContext';
 import { notifyError } from '../services/notify';
-import { purchaseOrdersAPI, suppliersAPI, productsAPI, branchesAPI, warehousesAPI, unitsAPI } from '../services/api';
+import { purchaseOrdersAPI, suppliersAPI, branchesAPI, warehousesAPI, unitsAPI } from '../services/api';
+import ProductAsyncSelect from '../components/ProductAsyncSelect';
 import {
     AppSelect, Badge, Button, DataTable, DateInput, Field, FormGrid, FormSection, FullScreenModal, IconButton, Input,
     LoadErrorState, NumberInput, Skeleton, Textarea, formatMoney, formatNumber,
@@ -73,7 +74,8 @@ export default function PurchaseOrderForm({ sidebarId, onClose, onSaved }: Purch
 
     const [order, setOrder] = useState<PurchaseOrder | null>(null);
     const [suppliers, setSuppliers] = useState<Supplier[]>([]);
-    const [products, setProducts] = useState<Product[]>([]);
+    // Producto elegido en el buscador (ProductAsyncSelect busca en el servidor).
+    const [itemProduct, setItemProduct] = useState<Product | null>(null);
     const [branches, setBranches] = useState<Branch[]>([]);
     const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
     const [loading, setLoading] = useState(true);
@@ -116,16 +118,14 @@ export default function PurchaseOrderForm({ sidebarId, onClose, onSaved }: Purch
     const loadDependencies = useCallback(async () => {
         try {
             setDepsError(false);
-            const [supRes, prodRes, branchRes, warehouseRes] = await Promise.all([
+            // Products are searched on demand (ProductAsyncSelect, any type: purchasing
+            // may include ingredients, packaging, resale goods or intermediates).
+            const [supRes, branchRes, warehouseRes] = await Promise.all([
                 suppliersAPI.getAll({ active: true }),
-                // Purchasing may include ingredients, packaging, resale goods or
-                // externally sourced intermediates; do not hide valid product types.
-                productsAPI.getAll({ active: true, limit: 500 }),
                 branchesAPI.getAll(),
                 warehousesAPI.getAll()
             ]);
             setSuppliers(supRes.data.data);
-            setProducts(prodRes.data.data);
             setBranches(branchRes.data.data);
             setWarehouses(warehouseRes.data.data);
 
@@ -201,9 +201,15 @@ export default function PurchaseOrderForm({ sidebarId, onClose, onSaved }: Purch
         }
     }, []);
 
-    const handleItemProductChange = useCallback(async (productId: string) => {
-        const defaultUnit = await loadItemUnits(Number(productId));
-        setItemForm(prev => ({ ...prev, productId, purchaseUnit: defaultUnit }));
+    const handleItemProductChange = useCallback(async (productId: number | null, product: Product | null) => {
+        setItemProduct(product);
+        if (!productId) {
+            setItemUnits([]);
+            setItemForm(prev => ({ ...prev, productId: '', purchaseUnit: '' }));
+            return;
+        }
+        const defaultUnit = await loadItemUnits(productId);
+        setItemForm(prev => ({ ...prev, productId: String(productId), purchaseUnit: defaultUnit }));
     }, [loadItemUnits]);
 
     const handleAddItem = async () => {
@@ -212,7 +218,7 @@ export default function PurchaseOrderForm({ sidebarId, onClose, onSaved }: Purch
             return;
         }
 
-        const product = products.find(p => p.id === Number(itemForm.productId));
+        const product = itemProduct?.id === Number(itemForm.productId) ? itemProduct : null;
         if (!product) return;
 
         if (isNew) {
@@ -224,6 +230,7 @@ export default function PurchaseOrderForm({ sidebarId, onClose, onSaved }: Purch
                 product
             }]);
             setItemForm({ productId: '', quantity: 1, cost: 0, purchaseUnit: '' });
+            setItemProduct(null);
             setItemUnits([]);
         } else {
             try {
@@ -235,6 +242,7 @@ export default function PurchaseOrderForm({ sidebarId, onClose, onSaved }: Purch
                 });
                 loadOrder(Number(effectiveId));
                 setItemForm({ productId: '', quantity: 1, cost: 0, purchaseUnit: '' });
+                setItemProduct(null);
                 setItemUnits([]);
             } catch (error) {
                 console.error('Error adding item:', error);
@@ -328,8 +336,7 @@ export default function PurchaseOrderForm({ sidebarId, onClose, onSaved }: Purch
 
             if (isNew) {
                 const lines: NewOrderLineDraft[] = validItems.map(it => {
-                    const product = products.find(p => p.id === it.productId)
-                        ?? ({ id: it.productId, name: it.name, unit: it.unit } as Product);
+                    const product = { id: it.productId, name: it.name, unit: it.unit } as Product;
                     return {
                         productId: it.productId as number,
                         quantity: Number(it.quantity),
@@ -622,7 +629,7 @@ export default function PurchaseOrderForm({ sidebarId, onClose, onSaved }: Purch
         )));
 
     const title = isNew ? 'Nueva Orden de Compra' : `Orden de Compra #${effectiveId}`;
-    const selectedProductId = itemForm.productId || null;
+    const selectedProductId = itemForm.productId ? Number(itemForm.productId) : null;
 
     return (
         <FullScreenModal
@@ -807,12 +814,14 @@ export default function PurchaseOrderForm({ sidebarId, onClose, onSaved }: Purch
                                         />
                                         <FormGrid columns="repeat(auto-fit, minmax(min(100%, 12rem), 1fr))">
                                             <Field label="Producto" htmlFor="po-item-product">
-                                                <AppSelect
+                                                <ProductAsyncSelect
                                                     inputId="po-item-product"
-                                                    options={products.map(p => ({ value: p.id.toString(), label: `${p.name} (${p.unit})` }))}
+                                                    active
+                                                    formatLabel={(p) => `${p.name} (${p.unit})`}
+                                                    selectedLabel={itemProduct ? `${itemProduct.name} (${itemProduct.unit})` : undefined}
                                                     value={selectedProductId}
-                                                    onChange={(v) => v && void handleItemProductChange(v)}
-                                                    placeholder="Seleccione Producto"
+                                                    onChange={(id, product) => void handleItemProductChange(id, product)}
+                                                    placeholder="Buscar producto por nombre o SKU"
                                                 />
                                             </Field>
                                             {itemUnits.length > 0 && (

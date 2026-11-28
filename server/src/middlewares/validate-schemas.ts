@@ -933,6 +933,8 @@ export const settingsHistory: ValidationSchema = {
         section: { type: 'string', max: 50 },
         key: { type: 'string', max: 100 },
         limit: { type: 'number', integer: true, min: 1, max: 200 },
+        page: { type: 'number', integer: true, min: 1 },
+        pageSize: { type: 'number', integer: true, min: 1, max: 200 },
     },
 };
 

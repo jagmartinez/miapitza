@@ -1,0 +1,39 @@
+/* Matriz semanal escalable: un solo scroll (vertical y horizontal) con encabezado de días
+   y columna de colaborador fijos. Se apoya en pages/hr/schedule.css y solo ajusta el scroll. */
+.hr-schedule-workspace [hidden] { display: none !important; }
+
+.hr-schedule-workspace .hr-schedule-matrix-wrap {
+    overflow: auto;
+    max-height: max(22rem, calc(100dvh - 18rem));
+    overscroll-behavior: contain;
+}
+
+/* Encabezado de días fijo arriba (el wrap ahora es el contenedor de scroll). */
+.hr-schedule-workspace .hr-schedule-matrix-row.is-header {
+    position: sticky;
+    top: 0;
+    z-index: 3;
+    background: var(--ui-surface);
+    box-shadow: 0 1px 0 var(--ui-border);
+}
+
+/* Columna de colaborador fija a la izquierda, con fondo opaco para que los turnos pasen por debajo. */
+.hr-schedule-workspace .hr-schedule-matrix-row > :first-child {
+    position: sticky;
+    left: 0;
+    z-index: 2;
+    background: var(--ui-surface);
+    box-shadow: 1px 0 0 var(--ui-border);
+}
+.hr-schedule-workspace .hr-schedule-matrix-row.is-header > :first-child { z-index: 4; }
+.hr-schedule-workspace .hr-schedule-matrix-row.is-header > .is-holiday:first-child { background: var(--ui-warning-soft); }
+
+.hr-schedule-workspace .hr-schedule-matrix-row:not(.is-header):hover > * { background: var(--ui-surface-2); }
+.hr-schedule-workspace .hr-schedule-matrix-row:not(.is-header):hover > .hr-schedule-hours.is-overtime { background: var(--ui-warning-soft); }
+
+.hr-schedule-workspace > .ui-pagination { padding-top: var(--ui-space-1); }
+
+@media print {
+    .hr-schedule-workspace .hr-schedule-matrix-wrap { max-height: none; overflow: visible; }
+    .hr-schedule-workspace > .ui-pagination { display: none; }
+}

@@ -4,6 +4,17 @@ import { getZonedDayBounds } from '../utils/timezone';
 import { SettingService } from './setting.service';
 import { tableOperationalOrderWhere } from './table-occupancy-policy';
 
+export interface ReservationListFilters {
+    branchId?: number;
+    date?: Date;
+    /** Ventana de fechas (inclusive), p. ej. para la vista de calendario. */
+    startDate?: Date;
+    endDate?: Date;
+    status?: 'PENDING' | 'CONFIRMED' | 'CANCELLED' | 'NO_SHOW' | 'COMPLETED';
+    /** Busqueda por nombre, telefono o email del cliente. */
+    q?: string;
+}
+
 export class ReservationService {
     private static async getAvailableTablesWithClient(
         db: Prisma.TransactionClient | typeof prisma,
@@ -77,47 +88,153 @@ export class ReservationService {
         return unoccupied.slice(Math.min(unassignedLegacyCount, unoccupied.length));
     }
 
-    static async getAll(companyId: number, filters?: {
-        branchId?: number;
-        date?: Date;
-        status?: 'PENDING' | 'CONFIRMED' | 'CANCELLED' | 'NO_SHOW' | 'COMPLETED';
-    }) {
+    private static readonly LIST_INCLUDE = {
+        branch: {
+            select: {
+                id: true,
+                name: true,
+                code: true
+            }
+        },
+        table: { select: { id: true, number: true, capacity: true, location: true } }
+    } satisfies Prisma.ReservationInclude;
+
+    /** Interpreta q como dia calendario (dd/mm/yyyy, dd-mm-yyyy o yyyy-mm-dd); devuelve un instante al mediodia UTC. */
+    private static parseQueryDay(q: string): Date | null {
+        const text = q.trim();
+        let y: number, m: number, d: number;
+        let match = /^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/.exec(text);
+        if (match) {
+            d = Number(match[1]); m = Number(match[2]); y = Number(match[3]);
+        } else if ((match = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(text))) {
+            y = Number(match[1]); m = Number(match[2]); d = Number(match[3]);
+        } else {
+            return null;
+        }
+        const date = new Date(Date.UTC(y, m - 1, d, 12));
+        if (date.getUTCFullYear() !== y || date.getUTCMonth() !== m - 1 || date.getUTCDate() !== d) return null;
+        return date;
+    }
+
+    static async buildListWhere(companyId: number, filters?: ReservationListFilters, opts: { ignoreStatus?: boolean } = {}) {
         const where: Prisma.ReservationWhereInput = { companyId };
+        const and: Prisma.ReservationWhereInput[] = [];
 
         if (filters?.branchId) {
             where.branchId = filters.branchId;
         }
 
-        if (filters?.status) {
+        if (filters?.status && !opts.ignoreStatus) {
             where.status = filters.status;
         }
 
         if (filters?.date) {
             const timeZone = await SettingService.getTimezone(companyId);
             const { start, endInclusive } = getZonedDayBounds(timeZone, filters.date);
-            where.date = {
-                gte: start,
-                lte: endInclusive
-            };
+            and.push({ date: { gte: start, lte: endInclusive } });
         }
 
+        if (filters?.startDate || filters?.endDate) {
+            and.push({
+                date: {
+                    ...(filters.startDate ? { gte: filters.startDate } : {}),
+                    ...(filters.endDate ? { lte: filters.endDate } : {})
+                }
+            });
+        }
+
+        const q = filters?.q?.trim();
+        if (q) {
+            const or: Prisma.ReservationWhereInput[] = [
+                { customerName: { contains: q } },
+                { phone: { contains: q } },
+                { email: { contains: q } }
+            ];
+            // La busqueda por fecha (dd/mm/yyyy o yyyy-mm-dd) se conserva del filtro anterior del cliente.
+            const day = ReservationService.parseQueryDay(q);
+            if (day) {
+                const timeZone = await SettingService.getTimezone(companyId);
+                const { start, endInclusive } = getZonedDayBounds(timeZone, day);
+                or.push({ date: { gte: start, lte: endInclusive } });
+            }
+            and.push({ OR: or });
+        }
+
+        if (and.length) where.AND = and;
+        return where;
+    }
+
+    static async getAll(companyId: number, filters?: ReservationListFilters) {
+        const where = await ReservationService.buildListWhere(companyId, filters);
         return await prisma.reservation.findMany({
             where,
-            include: {
-                branch: {
-                    select: {
-                        id: true,
-                        name: true,
-                        code: true
-                    }
-                },
-                table: { select: { id: true, number: true, capacity: true, location: true } }
-            },
+            include: ReservationService.LIST_INCLUDE,
             orderBy: [
                 { date: 'asc' },
                 { createdAt: 'desc' }
             ]
         });
+    }
+
+    /**
+     * Listado paginado (opt-in). Orden:
+     * - date_desc (default): fecha desc, id desc.
+     * - upcoming: primero las proximas (fecha >= ahora, asc), luego las pasadas (desc).
+     * Incluye counts por estado (mismos filtros salvo el de estado) para las pestanas.
+     */
+    static async getPaged(
+        companyId: number,
+        filters: ReservationListFilters,
+        paging: { skip: number; take: number },
+        sort: 'date_desc' | 'upcoming' = 'date_desc'
+    ) {
+        const where = await ReservationService.buildListWhere(companyId, filters);
+        const baseWhere = await ReservationService.buildListWhere(companyId, filters, { ignoreStatus: true });
+
+        const countsPromise = prisma.reservation.groupBy({
+            by: ['status'],
+            where: baseWhere,
+            _count: { _all: true }
+        });
+
+        let items: Awaited<ReturnType<typeof ReservationService.getAll>>;
+        let total: number;
+        if (sort === 'upcoming') {
+            const now = new Date();
+            const upcomingWhere: Prisma.ReservationWhereInput = { AND: [where, { date: { gte: now } }] };
+            const pastWhere: Prisma.ReservationWhereInput = { AND: [where, { date: { lt: now } }] };
+            const [upcomingTotal, pastTotal] = await Promise.all([
+                prisma.reservation.count({ where: upcomingWhere }),
+                prisma.reservation.count({ where: pastWhere })
+            ]);
+            total = upcomingTotal + pastTotal;
+            const upSkip = Math.min(paging.skip, upcomingTotal);
+            const upTake = Math.max(0, Math.min(paging.take, upcomingTotal - paging.skip));
+            const pastSkip = Math.max(0, paging.skip - upcomingTotal);
+            const pastTake = paging.take - upTake;
+            const [upcoming, past] = await Promise.all([
+                upTake > 0
+                    ? prisma.reservation.findMany({ where: upcomingWhere, include: ReservationService.LIST_INCLUDE, orderBy: [{ date: 'asc' }, { id: 'asc' }], skip: upSkip, take: upTake })
+                    : Promise.resolve([]),
+                pastTake > 0
+                    ? prisma.reservation.findMany({ where: pastWhere, include: ReservationService.LIST_INCLUDE, orderBy: [{ date: 'desc' }, { id: 'desc' }], skip: pastSkip, take: pastTake })
+                    : Promise.resolve([])
+            ]);
+            items = [...upcoming, ...past];
+        } else {
+            [items, total] = await Promise.all([
+                prisma.reservation.findMany({ where, include: ReservationService.LIST_INCLUDE, orderBy: [{ date: 'desc' }, { id: 'desc' }], skip: paging.skip, take: paging.take }),
+                prisma.reservation.count({ where })
+            ]);
+        }
+
+        const grouped = await countsPromise;
+        const counts: Record<string, number> = { all: 0, PENDING: 0, CONFIRMED: 0, COMPLETED: 0, CANCELLED: 0, NO_SHOW: 0 };
+        for (const row of grouped) {
+            counts[row.status] = row._count._all;
+            counts.all += row._count._all;
+        }
+        return { items, total, counts };
     }
 
     static async getById(id: number, companyId: number) {

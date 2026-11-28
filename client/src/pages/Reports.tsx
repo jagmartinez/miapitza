@@ -1,9 +1,9 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef, type ReactNode } from 'react';
 import { getApiErrorMessage } from '../utils/apiError';
 import { useParams, useNavigate } from 'react-router-dom';
 import { reportsAPI, branchesAPI, categoriesAPI, suppliersAPI, warehousesAPI, menuBrandsAPI, productionReportsAPI } from '../services/api';
 import {
-    AppSelect, Badge, Button, DataTable, DateInput, EmptyState, Field, Input, LoadErrorState, PageContent, PageHeader, Switch, TableToolbar,
+    AppSelect, Badge, Button, DataTable, EmptyState, IconButton, Input, LoadErrorState, PageContent, PageHeader, Switch, TableToolbar, Tabs,
     formatMoney, formatNumber, formatPercent, getUiPrefs, type Column, type Tone,
 } from '@/ui';
 import { ParetoBars } from '@/ui/charts';
@@ -11,13 +11,13 @@ import {
     Package, ShoppingCart, DollarSign, TrendingUp, BarChart3, AlertTriangle,
     ArrowLeft, Download, Search, FileSpreadsheet, Truck,
     FileText, Calendar, Clock, Users, PieChart, Shield,
-    GitCompare, Activity, CreditCard, Building2, Factory
+    GitCompare, Activity, CreditCard, Building2, Factory, PanelLeftClose, PanelLeftOpen
 } from 'lucide-react';
 import type { Branch, Supplier } from '../types';
 import { useCurrency } from '../hooks/useCurrency';
 import { formatLocalDateInput } from '../utils/dateInput';
 import {
-    buildChartSeries, buildQuickRead, compareSummaries, isAdditiveColumn, previousPeriod,
+    buildChartSeries, buildQuickRead, compareSummaries, isAdditiveColumn, pickChartColumns, previousPeriod,
 } from './reports/reportInsights';
 import './reports/reports.css';
 
@@ -43,6 +43,8 @@ type ReportDef = {
     category: string;
     navigateTo?: string;
     hiddenInHub?: boolean;
+    /** El servidor pagina este reporte (page/limit) y devuelve `pagination` + `summary` sobre todo el filtro. */
+    paged?: boolean;
 };
 
 const REPORT_CATALOG: ReportDef[] = [
@@ -74,7 +76,7 @@ const REPORT_CATALOG: ReportDef[] = [
     { id: 'food-cost-by-category', name: 'Food Cost por Categoría', description: 'Porcentaje de food cost y margen bruto por categoría.', icon: PieChart, category: 'Costos', hiddenInHub: true },
     { id: 'margin-by-product', name: 'Margen por Producto', description: 'Productos más rentables ordenados por margen de contribución.', icon: TrendingUp, category: 'Costos', hiddenInHub: true },
     // Auditoría y Control
-    { id: 'audit', name: 'Registro de Auditoría', description: 'Log de acciones del sistema: quién hizo qué y cuándo.', icon: Shield, category: 'Auditoría' },
+    { id: 'audit', name: 'Registro de Auditoría', description: 'Log de acciones del sistema: quién hizo qué y cuándo.', icon: Shield, category: 'Auditoría', paged: true },
     // Toma de Decisiones
     { id: 'day-analysis', name: 'Análisis por Día', description: 'Días más fuertes y débiles de la semana para planificación.', icon: Calendar, category: 'Decisiones' },
     { id: 'month-comparison', name: 'Comparación Mes vs Mes', description: 'Compara ventas entre dos meses con variación absoluta y porcentual.', icon: GitCompare, category: 'Decisiones' },
@@ -303,7 +305,11 @@ function downloadBlob(data: ArrayBuffer, filename: string) {
     URL.revokeObjectURL(url);
 }
 
-async function fetchReportData(reportId: string, params: Record<string, string>): Promise<ReportData> {
+async function fetchReportData(
+    reportId: string,
+    params: Record<string, string>,
+    paging?: { page: number; pageSize: number },
+): Promise<ReportData> {
     if (PRODUCTION_REPORT_IDS.has(reportId)) return loadProductionReport(reportId, params);
     let res;
     switch (reportId) {
@@ -328,7 +334,16 @@ async function fetchReportData(reportId: string, params: Record<string, string>)
         case 'sales-by-hour': res = await reportsAPI.getSalesByHour(params); break;
         case 'food-cost-by-category': res = await reportsAPI.getFoodCostByCategory(params); break;
         case 'margin-by-product': res = await reportsAPI.getMarginByProduct(params); break;
-        case 'audit': res = await reportsAPI.getAuditReport(params); break;
+        case 'audit': {
+            // Paginado en servidor: { data: filas, pagination, summary sobre todo el filtro }.
+            const pageParams = { ...params, page: String(paging?.page ?? 1), limit: String(paging?.pageSize ?? 25), pageSize: String(paging?.pageSize ?? 25) };
+            const body = (await reportsAPI.getAuditReport(pageParams)).data;
+            return {
+                items: body.data ?? [],
+                summary: body.summary ?? {},
+                total: Number(body.pagination?.total ?? (body.data ?? []).length),
+            };
+        }
         case 'day-analysis': res = await reportsAPI.getDayAnalysis(params); break;
         case 'month-comparison': res = await reportsAPI.getMonthComparison(params); break;
         case 'recipe-cost': res = await reportsAPI.getRecipeCostAnalysis(params); break;
@@ -377,7 +392,7 @@ async function exportReportData(reportId: string, params: Record<string, string>
 }
 
 // ── Presentación de celdas ──
-type ReportData = { items: Record<string, unknown>[]; summary: Record<string, number> };
+type ReportData = { items: Record<string, unknown>[]; summary: Record<string, number>; total?: number };
 type Row = Record<string, unknown>;
 
 const ND = 'N/D';
@@ -404,11 +419,143 @@ function signClass(value: unknown, invert?: boolean): string {
 
 const nd = <span className="reports-nd" title="Dato no disponible">{ND}</span>;
 
-function toTableColumns(defs: ColDef[], money: (n: number) => string): Column<Row>[] {
+/** Columnas de conteo (órdenes, ítems, líneas…): enteros, sin decimales. */
+const COUNT_COLUMN = /count$|^orders$|^rank$/i;
+const isCountKey = (key: string) => COUNT_COLUMN.test(key);
+const fmtCount = (n: number) => (Number.isInteger(n) ? formatNumber(n, 0) : formatNumber(n));
+const fmtNumberFor = (key: string, n: number) => (isCountKey(key) ? fmtCount(n) : formatNumber(n));
+
+/** Encabezados cortos de una línea; el texto completo queda en el tooltip del encabezado. */
+const SHORT_HEADERS: Record<string, string> = {
+    'Stock Actual': 'Stock', 'Stock Mín.': 'Mín.', 'Costo Prom.': 'Costo prom.', 'Valor Total': 'Valor',
+    'Costo Unit.': 'C. unit.', 'Costo Total': 'Costo', 'Cantidad': 'Cant.', 'Descuento': 'Desc.',
+    'Precio Unit.': 'Precio', 'Método Pago': 'Pago', 'Precio Venta': 'Precio', 'Costo Estimado': 'Costo est.',
+    'Margen Bruto': 'Margen', 'Monto Total': 'Monto', 'Costo Mín.': 'Mín.', 'Costo Máx.': 'Máx.',
+    'Variación %': 'Var. %', 'Qty Total': 'Cant.', 'Costo Unit. Prom.': 'C. unit. prom.',
+    'Prom. por OC': 'Prom. OC', '% del Total': '% total', 'Ventas Totales': 'Ventas',
+    '# Transacciones': 'Transacc.', 'Ventas Brutas': 'Brutas', 'Ingreso Neto': 'Neto',
+    'Uds. Vendidas': 'Uds.', 'Prom. Diario': 'Prom. día', 'Porciones Posibles': 'Porciones',
+    'Ingrediente Limitante': 'Limitante', 'Qty Vendida': 'Vendido', 'Compra Sugerida': 'Sugerido',
+    'Días p/ Agotar': 'Días stock', 'Costo Unit. Real': 'C. unit. real', 'Rendimiento %': 'Rend. %',
+    'Cant. Consumida': 'Consumido', 'Últ. Costo Prod.': 'Últ. costo', 'Saldo Cant.': 'Saldo',
+    'Saldo Costo': 'Saldo costo', 'Producto / Menú': 'Producto', 'Empresa / Marca': 'Empresa',
+};
+
+/**
+ * Presentación compacta de la tabla (los datos, el gráfico y la lectura rápida usan `getColumns` completo):
+ * - `sub`: columnas que se muestran como segunda línea tenue bajo otra (producto → SKU · categoría);
+ * - `unit`: la unidad va pegada a la cantidad en vez de ocupar su propia columna;
+ * - `optional`: columnas de poco valor que se ocultan mientras el catálogo lateral está visible.
+ */
+type SubSpec = string | { key: string; suffix: string };
+interface TableLayout { sub?: Record<string, SubSpec[]>; unit?: Record<string, string>; optional?: string[] }
+const CU = (key: string): SubSpec => ({ key, suffix: ' c/u' });
+const TABLE_LAYOUT: Record<string, TableLayout> = {
+    inventory: { sub: { productName: ['sku', 'categoryName'] }, unit: { quantity: 'unit' } },
+    purchases: { sub: { poNumber: ['date'], productName: ['categoryName'] }, unit: { quantity: 'unit' }, optional: ['unitCost'] },
+    sales: {
+        sub: { orderNumber: ['date', 'paymentMethod'], productName: ['categoryName', 'brandName'], userName: ['branchName', 'companyName'] },
+        optional: ['unitPrice'],
+    },
+    profitability: { sub: { menuItemName: ['categoryName'] } },
+    'low-stock': { sub: { productName: ['categoryName'] }, unit: { currentStock: 'unit' } },
+    'price-comparison': { sub: { productName: ['sku', 'categoryName'] }, optional: ['totalQuantity'] },
+    'most-purchased': { sub: { productName: ['sku', 'categoryName'] }, unit: { totalQuantity: 'unit' } },
+    'sales-by-product': { sub: { productName: ['categoryName'] }, optional: ['lineCount'] },
+    'sales-by-waiter': { sub: { userName: ['roleName'], branchName: ['companyName'] } },
+    'sales-by-channel': { optional: ['estimatedCOGS', 'percentOfTotal'] },
+    'margin-by-product': { sub: { menuItemName: ['categoryName'] }, optional: ['unitsSold'] },
+    audit: { sub: { userName: ['roleName'], entityType: ['entityId'] } },
+    'recipe-cost': { sub: { menuItemName: ['category'] } },
+    'production-yield': { sub: { menuItemName: ['category'] } },
+    'menu-engineering': { optional: ['cost', 'revenue'] },
+    'purchase-projection': { sub: { productName: ['category'] }, unit: { currentStock: 'unit' } },
+    'prod-orders': {
+        sub: { code: ['date'], productName: ['sku', 'warehouseName'], realCost: [CU('realUnitCost')] },
+        unit: { plannedQuantity: 'unit', producedQuantity: 'unit' },
+        optional: ['estimatedCost'],
+    },
+    'prod-plan-vs-real': {
+        sub: {
+            code: ['finishedAt'], productName: ['sku'],
+            estimatedCost: [CU('estimatedUnitCost')], realCost: [CU('realUnitCost')],
+        },
+        unit: { plannedQuantity: 'unit', producedQuantity: 'unit', quantityDiff: 'unit' },
+        optional: ['estimatedCost', 'realCost'],
+    },
+    'prod-input-consumption': { sub: { name: ['sku'] }, unit: { consumedQuantity: 'unit' } },
+    'prod-profitability': { sub: { name: ['sku', 'type'] } },
+    'prod-kardex': {
+        sub: { productName: ['sku', 'warehouseName'], reference: ['reason'] },
+        optional: ['unitCost', 'balanceCost'],
+    },
+};
+
+const subKeyOf = (s: SubSpec) => (typeof s === 'string' ? s : s.key);
+
+/** Columnas que pinta la tabla: sin las que viajan como segunda línea o unidad, y sin las opcionales si falta ancho. */
+function tableColumnDefs(reportId: string, defs: ColDef[], compact: boolean): ColDef[] {
+    const layout = TABLE_LAYOUT[reportId];
+    if (!layout) return defs;
+    const folded = new Set<string>([
+        ...Object.values(layout.sub ?? {}).flat().map(subKeyOf),
+        ...Object.values(layout.unit ?? {}),
+    ]);
+    const optional = new Set(compact ? layout.optional ?? [] : []);
+    return defs.filter((d) => !folded.has(d.key) && !optional.has(d.key));
+}
+
+/** Cuántas columnas viajan dentro de otra (segunda línea o unidad): no cuentan como ocultas. */
+function foldedCount(reportId: string, defs: ColDef[]): number {
+    const layout = TABLE_LAYOUT[reportId];
+    if (!layout) return 0;
+    const folded = new Set<string>([
+        ...Object.values(layout.sub ?? {}).flat().map(subKeyOf),
+        ...Object.values(layout.unit ?? {}),
+    ]);
+    return defs.filter((d) => folded.has(d.key)).length;
+}
+
+const present = (v: unknown) => v !== null && v !== undefined && v !== '' && v !== '-';
+
+function toTableColumns(reportId: string, allDefs: ColDef[], defs: ColDef[], money: (n: number) => string): Column<Row>[] {
+    const layout = TABLE_LAYOUT[reportId] ?? {};
+    const byKey = new Map(allDefs.map((d) => [d.key, d]));
+    const subText = (r: Row, spec: SubSpec): string | null => {
+        const key = subKeyOf(spec);
+        const v = r[key];
+        if (!present(v)) return null;
+        const def = byKey.get(key);
+        let text: string;
+        if (key === 'entityId') text = `#${String(v)}`;
+        else if (def?.format === 'date') text = fmtDate(String(v));
+        else if (def?.format === 'currency') text = isMissing(v) ? ND : money(Number(v));
+        else if (def?.format === 'number') text = isMissing(v) ? ND : fmtNumberFor(key, Number(v));
+        else text = String(v);
+        return typeof spec === 'string' ? text : `${text}${spec.suffix}`;
+    };
+    const withSub = (def: ColDef, r: Row, main: ReactNode): ReactNode => {
+        const specs = layout.sub?.[def.key];
+        if (!specs) return main;
+        const sub = specs.map((s) => subText(r, s)).filter((t): t is string => Boolean(t)).join(' · ');
+        return sub ? (
+            <span className="reports-cell">
+                <span>{main}</span>
+                <small className="reports-cell__sub">{sub}</small>
+            </span>
+        ) : main;
+    };
+    const unitOf = (def: ColDef, r: Row) => {
+        const key = layout.unit?.[def.key];
+        return key && present(r[key]) ? ` ${String(r[key])}` : '';
+    };
+
     return defs.map((def): Column<Row> => {
+        const short = SHORT_HEADERS[def.header];
         const base: Column<Row> = {
             key: def.key,
-            header: def.header,
+            header: short ?? def.header,
+            headerTitle: short ? def.header : undefined,
             accessor: (r) => r[def.key],
         };
         const signed = (r: Row, text: (n: number) => string) =>
@@ -419,9 +566,14 @@ function toTableColumns(defs: ColDef[], money: (n: number) => string): Column<Ro
                     : text(Number(r[def.key]));
         switch (def.format) {
             case 'currency':
-                return { ...base, type: 'money', total: isAdditiveColumn(def), render: (r) => signed(r, money) };
+                return { ...base, type: 'money', total: isAdditiveColumn(def), render: (r) => withSub(def, r, signed(r, money)) };
             case 'number':
-                return { ...base, type: 'number', render: (r) => signed(r, (n) => formatNumber(n)) };
+                return {
+                    ...base,
+                    type: 'number',
+                    decimals: isCountKey(def.key) ? 0 : undefined,
+                    render: (r) => withSub(def, r, signed(r, (n) => `${fmtNumberFor(def.key, n)}${unitOf(def, r)}`)),
+                };
             case 'percent':
                 return { ...base, type: 'percent', render: (r) => (isMissing(r[def.key]) ? nd : formatPercent(Number(r[def.key]))) };
             case 'date':
@@ -436,23 +588,71 @@ function toTableColumns(defs: ColDef[], money: (n: number) => string): Column<Ro
                     },
                 };
             default:
-                return { ...base, render: (r) => (r[def.key] === null || r[def.key] === undefined || r[def.key] === '' ? '—' : String(r[def.key])) };
+                return {
+                    ...base,
+                    render: (r) => withSub(def, r, r[def.key] === null || r[def.key] === undefined || r[def.key] === '' ? '—' : String(r[def.key])),
+                };
         }
     });
 }
+
+/** Tipo de cada total del resumen: montos con símbolo, porcentajes, conteos enteros y cantidades con 2 decimales. */
+type SummaryKind = 'money' | 'percent' | 'count' | 'qty';
+const SUMMARY_KIND: Record<string, SummaryKind> = {
+    // Montos
+    totalValue: 'money', totalAmount: 'money', totalSales: 'money', netItemSales: 'money',
+    totalDiscount: 'money', orderDiscount: 'money', tax: 'money', tip: 'money', grossOrderTotal: 'money',
+    collected: 'money', averageTicket: 'money', avgPerDay: 'money', totalSpent: 'money',
+    avgDailySales: 'money', avgTicket: 'money', totalGrossSales: 'money', totalCommissions: 'money',
+    totalNetIncome: 'money', peakSales: 'money', totalRevenue: 'money', totalCOGS: 'money',
+    totalMargin: 'money', salesMonthA: 'money', salesMonthB: 'money', absoluteVariation: 'money',
+    estimatedTotalCost: 'money', totalEstimatedCost: 'money', totalRealCost: 'money',
+    totalCostVariance: 'money', totalCost: 'money',
+    // Porcentajes
+    overallFoodCost: 'percent', overallMargin: 'percent', avgFoodCostPct: 'percent',
+    avgYieldPct: 'percent', percentVariation: 'percent', avgVariation: 'percent', avgMargin: 'percent',
+    excludedLegacyLines: 'count', excludedLegacyPurchaseLines: 'count',
+    excludedLegacyAmount: 'money', excludedLegacyPurchaseAmount: 'money',
+    // Conteos
+    totalProducts: 'count', lowStockCount: 'count', criticalCount: 'count', totalOrders: 'count',
+    uniqueSuppliers: 'count', uniqueProducts: 'count', totalItems: 'count', lowMarginCount: 'count',
+    totalLowStock: 'count', warningCount: 'count', totalDays: 'count', totalMonths: 'count',
+    totalComparisons: 'count', totalSuppliers: 'count', totalCategories: 'count', totalBrands: 'count',
+    totalMethods: 'count', totalUsers: 'count', totalChannels: 'count', totalEvents: 'count',
+    uniqueUsers: 'count', totalMenuItems: 'count', withRecipes: 'count', withoutRecipes: 'count',
+    highCostItems: 'count', itemsWithZeroStock: 'count', totalAnalyzed: 'count', stars: 'count',
+    puzzles: 'count', horses: 'count', dogs: 'count', urgentItems: 'count', projectionDays: 'count',
+    count: 'count', finished: 'count', cancelled: 'count', components: 'count', products: 'count',
+    totalPossiblePortions: 'count',
+};
 
 const MONEY_SUMMARY = /value|amount|sales|cost|discount|ticket|revenue|cogs|spent|income|commission|variation/i;
 const NOT_MONEY_SUMMARY = /count|pct|percent/i;
 const PERCENT_SUMMARY = /margin|foodcost|variation|yield/i;
 const PERCENT_SUMMARY_2 = /pct|percent|overall/i;
 
-function formatSummaryValue(key: string, val: unknown, money: (n: number) => string): string {
+function summaryKind(key: string, reportId?: string): SummaryKind {
+    // avgMargin es % en rentabilidad pero monto en ingeniería de menú
+    if (key === 'avgMargin' && reportId === 'menu-engineering') return 'money';
+    if (key.startsWith('plannedQuantity__') || key.startsWith('producedQuantity__')) return 'qty';
+    const known = SUMMARY_KIND[key];
+    if (known) return known;
+    if (/count$/i.test(key)) return 'count';
+    if (MONEY_SUMMARY.test(key) && !NOT_MONEY_SUMMARY.test(key)) return 'money';
+    if (PERCENT_SUMMARY.test(key) && PERCENT_SUMMARY_2.test(key)) return 'percent';
+    return 'qty';
+}
+
+function formatSummaryValue(key: string, val: unknown, money: (n: number) => string, reportId?: string): string {
     if (typeof val === 'string') return val;
     if (isMissing(val)) return ND;
     const n = Number(val);
-    if (MONEY_SUMMARY.test(key) && !NOT_MONEY_SUMMARY.test(key)) return money(n);
-    if (PERCENT_SUMMARY.test(key) && PERCENT_SUMMARY_2.test(key)) return formatPercent(n);
-    return formatNumber(n);
+    switch (summaryKind(key, reportId)) {
+        case 'money': return money(n);
+        case 'percent': return formatPercent(n);
+        case 'count': return fmtCount(n);
+        default: return formatNumber(n);
+    }
 }
 
 
@@ -822,6 +1022,11 @@ function formatSummaryLabel(key: string): string {
         uniqueSuppliers: 'Proveedores', uniqueProducts: 'Productos',
         totalSales: 'Ventas netas por lineas', netItemSales: 'Ventas netas por lineas',
         totalDiscount: 'Descuento por orden', orderDiscount: 'Descuento por orden',
+        totalUnits: 'Unidades vendidas', topProduct: 'Producto líder',
+        estimatedCOGS: 'Costo estimado (COGS)', grossMargin: 'Margen bruto', grossProfit: 'Utilidad bruta',
+        legacyUomAmount: 'Monto en unidades heredadas', legacyUomLines: 'Líneas en unidades heredadas',
+        normalizedSpent: 'Gasto normalizado', purchaseOrderCount: 'Órdenes de compra', totalPurchaseCost: 'Costo total de compras',
+        creditNoteCount: 'Notas de crédito', creditNoteTotal: 'Total notas de crédito',
         tax: 'Impuesto', tip: 'Propina', grossOrderTotal: 'Total bruto de ordenes',
         collected: 'Total cobrado',
         averageTicket: 'Ticket Promedio', totalItems: 'Total Items',
@@ -862,8 +1067,12 @@ function formatSummaryLabel(key: string): string {
         totalEstimatedCost: 'Costo Estimado', totalRealCost: 'Costo Real',
         totalCostVariance: 'Variación de Costo', avgYieldPct: 'Rendimiento Prom.',
         components: 'Insumos', totalCost: 'Costo Total', products: 'Productos',
+        excludedLegacyLines: 'Líneas históricas excluidas', excludedLegacyAmount: 'Monto histórico excluido',
+        excludedLegacyPurchaseLines: 'Líneas de compra históricas excluidas', excludedLegacyPurchaseAmount: 'Monto de compra histórico excluido',
     };
-    return map[key] || key;
+    if (map[key]) return map[key];
+    const words = key.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/_/g, ' ').toLowerCase();
+    return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
 
@@ -894,8 +1103,10 @@ function ReportsCatalog({ reportId, onSelect }: { reportId?: string; onSelect: (
         <aside className="reports-catalog" aria-label="Catálogo de reportes">
             <Input
                 type="search"
+                className="reports-catalog__search"
                 aria-label="Buscar reportes"
                 placeholder="Buscar reportes..."
+                prefix={<Search size={16} aria-hidden="true" />}
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
             />
@@ -926,13 +1137,11 @@ function ReportsCatalog({ reportId, onSelect }: { reportId?: string; onSelect: (
                                             type="button"
                                             className={`reports-catalog__item ${active === r.id ? 'is-active' : ''}`}
                                             aria-current={active === r.id ? 'page' : undefined}
+                                            title={r.description}
                                             onClick={() => onSelect(r)}
                                         >
                                             <Icon size={16} aria-hidden="true" />
-                                            <span className="reports-catalog__text">
-                                                <strong>{r.name}</strong>
-                                                <small>{r.description}</small>
-                                            </span>
+                                            <span className="reports-catalog__text">{r.name}</span>
                                         </button>
                                     </li>
                                 );
@@ -945,8 +1154,59 @@ function ReportsCatalog({ reportId, onSelect }: { reportId?: string; onSelect: (
     );
 }
 
+/** Etiqueta corta de cada vista dentro de su grupo (pestañas del visor). */
+const VIEW_TAB_LABELS: Record<string, string> = {
+    inventory: 'Inventario', 'low-stock': 'Stock bajo',
+    purchases: 'General', 'purchases-by-day': 'Por día', 'purchases-by-month': 'Por mes',
+    'purchases-by-supplier': 'Proveedor', 'price-comparison': 'Precios', 'most-purchased': 'Más comprados',
+    sales: 'General', 'sales-by-product': 'Producto', 'sales-daily': 'Diarias', 'sales-monthly': 'Mensuales',
+    'sales-by-category': 'Categoría', 'sales-by-brand': 'Empresa', 'sales-by-payment-method': 'Pago',
+    'sales-by-waiter': 'Mesero', 'sales-by-channel': 'Canal', 'sales-by-hour': 'Hora',
+    profitability: 'Rentabilidad', 'food-cost-by-category': 'Food cost', 'margin-by-product': 'Margen',
+    'recipe-cost': 'Costos', 'production-yield': 'Rendimiento', 'menu-engineering': 'Estrella',
+    'purchase-projection': 'Proyección',
+    'prod-orders': 'Producciones', 'prod-plan-vs-real': 'Plan vs real', 'prod-input-consumption': 'Insumos',
+    'prod-profitability': 'Rentabilidad', 'prod-kardex': 'Kardex',
+};
+
+function useMediaQuery(query: string): boolean {
+    const get = () => typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia(query).matches;
+    const [matches, setMatches] = useState(get);
+    useEffect(() => {
+        if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+        const mq = window.matchMedia(query);
+        const on = () => setMatches(mq.matches);
+        on();
+        mq.addEventListener?.('change', on);
+        return () => mq.removeEventListener?.('change', on);
+    }, [query]);
+    return matches;
+}
+
+const CATALOG_PREF_KEY = 'reports.catalogOpen';
+function readCatalogPref(): boolean {
+    try {
+        return window.localStorage.getItem(CATALOG_PREF_KEY) !== '0';
+    } catch {
+        return true;
+    }
+}
+function writeCatalogPref(open: boolean) {
+    try {
+        window.localStorage.setItem(CATALOG_PREF_KEY, open ? '1' : '0');
+    } catch {
+        // Preferencia de comodidad: si el navegador no guarda, se queda en memoria.
+    }
+}
+
 // ── Visor ──
-function ReportViewer({ reportId }: { reportId: string }) {
+function ReportViewer({ reportId, catalogOpen, onToggleCatalog, compactTable }: {
+    reportId: string;
+    catalogOpen: boolean;
+    onToggleCatalog(): void;
+    /** El catálogo ocupa ancho al lado: se ocultan columnas opcionales de la tabla. */
+    compactTable: boolean;
+}) {
     const { symbol } = useCurrency();
     const money = useCallback((n: number) => formatMoney(n, symbol || 'C$'), [symbol]);
     const navigate = useNavigate();
@@ -962,6 +1222,8 @@ function ReportViewer({ reportId }: { reportId: string }) {
     const [filterWarning, setFilterWarning] = useState('');
     const [exporting, setExporting] = useState(false);
     const [compare, setCompare] = useState(false);
+    const [page, setPage] = useState(1);
+    const [pageSize, setPageSize] = useState(25);
     const [previous, setPrevious] = useState<{ summary: Record<string, number> | null; failed: boolean } | null>(null);
 
     const [branches, setBranches] = useState<Branch[]>([]);
@@ -1035,12 +1297,12 @@ function ReportViewer({ reportId }: { reportId: string }) {
         setPrevious(null);
         try {
             const params = buildParams();
-            const current = await fetchReportData(reportId, params);
+            const current = await fetchReportData(reportId, params, { page, pageSize });
             setData(current);
             const prevRange = hasDateFilter(reportId) ? previousPeriod(filters.dateFrom, filters.dateTo) : null;
             if (compare && prevRange) {
                 try {
-                    const prev = await fetchReportData(reportId, { ...params, ...prevRange });
+                    const prev = await fetchReportData(reportId, { ...params, ...prevRange }, { page: 1, pageSize: 1 });
                     setPrevious({ summary: prev.summary ?? null, failed: false });
                 } catch {
                     setPrevious({ summary: null, failed: true });
@@ -1053,7 +1315,7 @@ function ReportViewer({ reportId }: { reportId: string }) {
         } finally {
             setLoading(false);
         }
-    }, [reportId, buildParams, compare, filters.dateFrom, filters.dateTo]);
+    }, [reportId, buildParams, compare, filters.dateFrom, filters.dateTo, page, pageSize]);
 
     useEffect(() => { loadReport(); }, [loadReport]);
 
@@ -1072,24 +1334,46 @@ function ReportViewer({ reportId }: { reportId: string }) {
     };
 
     const clearFilters = () => {
+        setPage(1);
         setFilters({ dateFrom: monthStartStr(), dateTo: todayStr(), warehouseId: '', categoryId: '', categoryIds: '', supplierId: '', branchId: defaultBranch(), brandId: '', lowStockOnly: '' });
     };
 
-    const set = (key: string, val: string) => setFilters(f => ({ ...f, [key]: val }));
+    const set = (key: string, val: string) => { setPage(1); setFilters(f => ({ ...f, [key]: val })); };
     const defs = useMemo(() => getColumns(reportId), [reportId]);
-    const columns = useMemo(() => toTableColumns(defs, money), [defs, money]);
+    const tableDefs = useMemo(() => tableColumnDefs(reportId, defs, compactTable), [reportId, defs, compactTable]);
+    const columns = useMemo(() => toTableColumns(reportId, defs, tableDefs, money), [reportId, defs, tableDefs, money]);
+    const formatValue = useCallback(
+        (col: ColDef, v: number) => (col.format === 'currency' ? money(v) : fmtNumberFor(col.key, v)),
+        [money],
+    );
+    const chartValueCol = useMemo(() => pickChartColumns(defs)?.value, [defs]);
+    const hiddenColumns = defs.length - tableDefs.length - foldedCount(reportId, defs);
+    const viewTabsRef = useRef<HTMLDivElement>(null);
+    // El visor se monta de nuevo en cada vista: la pestaña activa debe quedar a la vista en la tira desplazable.
+    useEffect(() => {
+        const tab = viewTabsRef.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+        tab?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    }, [reportId]);
     const items = useMemo(() => data?.items ?? [], [data]);
-    const chart = useMemo(() => buildChartSeries(items, defs), [items, defs]);
+    const chart = useMemo(() => (reportDef?.paged ? null : buildChartSeries(items, defs)), [items, defs, reportDef?.paged]);
     const quickRead = useMemo(
         () => buildQuickRead({
             items,
             cols: defs,
-            format: (col, v) => (col.format === 'currency' ? money(v) : formatNumber(v)),
+            format: (col, v) => formatValue(col as ColDef, v),
         }),
-        [items, defs, money],
+        [items, defs, formatValue],
     );
     const summaryEntries = useMemo(
-        () => (data?.summary ? Object.entries(data.summary).filter(([key]) => key !== 'actionBreakdown') : []),
+        () => {
+            if (!data?.summary) return [];
+            const summary = data.summary;
+            // Legacy alias keys the API still sends next to their canonical name.
+            const aliasOf: Record<string, string> = { totalSales: 'netItemSales', totalDiscount: 'orderDiscount' };
+            return Object.entries(summary).filter(
+                ([key]) => key !== 'actionBreakdown' && !(aliasOf[key] && aliasOf[key] in summary),
+            );
+        },
         [data],
     );
     const deltas = useMemo(
@@ -1122,17 +1406,13 @@ function ReportViewer({ reportId }: { reportId: string }) {
                 breadcrumb={['Reportería', reportDef.category]}
                 actions={
                     <>
-                        {groupedReports.length > 1 && (
-                            <div className="reports-view-select">
-                                <AppSelect<string>
-                                    aria-label="Vista del reporte"
-                                    isClearable={false}
-                                    options={groupedReports.map((r) => ({ value: r.id, label: r.name }))}
-                                    value={reportId}
-                                    onChange={(id) => { if (id) navigate(`/reporteria/${id}`); }}
-                                />
-                            </div>
-                        )}
+                        <IconButton
+                            icon={catalogOpen ? PanelLeftClose : PanelLeftOpen}
+                            label={catalogOpen ? 'Ocultar catálogo de reportes' : 'Mostrar catálogo de reportes'}
+                            tooltip={catalogOpen ? 'Ocultar catálogo' : 'Mostrar catálogo'}
+                            aria-pressed={catalogOpen}
+                            onClick={onToggleCatalog}
+                        />
                         {!PRODUCTION_REPORT_IDS.has(reportId) && (
                             <Button onClick={handleExport} disabled={exporting || !data} title="Exportar a Excel">
                                 <Download size={16} aria-hidden="true" /> {exporting ? 'Exportando…' : 'Excel'}
@@ -1141,6 +1421,17 @@ function ReportViewer({ reportId }: { reportId: string }) {
                     </>
                 }
             />
+
+            {groupedReports.length > 1 && (
+                <div ref={viewTabsRef} className="reports-view-tabs">
+                <Tabs
+                    ariaLabel="Vista del reporte"
+                    tabs={groupedReports.map((r) => ({ id: r.id, label: VIEW_TAB_LABELS[r.id] ?? r.name }))}
+                    active={reportId}
+                    onChange={(id) => navigate(`/reporteria/${id}`)}
+                />
+                </div>
+            )}
 
             {filterWarning && (
                 <div className="reports-warning" role="status">
@@ -1160,12 +1451,8 @@ function ReportViewer({ reportId }: { reportId: string }) {
             >
                 {hasDates && (
                     <>
-                        <Field label="Desde" htmlFor="rep-from">
-                            <DateInput id="rep-from" value={filters.dateFrom} max={filters.dateTo || undefined} onChange={e => set('dateFrom', e.target.value)} />
-                        </Field>
-                        <Field label="Hasta" htmlFor="rep-to">
-                            <DateInput id="rep-to" value={filters.dateTo} min={filters.dateFrom || undefined} onChange={e => set('dateTo', e.target.value)} />
-                        </Field>
+                        <Input type="date" id="rep-from" className="ui-input--date reports-filters__date" prefix="Desde" aria-label="Desde" value={filters.dateFrom} max={filters.dateTo || undefined} onChange={e => set('dateFrom', e.target.value)} />
+                        <Input type="date" id="rep-to" className="ui-input--date reports-filters__date" prefix="Hasta" aria-label="Hasta" value={filters.dateTo} min={filters.dateFrom || undefined} onChange={e => set('dateTo', e.target.value)} />
                     </>
                 )}
 
@@ -1238,12 +1525,14 @@ function ReportViewer({ reportId }: { reportId: string }) {
 
             {!error && data && !loading && items.length > 0 && (
                 <>
+                    {!reportDef.paged && (
                     <section className="reports-read" aria-label="Lectura rápida">
                         <h2 className="reports-read__title">Lectura rápida</h2>
                         <ul>
                             {quickRead.map((line) => <li key={line}>{line}</li>)}
                         </ul>
                     </section>
+                    )}
 
                     {summaryEntries.length > 0 && (
                         <section className="reports-totals" aria-label="Totales del reporte">
@@ -1254,14 +1543,14 @@ function ReportViewer({ reportId }: { reportId: string }) {
                                     return (
                                         <div key={key} className="reports-totals__item">
                                             <dt>{formatSummaryLabel(key)}</dt>
-                                            <dd>{formatSummaryValue(key, val, money)}</dd>
+                                            <dd>{formatSummaryValue(key, val, money, reportId)}</dd>
                                             {compare && prevRange ? (
                                                 <dd className="reports-totals__delta">
                                                     {previous?.failed
                                                         ? 'Comparación no disponible'
                                                         : d
                                                             ? d.pct === null
-                                                                ? `Periodo anterior: ${formatSummaryValue(key, d.previous, money)}`
+                                                                ? `Periodo anterior: ${formatSummaryValue(key, d.previous, money, reportId)}`
                                                                 : `${d.pct >= 0 ? '+' : ''}${formatPercent(d.pct)} vs periodo anterior`
                                                             : null}
                                                 </dd>
@@ -1281,7 +1570,7 @@ function ReportViewer({ reportId }: { reportId: string }) {
                     {chart && (
                         <section className="reports-chart" aria-label={chart.title}>
                             <h2 className="reports-read__title">{chart.title}</h2>
-                            <ParetoBars items={chart.items} format={(v) => (defs.find((c) => c.format === 'currency') ? money(v) : formatNumber(v))} ariaLabel={chart.title} />
+                            <ParetoBars items={chart.items} format={(v) => (chartValueCol ? formatValue(chartValueCol as ColDef, v) : formatNumber(v))} ariaLabel={chart.title} />
                             {chart.skipped > 0 ? <p className="reports-chart__note">{chart.skipped} fila{chart.skipped === 1 ? '' : 's'} sin dato (N/D) excluida{chart.skipped === 1 ? '' : 's'} del gráfico.</p> : null}
                         </section>
                     )}
@@ -1296,9 +1585,26 @@ function ReportViewer({ reportId }: { reportId: string }) {
                     rowKey={(row) => items.indexOf(row)}
                     loading={loading}
                     resetKey={`${reportId}|${JSON.stringify(filters)}`}
-                    footerLabel="Total de la página"
+                    footerLabel="Total"
                     minWidth="0"
+                    stackOnMobile
+                    {...(reportDef.paged ? {
+                        pagination: {
+                            mode: 'server' as const,
+                            page,
+                            pageSize,
+                            total: data?.total ?? items.length,
+                            onChange: (nextPage: number, nextSize: number) => { setPage(nextPage); setPageSize(nextSize); },
+                        },
+                    } : {})}
                 />
+            ) : null}
+
+            {!error && items.length > 0 && hiddenColumns > 0 ? (
+                <p className="reports-table-note">
+                    {hiddenColumns === 1 ? '1 columna oculta' : `${hiddenColumns} columnas ocultas`} para que la tabla quepa sin desplazamiento.{' '}
+                    <Button variant="ghost" size="sm" onClick={onToggleCatalog}>Ocultar catálogo para verlas</Button>
+                </p>
             ) : null}
 
             {!error && !loading && data && items.length === 0 ? (
@@ -1313,6 +1619,16 @@ export default function Reports() {
     const { reportId } = useParams<{ reportId?: string }>();
     const navigate = useNavigate();
 
+    const [catalogOpen, setCatalogOpen] = useState(readCatalogPref);
+    const wide = useMediaQuery('(min-width: 900px)');
+    // Sin reporte elegido el catálogo es la única forma de elegir: siempre visible.
+    const showCatalog = !reportId || catalogOpen;
+    const toggleCatalog = () => {
+        const next = !showCatalog;
+        writeCatalogPref(next);
+        setCatalogOpen(next);
+    };
+
     const handleSelect = (r: ReportDef) => {
         if (r.navigateTo) {
             navigate(r.navigateTo);
@@ -1326,11 +1642,17 @@ export default function Reports() {
             {!reportId && (
                 <PageHeader title="Reportería" description="Consulta, filtra y exporta información clave del negocio." />
             )}
-            <div className="reports-workspace">
-                <ReportsCatalog reportId={reportId} onSelect={handleSelect} />
+            <div className={`reports-workspace ${showCatalog ? '' : 'is-collapsed'}`.trim()}>
+                {showCatalog ? <ReportsCatalog reportId={reportId} onSelect={handleSelect} /> : null}
                 <div className="reports-main">
                     {reportId ? (
-                        <ReportViewer key={reportId} reportId={reportId} />
+                        <ReportViewer
+                            key={reportId}
+                            reportId={reportId}
+                            catalogOpen={showCatalog}
+                            onToggleCatalog={toggleCatalog}
+                            compactTable={showCatalog && wide}
+                        />
                     ) : (
                         <EmptyState
                             icon={BarChart3}

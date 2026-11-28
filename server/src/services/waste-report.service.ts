@@ -140,7 +140,7 @@ export class WasteReportService {
                 user: { select: { name: true } },
                 reversalOf: { select: { id: true, reason: true, origin: true } }
             },
-            orderBy: { createdAt: 'desc' }
+            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }]
         });
 
         // Value each waste line at its immutable movement-time cost. A persisted

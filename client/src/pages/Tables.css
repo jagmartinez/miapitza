@@ -203,7 +203,10 @@ body:has(.table-pos-workspace) {
 .tables-page--map .tables-ops__body { flex: 1; min-height: 0; flex-wrap: nowrap; align-items: stretch; gap: 0; }
 .tables-page--map .tables-ops__floor { min-height: 0; gap: 0; }
 .tables-page--map .table-map-shell { flex: 1; min-height: 0; }
-.tables-page--map .tables-ops__detail { flex: 0 0 22rem; position: static; max-height: none; border-left: 1px solid var(--ui-border); }
+/* Panel de mesa: ancho suficiente para notas y acciones; el plano se encoge y se reajusta (TableMap mide su lienzo). */
+.tables-page--map .tables-ops__floor { flex: 1 1 0; }
+.tables-page--map .tables-ops__detail { flex: 0 0 clamp(22rem, 28vw, 27rem); min-width: 0; position: static; max-height: none; border-left: 1px solid var(--ui-border); }
+.tables-page--map .tables-ops__detail > aside { min-width: 0; overflow-y: auto; }
 .tables-page--map .tables-ops__detail.is-idle { display: none; }
 
 .tables-plan-heading { display: flex; align-items: center; gap: var(--ui-space-3); min-width: 0; }

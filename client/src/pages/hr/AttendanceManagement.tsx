@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, useId } from 'react';
+import { useEffect, useMemo, useState, useId } from 'react';
 import {
   AlertTriangle,
   CalendarClock,
@@ -10,10 +10,10 @@ import {
   RefreshCw,
   RotateCcw,
 } from 'lucide-react';
-import { AppSelect, Button, DataTable, DateInput, EmptyState, Field, FullScreenModal, IconButton, Input, LoadErrorState, PageContent, PageHeader, TableToolbar, Tabs, Textarea } from '@/ui';
-import HrLoading from '../../components/hr/HrLoading';
+import { AppSelect, Button, DataTable, DateInput, EmptyState, Field, FullScreenModal, IconButton, Input, PageContent, PageHeader, TableToolbar, Tabs, Textarea } from '@/ui';
 import AttendanceCorrectionForm from '../../components/hr/AttendanceCorrectionForm';
-import { collectAllPages } from '../../components/hr/collectAllPages';
+import { hrCount, hrPaged, useHrCounts } from '../../components/hr/hrPaged';
+import { usePagedQuery } from '../../hooks/usePagedQuery';
 import HrModalFormShell, { HrModalFooterSlot } from '../../components/hr/HrModalFormShell';
 import OnlineOnlyNotice from '../../components/hr/OnlineOnlyNotice';
 import OvertimeRequestForm from '../../components/hr/OvertimeRequestForm';
@@ -89,13 +89,6 @@ export default function AttendanceManagement() {
   const [branchId, setBranchId] = useState('');
   const [userId, setUserId] = useState('');
   const [lookups, setLookups] = useState<HrOrganizationCatalogs>(EMPTY_LOOKUPS);
-  const [summaries, setSummaries] = useState<HrDailyAttendanceSummary[]>([]);
-  const [incidents, setIncidents] = useState<HrAttendanceIncident[]>([]);
-  const [corrections, setCorrections] = useState<HrAttendanceCorrection[]>([]);
-  const [overtime, setOvertime] = useState<HrOvertimeRequest[]>([]);
-  const [periods, setPeriods] = useState<HrAttendancePeriod[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [createPanel, setCreatePanel] = useState<CreatePanel>(null);
   const [decisionPanel, setDecisionPanel] = useState<DecisionPanel>(null);
@@ -114,54 +107,61 @@ export default function AttendanceManagement() {
     [branchId, date, userId]
   );
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const [
-        organization,
-        summaryResult,
-        incidentResult,
-        correctionResult,
-        overtimeResult,
-        periodResult,
-      ] = await Promise.all([
-        hrClient.getOrganization(),
-        collectAllPages((page) => workforceClient.getDailySummaries({ ...filters, page, limit: 100 })),
-        collectAllPages((page) => workforceClient.getIncidents({ ...filters, page, limit: 100 })),
-        collectAllPages((page) => workforceClient.getCorrections({ ...filters, page, limit: 100 })),
-        collectAllPages((page) => workforceClient.getOvertimeRequests({ ...filters, page, limit: 100 })),
-        collectAllPages((page) => workforceClient.getPeriods({
-          dateFrom: date,
-          dateTo: date,
-          branchId: filters.branchId,
-          userId: filters.userId,
-          page,
-          limit: 100,
-        })),
-      ]);
-      setLookups(organization);
-      setSummaries(summaryResult);
-      setIncidents(incidentResult);
-      setCorrections(correctionResult);
-      setOvertime(overtimeResult);
-      setPeriods(periodResult);
-    } catch (loadError) {
-      setSummaries([]);
-      setIncidents([]);
-      setCorrections([]);
-      setOvertime([]);
-      setPeriods([]);
-      setError(getWorkforceErrorMessage(loadError, 'No fue posible cargar el control diario.'));
-    } finally {
-      setLoading(false);
-    }
-  }, [date, filters]);
+  // Cada bandeja pagina, filtra y cuenta en el servidor; solo se consulta la pestaña visible
+  // (Jornadas siempre, porque es la vista inicial y su total alimenta la pestaña).
+  const dayList = usePagedQuery<HrDailyAttendanceSummary>(
+    (p) => workforceClient.getDailySummaries({ ...filters, page: p.page, limit: p.limit }).then(hrPaged),
+    { filters },
+  );
+  const incidentList = usePagedQuery<HrAttendanceIncident>(
+    (p) => workforceClient.getIncidents({ ...filters, page: p.page, limit: p.limit }).then(hrPaged),
+    { filters, enabled: activeTable === 'INCIDENTS' },
+  );
+  const correctionList = usePagedQuery<HrAttendanceCorrection>(
+    (p) => workforceClient.getCorrections({ ...filters, page: p.page, limit: p.limit }).then(hrPaged),
+    { filters, enabled: activeTable === 'CORRECTIONS' },
+  );
+  const overtimeList = usePagedQuery<HrOvertimeRequest>(
+    (p) => workforceClient.getOvertimeRequests({ ...filters, page: p.page, limit: p.limit }).then(hrPaged),
+    { filters, enabled: activeTable === 'OVERTIME' },
+  );
+  const periodFilters = useMemo(
+    () => ({ dateFrom: date, dateTo: date, branchId: filters.branchId, userId: filters.userId }),
+    [date, filters.branchId, filters.userId]
+  );
+  const periodList = usePagedQuery<HrAttendancePeriod>(
+    (p) => workforceClient.getPeriods({ ...periodFilters, page: p.page, limit: p.limit }).then(hrPaged),
+    { filters: periodFilters, enabled: activeTable === 'PERIODS' },
+  );
+  const lists = { DAY: dayList, INCIDENTS: incidentList, CORRECTIONS: correctionList, OVERTIME: overtimeList, PERIODS: periodList };
+
+  // Contadores de pestañas: totales del servidor por estado (una fila por consulta).
+  const [countsTick, setCountsTick] = useState(0);
+  const counts = useHrCounts(
+    {
+      INCIDENTS: () => hrCount((q) => workforceClient.getIncidents({ ...filters, status: 'OPEN', ...q })),
+      CORRECTIONS: () => hrCount((q) => workforceClient.getCorrections({ ...filters, status: 'PENDING', ...q })),
+      OVERTIME: () => hrCount((q) => workforceClient.getOvertimeRequests({ ...filters, status: 'PENDING', ...q })),
+      PERIODS: () => hrCount((q) => workforceClient.getPeriods({ ...periodFilters, ...q })),
+    },
+    JSON.stringify(filters),
+    countsTick
+  );
+
+  const refresh = () => {
+    lists[activeTable].reload();
+    if (activeTable !== 'DAY') dayList.reload();
+    setCountsTick((tick) => tick + 1);
+  };
 
   useEffect(() => {
-    void load();
-  }, [load]);
-
+    let cancelled = false;
+    hrClient.getOrganization().then(
+      (organization) => { if (!cancelled) setLookups(organization); },
+      (loadError: unknown) => { if (!cancelled) showError(getWorkforceErrorMessage(loadError, 'No fue posible cargar sucursales y empleados.')); }
+    );
+    return () => { cancelled = true; };
+  }, [showError]);
 
   const createCorrection = async (payload: HrAttendanceCorrectionPayload) => {
     setSaving(true);
@@ -169,7 +169,7 @@ export default function AttendanceManagement() {
       await workforceClient.createCorrection(payload, createWorkforceIdempotencyKey());
       showSuccess('Corrección compensatoria registrada para decisión y auditoría.');
       setCreatePanel(null);
-      await load();
+      refresh();
     } catch (mutationError) {
       showError(getWorkforceErrorMessage(mutationError, 'No fue posible crear la corrección.'));
     } finally {
@@ -183,7 +183,7 @@ export default function AttendanceManagement() {
       await workforceClient.createOvertimeRequest(payload, createWorkforceIdempotencyKey());
       showSuccess('Solicitud de horas extra registrada.');
       setCreatePanel(null);
-      await load();
+      refresh();
     } catch (mutationError) {
       showError(getWorkforceErrorMessage(mutationError, 'No fue posible crear la solicitud.'));
     } finally {
@@ -201,7 +201,7 @@ export default function AttendanceManagement() {
       );
       showSuccess('Periodo de asistencia creado.');
       setCreatePanel(null);
-      await load();
+      refresh();
     } catch (mutationError) {
       showError(getWorkforceErrorMessage(mutationError, 'No fue posible crear el periodo.'));
     } finally {
@@ -245,7 +245,7 @@ export default function AttendanceManagement() {
       }
       showSuccess('Decisión registrada con trazabilidad.');
       setDecisionPanel(null);
-      await load();
+      refresh();
     } catch (mutationError) {
       showError(getWorkforceErrorMessage(mutationError, 'No fue posible registrar la decisión.'));
     } finally {
@@ -285,15 +285,15 @@ export default function AttendanceManagement() {
         active={activeTable}
         onChange={(id) => setActiveTable(id as AttendanceTable)}
         tabs={([
-          ['DAY', 'Jornadas', summaries.length],
-          ['INCIDENTS', 'Incidencias', incidents.filter((item) => item.status === 'OPEN').length],
-          ['CORRECTIONS', 'Correcciones', corrections.filter((item) => item.status === 'PENDING').length],
-          ['OVERTIME', 'Horas extra', overtime.filter((item) => item.status === 'PENDING').length],
-          ['PERIODS', 'Periodos', periods.length],
-        ] as Array<[AttendanceTable, string, number]>).map(([id, label, badge]) => ({ id, label, badge: loading || error ? undefined : badge }))}
+          ['DAY', 'Jornadas', dayList.loading || dayList.error ? undefined : dayList.total],
+          ['INCIDENTS', 'Incidencias', counts.INCIDENTS],
+          ['CORRECTIONS', 'Correcciones', counts.CORRECTIONS],
+          ['OVERTIME', 'Horas extra', counts.OVERTIME],
+          ['PERIODS', 'Periodos', counts.PERIODS],
+        ] as Array<[AttendanceTable, string, number | undefined]>).map(([id, label, badge]) => ({ id, label, badge }))}
       />
 
-      <TableToolbar actions={<Button variant="ghost" icon={RefreshCw} onClick={() => void load()}>Actualizar</Button>}>
+      <TableToolbar actions={<Button variant="ghost" icon={RefreshCw} onClick={refresh}>Actualizar</Button>}>
         <DateInput aria-label="Fecha" title="Fecha" value={date} onChange={(event) => setDate(event.target.value)} />
         <AppSelect<string>
           aria-label="Sucursal"
@@ -317,17 +317,13 @@ export default function AttendanceManagement() {
         />
       </TableToolbar>
 
-      {loading && <HrLoading text="Cargando control diario…" />}
-      {!loading && error && <LoadErrorState message={error} onRetry={() => void load()} />}
-      {!loading && !error && (
         <div className={form.stack} role="tabpanel" id={`attendance-panel-${activeTable.toLowerCase()}`} aria-label="Administración diaria de asistencia">
             {activeTable === 'DAY' && (
               <DataTable
                 ariaLabel={`Jornadas del ${dateLabel(date)}`}
-                rows={summaries}
+                {...dayList.tableProps}
                 rowKey={(summary) => summary.id}
-                pagination={{ mode: 'client' }}
-                empty={<EmptyState title="No hay jornadas para este filtro" description="Cambia la fecha, sucursal o empleado y actualiza la consulta." action={<Button variant="ghost" onClick={() => void load()} icon={RefreshCw}>Actualizar</Button>} />}
+                empty={<EmptyState title="No hay jornadas para este filtro" description="Cambia la fecha, sucursal o empleado y actualiza la consulta." action={<Button variant="ghost" onClick={refresh} icon={RefreshCw}>Actualizar</Button>} />}
                 columns={[
                   { key: 'c0', header: 'Empleado', render: (summary) => <span className={form.cellStack}><span className={form.cellTitle}>{summary.user?.name ?? `Usuario #${summary.userId}`}</span><span className={form.cellSub}>{summary.incidentCount ? `${summary.incidentCount} incidencia(s)` : 'Sin incidencias'}</span></span> },
                   { key: 'c1', header: 'Sucursal', render: (summary) => <>{summary.branch?.name ?? 'Sin sucursal'}</> },
@@ -346,9 +342,8 @@ export default function AttendanceManagement() {
             {activeTable === 'INCIDENTS' && (
               <DataTable
                 ariaLabel="Incidencias que requieren revisión"
-                rows={incidents}
+                {...incidentList.tableProps}
                 rowKey={(incident) => incident.id}
-                pagination={{ mode: 'client' }}
                 empty={<EmptyState title="No hay incidencias" description="Las jornadas del filtro actual están al día." action={<Button variant="ghost" onClick={() => setActiveTable('DAY')}>Ver jornadas</Button>} />}
                 columns={[
                   { key: 'c0', header: 'Empleado', render: (incident) => <strong>{incident.user?.name ?? `Usuario #${incident.userId}`}</strong> },
@@ -364,9 +359,8 @@ export default function AttendanceManagement() {
             {activeTable === 'CORRECTIONS' && (
               <DataTable
                 ariaLabel="Solicitudes de corrección"
-                rows={corrections}
+                {...correctionList.tableProps}
                 rowKey={(item) => item.id}
-                pagination={{ mode: 'client' }}
                 empty={<EmptyState title="No hay correcciones" description="Cuando alguien solicite un ajuste aparecerá aquí." action={<Button variant="ghost" onClick={() => setActiveTable('DAY')}>Ver jornadas</Button>} />}
                 columns={[
                   { key: 'c0', header: 'Empleado', render: (item) => <strong>{item.user?.name ?? `Usuario #${item.userId}`}</strong> },
@@ -382,9 +376,8 @@ export default function AttendanceManagement() {
             {activeTable === 'OVERTIME' && (
               <DataTable
                 ariaLabel="Solicitudes de horas extra"
-                rows={overtime}
+                {...overtimeList.tableProps}
                 rowKey={(item) => item.id}
-                pagination={{ mode: 'client' }}
                 empty={<EmptyState title="No hay solicitudes de horas extra" description="Puedes registrar una desde la jornada de un empleado." action={<Button variant="ghost" onClick={() => setActiveTable('DAY')}>Ver jornadas</Button>} />}
                 columns={[
                   { key: 'c0', header: 'Empleado', render: (item) => <strong>{item.user?.name ?? `Usuario #${item.userId}`}</strong> },
@@ -407,9 +400,8 @@ export default function AttendanceManagement() {
               )}
               <DataTable
                 ariaLabel="Periodos de asistencia"
-                rows={periods}
+                {...periodList.tableProps}
                 rowKey={(period) => period.id}
-                pagination={{ mode: 'client' }}
                 empty={<EmptyState title="No hay periodos" description="Crea un periodo para preparar y cerrar la asistencia que alimentará la nómina." action={<Button variant="primary" icon={Plus} onClick={() => { setPeriodForm({ dateFrom: date, dateTo: date, reason: '' }); setCreatePanel({ kind: 'period' }); }} disabled={!online}>Crear periodo</Button>} />}
                 columns={[
                   { key: 'c0', header: 'Periodo', type: 'date', render: (period) => <strong>{dateLabel(period.dateFrom)} – {dateLabel(period.dateTo)}</strong> },
@@ -425,7 +417,6 @@ export default function AttendanceManagement() {
               </>
             )}
         </div>
-      )}
       <FullScreenModal
         footer={<HrModalFooterSlot />}
         isOpen={Boolean(createPanel)}

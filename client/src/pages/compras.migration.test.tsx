@@ -52,6 +52,7 @@ vi.mock('../context/ToastContext', () => ({
 import PurchaseOrders from './PurchaseOrders';
 import PurchaseOrderForm from './PurchaseOrderForm';
 import PurchaseOrderImport from '../components/PurchaseOrderImport';
+import { clearProductSelectCache } from '../components/ProductAsyncSelect';
 import InvoiceHistory from './InvoiceHistory';
 import BankReconciliation from './BankReconciliation';
 
@@ -79,8 +80,20 @@ const noNativeControls = () => {
 
 beforeEach(() => {
     vi.clearAllMocks();
-    mocks.api.get.mockImplementation((url: string) => {
+    clearProductSelectCache();
+    mocks.api.get.mockImplementation((url: string, opts?: { params?: Record<string, unknown> }) => {
         if (url === '/settings') return ok({ currency_symbol: 'C$' });
+        if (url === '/purchase-orders') return Promise.resolve({ data: { success: true, data: [], pagination: { total: 0 }, counts: {} } });
+        if (url === '/products') {
+            const catalog = [
+                { id: 101, name: 'Harina', unit: 'kg', sku: 'H-1' },
+                { id: 102, name: 'Aceite', unit: 'l', sku: 'A-1' },
+                { id: 103, name: 'Sal', unit: 'kg', sku: 'S-1' },
+            ];
+            const term = String(opts?.params?.search ?? '').toLowerCase();
+            const rows = catalog.filter((p) => !term || p.name.toLowerCase().includes(term));
+            return Promise.resolve({ data: { success: true, data: rows, pagination: { page: 1, limit: 20, pageSize: 20, total: rows.length, totalPages: 1 } } });
+        }
         if (url.startsWith('/advanced/reconciliation/pending')) return ok([
             { shiftId: 5, date: isoDay(-1), cashRegister: 'Caja 1', user: 'Ana', startAmount: 100, endAmount: 1234.5, difference: 0, status: 'BALANCED' },
         ]);
@@ -92,7 +105,12 @@ beforeEach(() => {
         });
         return ok({});
     });
-    mocks.purchaseOrdersAPI.getAll.mockReturnValue(ok(orders));
+    mocks.purchaseOrdersAPI.getAll.mockReturnValue(Promise.resolve({ data: {
+        success: true,
+        data: orders,
+        pagination: { page: 1, limit: 25, pageSize: 25, total: 2, totalPages: 1 },
+        counts: { all: 2, DRAFT: 0, ISSUED: 1, PARTIALLY_RECEIVED: 0, RECEIVED: 1, CANCELLED: 0 },
+    } }));
     mocks.suppliersAPI.getAll.mockReturnValue(ok([{ id: 1, name: 'Proveedor Uno' }]));
     mocks.branchesAPI.getAll.mockReturnValue(ok([{ id: 1, name: 'Sucursal Central' }]));
     mocks.warehousesAPI.getAll.mockReturnValue(ok([]));
@@ -136,6 +154,22 @@ describe('Compras: PurchaseOrders', () => {
         noNativeControls();
     });
 
+    it('pide la página al servidor con filtros y búsqueda (sin filtrar en el cliente)', async () => {
+        renderInRouter(<PurchaseOrders />);
+        await screen.findByRole('table', { name: 'Órdenes de compra' });
+        const first = mocks.purchaseOrdersAPI.getAll.mock.calls[0][0] as Record<string, unknown>;
+        expect(first).toEqual(expect.objectContaining({ page: 1, limit: 25, pageSize: 25, startDate: expect.any(String), endDate: expect.any(String) }));
+        expect(first.status).toBeUndefined();
+        await userEvent.click(within(screen.getByRole('tablist', { name: 'Filtrar por estado de la orden' })).getByRole('tab', { name: /Emitida/ }));
+        await waitFor(() => expect(mocks.purchaseOrdersAPI.getAll).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'ISSUED', page: 1 })));
+        await userEvent.type(screen.getByRole('searchbox', { name: 'Buscar orden' }), 'Uno');
+        // La búsqueda va al servidor sin guardarse en la caché offline.
+        await waitFor(() => expect(mocks.api.get).toHaveBeenCalledWith('/purchase-orders', {
+            params: expect.objectContaining({ q: 'Uno', status: 'ISSUED', page: 1 }),
+            skipOfflineCache: true,
+        }));
+    });
+
     it('muestra aviso con reintento si la carga falla y no inventa ceros', async () => {
         mocks.purchaseOrdersAPI.getAll.mockReturnValueOnce(Promise.reject(new Error('boom')));
         renderInRouter(<PurchaseOrders />);
@@ -173,12 +207,14 @@ describe('Compras: PurchaseOrderForm', () => {
         const onSaved = vi.fn();
         renderInRouter(<PurchaseOrderForm onClose={vi.fn()} onSaved={onSaved} />);
         await screen.findByRole('dialog');
-        await waitFor(() => expect(mocks.productsAPI.getAll).toHaveBeenCalled());
 
         await pick('po-supplier', 'Proveedor');
         const lines: Array<[string, string, string]> = [['Harina', '2', '10.5'], ['Aceite', '3', '4'], ['Sal', '1', '2.25']];
         for (const [name, qty, cost] of lines) {
-            await pick('po-item-product', name);
+            const productInput = document.getElementById('po-item-product') as HTMLInputElement;
+            await userEvent.click(productInput);
+            await userEvent.type(productInput, name);
+            await userEvent.click(await screen.findByRole('option', { name: new RegExp(name) }, { timeout: 2000 }));
             fireEvent.change(document.getElementById('po-item-quantity') as HTMLInputElement, { target: { value: qty } });
             fireEvent.change(document.getElementById('po-item-cost') as HTMLInputElement, { target: { value: cost } });
             await userEvent.click(screen.getByRole('button', { name: /Agregar ítem/ }));

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, type ReactNode } from 'react';
+import { useState, useEffect, useCallback, useRef, type ReactNode } from 'react';
 import { Calendar, CalendarDays, Users, Phone, Plus, CheckCircle2, Ban, ChevronLeft, ChevronRight, Pencil, UserX, Search, Table2 } from 'lucide-react';
 import {
     AppSelect, Badge, Button, DataTable, DateInput, EmptyState, Field, FormGrid, FormSection, FullScreenModal,
@@ -6,6 +6,7 @@ import {
     type Column, type Opt, type Tone,
 } from '@/ui';
 import { branchesAPI, reservationsAPI } from '../services/api';
+import { normalizePaged, usePagedQuery } from '../hooks/usePagedQuery';
 import { useAuth } from '../hooks/useAuth';
 import { getUserRoleNames } from '../utils/authz';
 import { useConfirmDialog } from '../context/ConfirmContext';
@@ -50,14 +51,14 @@ export default function Reservations() {
     const userRoleNames = getUserRoleNames(user);
     const canManageReservations = userRoleNames.some((role) => ['SUPERADMIN', 'ADMIN', 'HOST'].includes(role));
     const canChooseReservationBranch = userRoleNames.some((role) => ['SUPERADMIN', 'ADMIN'].includes(role));
-    const [reservations, setReservations] = useState<Reservation[]>([]);
-    const [loading, setLoading] = useState(true);
+    // Calendario: ventana de fechas sin paginar. La tabla usa la lista paginada del servidor.
+    const [calendarReservations, setCalendarReservations] = useState<Reservation[]>([]);
+    const [calendarLoading, setCalendarLoading] = useState(false);
     const [isSidebarOpen, setIsSidebarOpen] = useState(false);
     const [editingReservation, setEditingReservation] = useState<Reservation | null>(null);
     const [filterStatus, setFilterStatus] = useState<string>('all');
     const [viewMode, setViewMode] = useState<'table' | 'calendar'>('table');
     const [calendarViewMode, setCalendarViewMode] = useState<'month' | 'week' | 'day'>('month');
-    const [searchQuery, setSearchQuery] = useState('');
     const [currentMonth, setCurrentMonth] = useState(new Date());
     const [currentWeek, setCurrentWeek] = useState(new Date());
     const [currentDay, setCurrentDay] = useState(new Date());
@@ -71,30 +72,73 @@ export default function Reservations() {
         notes: '',
         branchId: user?.branchId ? String(user.branchId) : ''
     });
-    const [activeTab, setActiveTab] = useState<'cliente' | 'reserva' | 'notas'>('cliente');
     const [saving, setSaving] = useState(false);
     const [formDirty, setFormDirty] = useState(false);
-    const [loadError, setLoadError] = useState<string | null>(null);
+    const [calendarError, setCalendarLoadError] = useState<string | null>(null);
     const [branches, setBranches] = useState<Branch[]>([]);
 
 
-    const loadReservations = useCallback(async () => {
-        try {
-            setLoading(true);
-            const response = await reservationsAPI.getAll();
-            setReservations(response.data.data);
-            setLoadError(null);
-        } catch (error) {
-            console.error('Error loading reservations:', error);
-            setLoadError(getApiErrorMessage(error, 'No se pudieron cargar las reservaciones (se conserva la última información disponible hasta reintentar)'));
-        } finally {
-            setLoading(false);
+    // Tabla: paginación, búsqueda (nombre, teléfono o email) y estado en el servidor; próximas primero.
+    const list = usePagedQuery<Reservation>(
+        (params) => reservationsAPI.getAll(params).then((response) => normalizePaged<Reservation>(response.data)),
+        {
+            enabled: viewMode === 'table',
+            filters: { status: filterStatus === 'all' ? undefined : filterStatus, sort: 'upcoming' },
+        },
+    );
+    const { reload: reloadList } = list;
+    const statusCounts = list.extra?.counts as Partial<Record<string, number>> | undefined;
+
+    // Ventana visible del calendario en hora local (inclusive), enviada como ISO.
+    const calendarWindow = (() => {
+        let start: Date;
+        let end: Date;
+        if (calendarViewMode === 'month') {
+            start = new Date(currentMonth.getFullYear(), currentMonth.getMonth(), 1);
+            end = new Date(currentMonth.getFullYear(), currentMonth.getMonth() + 1, 0);
+        } else if (calendarViewMode === 'week') {
+            start = new Date(currentWeek.getFullYear(), currentWeek.getMonth(), currentWeek.getDate() - currentWeek.getDay());
+            end = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 6);
+        } else {
+            start = new Date(currentDay.getFullYear(), currentDay.getMonth(), currentDay.getDate());
+            end = start;
         }
-    }, []);
+        const endInclusive = new Date(end.getFullYear(), end.getMonth(), end.getDate(), 23, 59, 59, 999);
+        return { startDate: start.toISOString(), endDate: endInclusive.toISOString() };
+    })();
+    const calendarStart = calendarWindow.startDate;
+    const calendarEnd = calendarWindow.endDate;
+
+    const calendarRequestRef = useRef(0);
+    const loadCalendar = useCallback(async () => {
+        const requestId = ++calendarRequestRef.current;
+        try {
+            setCalendarLoading(true);
+            const response = await reservationsAPI.getAll({ startDate: calendarStart, endDate: calendarEnd });
+            if (requestId !== calendarRequestRef.current) return;
+            setCalendarReservations(response.data.data);
+            setCalendarLoadError(null);
+        } catch (error) {
+            if (requestId !== calendarRequestRef.current) return;
+            console.error('Error loading reservations:', error);
+            setCalendarLoadError(getApiErrorMessage(error, 'No se pudieron cargar las reservaciones (se conserva la última información disponible hasta reintentar)'));
+        } finally {
+            if (requestId === calendarRequestRef.current) setCalendarLoading(false);
+        }
+    }, [calendarStart, calendarEnd]);
 
     useEffect(() => {
-        loadReservations();
-    }, [loadReservations]);
+        if (viewMode === 'calendar') void loadCalendar();
+    }, [viewMode, loadCalendar]);
+
+    // Error de la vista activa: con error no se muestra una agenda desactualizada como si fuera real.
+    const loadError = viewMode === 'calendar' ? calendarError : list.error;
+
+    /** Tras crear/editar/cambiar estado: refresca la tabla y, si está visible, el calendario. */
+    const loadReservations = useCallback(() => {
+        reloadList();
+        if (viewMode === 'calendar') void loadCalendar();
+    }, [reloadList, viewMode, loadCalendar]);
 
     useEffect(() => {
         let cancelled = false;
@@ -147,7 +191,6 @@ export default function Reservations() {
                 branchId: user?.branchId ? String(user.branchId) : (branches.length === 1 ? String(branches[0].id) : '')
             });
         }
-        setActiveTab('cliente');
         setFormDirty(false);
         setIsSidebarOpen(true);
     };
@@ -190,37 +233,30 @@ export default function Reservations() {
 
         if (!formData.customerName?.trim()) {
             showError('El nombre del cliente es obligatorio');
-            setActiveTab('cliente');
             return;
         }
         if (!formData.customerPhone?.trim()) {
             showError('El teléfono es obligatorio');
-            setActiveTab('cliente');
             return;
         }
         if (formData.customerEmail?.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(formData.customerEmail.trim())) {
             showError('El email no tiene un formato válido');
-            setActiveTab('cliente');
             return;
         }
         if (!formData.date) {
             showError('La fecha es obligatoria');
-            setActiveTab('reserva');
             return;
         }
         if (!formData.time) {
             showError('La hora es obligatoria');
-            setActiveTab('reserva');
             return;
         }
         if (!editingReservation && !formData.branchId) {
             showError('Selecciona la sucursal de la reservación');
-            setActiveTab('reserva');
             return;
         }
         if (!formData.guests || parseInt(formData.guests, 10) < 1) {
             showError('Indica el número de personas');
-            setActiveTab('reserva');
             return;
         }
 
@@ -304,36 +340,6 @@ export default function Reservations() {
         });
     };
 
-    // Filter by status
-    const statusFiltered = filterStatus === 'all'
-        ? reservations
-        : reservations.filter(r => r.status === filterStatus);
-
-    // Filter by search query (name, phone, or date)
-    const searchFiltered = statusFiltered.filter(r => {
-        if (!searchQuery) return true;
-        const query = searchQuery.toLowerCase();
-        const matchesName = r.customerName?.toLowerCase().includes(query) || false;
-        const matchesPhone = r.phone?.includes(query) || false;
-        const matchesDate = formatDate(r.date).toLowerCase().includes(query);
-        return matchesName || matchesPhone || matchesDate;
-    });
-
-    // Sort: upcoming first, then by date
-    const sortedReservations = [...searchFiltered].sort((a, b) => {
-        const now = new Date();
-        const dateA = new Date(a.date);
-        const dateB = new Date(b.date);
-
-        const aUpcoming = dateA >= now;
-        const bUpcoming = dateB >= now;
-
-        if (aUpcoming && !bUpcoming) return -1;
-        if (!aUpcoming && bUpcoming) return 1;
-
-        return dateA.getTime() - dateB.getTime();
-    });
-
     // Calendar functions
     const getDaysInMonth = (date: Date) => {
         const year = date.getFullYear();
@@ -347,7 +353,7 @@ export default function Reservations() {
     };
 
     const getReservationsForDate = (date: Date) => {
-        return reservations.filter(r => {
+        return calendarReservations.filter(r => {
             const resDate = new Date(r.date);
             return resDate.getDate() === date.getDate() &&
                 resDate.getMonth() === date.getMonth() &&
@@ -445,9 +451,8 @@ export default function Reservations() {
     ] as const).map(([id, label]) => ({
         id,
         label,
-        // Sin datos fiables (carga inicial o error) no se muestra 0: el conteo es desconocido.
-        badge: loading && reservations.length === 0 || loadError ? undefined
-            : id === 'all' ? reservations.length : reservations.filter((r) => r.status === id).length,
+        // Conteos del servidor (mismos filtros salvo el estado). Sin datos fiables no se muestra 0.
+        badge: !statusCounts ? undefined : statusCounts[id] ?? 0,
     }));
     const branchOptions: Opt<number>[] = branches.map((branch) => ({ value: branch.id, label: branch.name }));
     const reservationStatusOptions: Opt<Reservation['status']>[] = editingReservation
@@ -553,7 +558,7 @@ export default function Reservations() {
             )}
 
             {/* Con error de carga no se muestra una agenda desactualizada como si fuera real. */}
-            {loadError && <LoadErrorState message={loadError} onRetry={() => { void loadReservations(); }} />}
+            {loadError && <LoadErrorState message={loadError} onRetry={() => { if (viewMode === 'calendar') void loadCalendar(); else reloadList(); }} />}
 
             {!loadError && viewMode === 'table' && (
                 <>
@@ -562,23 +567,21 @@ export default function Reservations() {
                             type="search"
                             prefix={<Search size={16} aria-hidden="true" />}
                             aria-label="Buscar reservación"
-                            placeholder="Buscar por nombre, teléfono o fecha..."
-                            value={searchQuery}
-                            onChange={(e) => setSearchQuery(e.target.value)}
+                            placeholder="Buscar por nombre, teléfono, email o fecha (dd/mm/aaaa)..."
+                            value={list.search}
+                            onChange={(e) => list.setSearch(e.target.value)}
                         />
                     </TableToolbar>
                     <DataTable
+                        {...list.tableProps}
                         ariaLabel="Reservaciones"
                         columns={columns}
-                        rows={sortedReservations}
                         rowKey={(r) => r.id}
-                        loading={loading && reservations.length === 0}
-                        resetKey={`${filterStatus}|${searchQuery}`}
                         empty={(
                             <EmptyState
                                 icon={Calendar}
                                 title="No hay reservaciones"
-                                description={searchQuery ? 'No se encontraron resultados para tu búsqueda' : 'Crea una nueva reservación para comenzar'}
+                                description={list.search.trim() ? 'No se encontraron resultados para tu búsqueda' : 'Crea una nueva reservación para comenzar'}
                             />
                         )}
                     />
@@ -586,7 +589,7 @@ export default function Reservations() {
             )}
 
             {!loadError && viewMode === 'calendar' && (
-                <section className="res-calendar" aria-label="Calendario de reservaciones">
+                <section className="res-calendar" aria-label="Calendario de reservaciones" aria-busy={calendarLoading}>
                     <TableToolbar
                         actions={(
                             <>
@@ -686,7 +689,7 @@ export default function Reservations() {
                     {calendarViewMode === 'day' && (
                         <div className="res-day">
                             {Array.from({ length: 24 }).map((_, hour) => {
-                                const hourReservations = reservations.filter(r => {
+                                const hourReservations = calendarReservations.filter(r => {
                                     const resDate = new Date(r.date);
                                     return resDate.getDate() === currentDay.getDate() &&
                                         resDate.getMonth() === currentDay.getMonth() &&
@@ -728,9 +731,6 @@ export default function Reservations() {
                 onClose={() => setIsSidebarOpen(false)}
                 title={editingReservation ? 'Editar reservación' : 'Nueva reservación'}
                 dirty={formDirty}
-                tabs={[{ id: 'cliente', label: 'Cliente' }, { id: 'reserva', label: 'Reserva' }, { id: 'notas', label: 'Notas' }]}
-                activeTab={activeTab}
-                onTabChange={(id) => setActiveTab(id as 'cliente' | 'reserva' | 'notas')}
                 footer={({ requestClose }) => (
                     <>
                         <Button variant="secondary" onClick={requestClose}>Cancelar</Button>
@@ -742,109 +742,103 @@ export default function Reservations() {
                     </>
                 )}
             >
-                <form id="reservation-form" onSubmit={handleSubmit} noValidate>
-                    {activeTab === 'cliente' && (
-                        <FormSection title="Información del cliente">
-                            <FormGrid>
-                                <Field label="Nombre del cliente" htmlFor="reservation-customer-name" required>
-                                    <Input
-                                        id="reservation-customer-name"
-                                        value={formData.customerName}
-                                        onChange={(e) => setField({ customerName: e.target.value })}
-                                        required
-                                        placeholder="Nombre completo"
-                                    />
-                                </Field>
-                                <Field label="Teléfono" htmlFor="reservation-phone" required>
-                                    <Input
-                                        id="reservation-phone"
-                                        type="tel"
-                                        value={formData.customerPhone}
-                                        onChange={(e) => setField({ customerPhone: e.target.value })}
-                                        required
-                                        placeholder="Ej: +505 8888 8888"
-                                    />
-                                </Field>
-                                <Field label="Email (opcional)" htmlFor="reservation-email">
-                                    <Input
-                                        id="reservation-email"
-                                        type="email"
-                                        value={formData.customerEmail}
-                                        onChange={(e) => setField({ customerEmail: e.target.value })}
-                                        placeholder="cliente@email.com"
-                                    />
-                                </Field>
-                            </FormGrid>
-                        </FormSection>
-                    )}
-
-                    {activeTab === 'reserva' && (
-                        <FormSection title="Detalles de la reserva">
-                            <FormGrid>
-                                <Field label="Sucursal" htmlFor="reservation-branch" required>
-                                    <AppSelect<number>
-                                        inputId="reservation-branch"
-                                        options={branchOptions}
-                                        value={formData.branchId ? Number(formData.branchId) : null}
-                                        onChange={(value) => setField({ branchId: value ? String(value) : '' })}
-                                        isDisabled={Boolean(editingReservation) || (Boolean(user?.branchId) && !canChooseReservationBranch)}
-                                        isClearable={false}
-                                    />
-                                </Field>
-                                <Field label="Fecha" htmlFor="reservation-date" required>
-                                    <DateInput
-                                        id="reservation-date"
-                                        value={formData.date}
-                                        onChange={(e) => setField({ date: e.target.value })}
-                                        required
-                                    />
-                                </Field>
-                                <Field label="Hora" htmlFor="reservation-time" required>
-                                    <Input
-                                        id="reservation-time"
-                                        type="time"
-                                        value={formData.time}
-                                        onChange={(e) => setField({ time: e.target.value })}
-                                        required
-                                    />
-                                </Field>
-                                <Field label="Número de personas" htmlFor="reservation-guests" required>
-                                    <NumberInput
-                                        id="reservation-guests"
-                                        decimals={0}
-                                        min={1}
-                                        value={formData.guests === '' ? null : Number(formData.guests)}
-                                        onChange={(value) => setField({ guests: value === null ? '' : String(value) })}
-                                    />
-                                </Field>
-                                {editingReservation && canManageReservations && (
-                                    <Field label="Estado" htmlFor="reservation-status">
-                                        <AppSelect<Reservation['status']>
-                                            inputId="reservation-status"
-                                            options={reservationStatusOptions}
-                                            value={editingReservation.status}
-                                            isClearable={false}
-                                            onChange={(value) => { if (value) void handleStatusFromForm(value); }}
-                                        />
-                                    </Field>
-                                )}
-                            </FormGrid>
-                        </FormSection>
-                    )}
-
-                    {activeTab === 'notas' && (
-                        <FormSection title="Notas y observaciones">
-                            <Field label="Notas adicionales" htmlFor="reservation-notes">
-                                <Textarea
-                                    id="reservation-notes"
-                                    rows={8}
-                                    value={formData.notes}
-                                    onChange={(e) => setField({ notes: e.target.value })}
-                                    placeholder="Alergias, preferencias, ocasión especial (cumpleaños, aniversario)..."
+                <form id="reservation-form" className="reservation-form" onSubmit={handleSubmit} noValidate>
+                    <FormSection title="Cliente">
+                        <FormGrid>
+                            <Field label="Nombre del cliente" htmlFor="reservation-customer-name" required>
+                                <Input
+                                    id="reservation-customer-name"
+                                    value={formData.customerName}
+                                    onChange={(e) => setField({ customerName: e.target.value })}
+                                    required
+                                    placeholder="Nombre completo"
                                 />
                             </Field>
-                        </FormSection>
-                    )}
+                            <Field label="Teléfono" htmlFor="reservation-phone" required>
+                                <Input
+                                    id="reservation-phone"
+                                    type="tel"
+                                    value={formData.customerPhone}
+                                    onChange={(e) => setField({ customerPhone: e.target.value })}
+                                    required
+                                    placeholder="Ej: +505 8888 8888"
+                                />
+                            </Field>
+                            <Field label="Email (opcional)" htmlFor="reservation-email">
+                                <Input
+                                    id="reservation-email"
+                                    type="email"
+                                    value={formData.customerEmail}
+                                    onChange={(e) => setField({ customerEmail: e.target.value })}
+                                    placeholder="cliente@email.com"
+                                />
+                            </Field>
+                        </FormGrid>
+                    </FormSection>
+
+                    <FormSection title="Reserva">
+                        <FormGrid>
+                            <Field label="Sucursal" htmlFor="reservation-branch" required>
+                                <AppSelect<number>
+                                    inputId="reservation-branch"
+                                    options={branchOptions}
+                                    value={formData.branchId ? Number(formData.branchId) : null}
+                                    onChange={(value) => setField({ branchId: value ? String(value) : '' })}
+                                    isDisabled={Boolean(editingReservation) || (Boolean(user?.branchId) && !canChooseReservationBranch)}
+                                    isClearable={false}
+                                />
+                            </Field>
+                            <Field label="Fecha" htmlFor="reservation-date" required>
+                                <DateInput
+                                    id="reservation-date"
+                                    value={formData.date}
+                                    onChange={(e) => setField({ date: e.target.value })}
+                                    required
+                                />
+                            </Field>
+                            <Field label="Hora" htmlFor="reservation-time" required>
+                                <Input
+                                    id="reservation-time"
+                                    type="time"
+                                    value={formData.time}
+                                    onChange={(e) => setField({ time: e.target.value })}
+                                    required
+                                />
+                            </Field>
+                            <Field label="Número de personas" htmlFor="reservation-guests" required>
+                                <NumberInput
+                                    id="reservation-guests"
+                                    decimals={0}
+                                    min={1}
+                                    value={formData.guests === '' ? null : Number(formData.guests)}
+                                    onChange={(value) => setField({ guests: value === null ? '' : String(value) })}
+                                />
+                            </Field>
+                            {editingReservation && canManageReservations && (
+                                <Field label="Estado" htmlFor="reservation-status">
+                                    <AppSelect<Reservation['status']>
+                                        inputId="reservation-status"
+                                        options={reservationStatusOptions}
+                                        value={editingReservation.status}
+                                        isClearable={false}
+                                        onChange={(value) => { if (value) void handleStatusFromForm(value); }}
+                                    />
+                                </Field>
+                            )}
+                        </FormGrid>
+                    </FormSection>
+
+                    <FormSection title="Notas">
+                        <Field label="Notas adicionales" htmlFor="reservation-notes">
+                            <Textarea
+                                id="reservation-notes"
+                                rows={8}
+                                value={formData.notes}
+                                onChange={(e) => setField({ notes: e.target.value })}
+                                placeholder="Alergias, preferencias, ocasión especial (cumpleaños, aniversario)..."
+                            />
+                        </Field>
+                    </FormSection>
                 </form>
             </FullScreenModal>
         </PageContent>

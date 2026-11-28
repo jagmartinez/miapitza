@@ -71,9 +71,68 @@ export class UserService {
         return role.id;
     }
 
-    static async getAll(companyId: number) {
+    static buildListWhere(
+        companyId: number,
+        opts: { q?: string; role?: string; status?: string } = {},
+        ignoreStatus = false
+    ): Prisma.UserWhereInput {
+        const q = opts.q?.trim().slice(0, 100);
+        const role = opts.role?.trim();
+        const and: Prisma.UserWhereInput[] = [];
+        if (q) {
+            and.push({
+                OR: [
+                    { name: { contains: q } },
+                    { username: { contains: q } },
+                    { email: { contains: q } },
+                ],
+            });
+        }
+        if (role) {
+            and.push({
+                OR: [
+                    { role: { name: role } },
+                    { userRoles: { some: { role: { name: role } } } },
+                ],
+            });
+        }
+        if (!ignoreStatus && (opts.status === 'ACTIVE' || opts.status === 'INACTIVE')) {
+            and.push({ status: opts.status });
+        }
+        return { companyId, ...(and.length ? { AND: and } : {}) };
+    }
+
+    /** Listado paginado (opt-in) con búsqueda/rol/estado en servidor y contadores por estado. */
+    static async getPage(
+        companyId: number,
+        opts: { q?: string; role?: string; status?: string },
+        pg: { skip: number; take: number }
+    ) {
+        const where = this.buildListWhere(companyId, opts);
+        const countsWhere = this.buildListWhere(companyId, opts, true);
+        const [items, total, grouped] = await Promise.all([
+            this.getAll(companyId, { where, orderBy: [{ name: 'asc' }, { id: 'asc' }], skip: pg.skip, take: pg.take }),
+            prisma.user.count({ where }),
+            prisma.user.groupBy({ by: ['status'], where: countsWhere, _count: { _all: true } }),
+        ]);
+        const counts: Record<string, number> = { all: 0, ACTIVE: 0, INACTIVE: 0 };
+        for (const g of grouped) {
+            counts.all += g._count._all;
+            counts[g.status] = (counts[g.status] || 0) + g._count._all;
+        }
+        return { items, total, counts };
+    }
+
+    static async getAll(companyId: number, page?: {
+        where?: Prisma.UserWhereInput;
+        orderBy?: Prisma.UserOrderByWithRelationInput[];
+        skip?: number;
+        take?: number;
+    }) {
         return await prisma.user.findMany({
-            where: { companyId },
+            where: page?.where ?? { companyId },
+            ...(page?.orderBy ? { orderBy: page.orderBy } : {}),
+            ...(page?.take !== undefined ? { skip: page.skip, take: page.take } : {}),
             select: {
                 id: true,
                 name: true,

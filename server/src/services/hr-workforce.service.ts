@@ -800,7 +800,7 @@ export class AttendanceDerivedService {
             companyId, date: { gte: from, lte: to }, userId: filters.userId, branchId: filters.branchId,
         };
         const [items, total] = await Promise.all([
-            prisma.attendanceDailySummary.findMany({ where, include: summaryInclude, orderBy: [{ date: 'desc' }, { userId: 'asc' }], skip: current.skip, take: current.limit }),
+            prisma.attendanceDailySummary.findMany({ where, include: summaryInclude, orderBy: [{ date: 'desc' }, { userId: 'asc' }, { id: 'desc' }], skip: current.skip, take: current.limit }),
             prisma.attendanceDailySummary.count({ where }),
         ]);
         return { items: items.map(summaryApi), pagination: pagination(total, current) };
@@ -820,7 +820,7 @@ export class AttendanceIncidentService {
         };
         const include = { user: { select: userSelect }, branch: { select: branchSelect } } satisfies Prisma.AttendanceIncidentInclude;
         const [items, total] = await Promise.all([
-            prisma.attendanceIncident.findMany({ where, include, orderBy: [{ date: 'desc' }, { severity: 'desc' }], skip: current.skip, take: current.limit }),
+            prisma.attendanceIncident.findMany({ where, include, orderBy: [{ date: 'desc' }, { severity: 'desc' }, { id: 'desc' }], skip: current.skip, take: current.limit }),
             prisma.attendanceIncident.count({ where }),
         ]);
         return { items: items.map(item => ({ ...item, date: dateKey(item.date) })), pagination: pagination(total, current) };
@@ -905,7 +905,7 @@ export class AttendancePeriodService {
             dateTo: filters.dateFrom ? { gte: dateValue(filters.dateFrom, 'dateFrom') } : undefined,
         };
         const [periods, total] = await Promise.all([
-            prisma.attendancePeriod.findMany({ where, include: { _count: { select: { summaries: true } } }, orderBy: { dateFrom: 'desc' }, skip: current.skip, take: current.limit }),
+            prisma.attendancePeriod.findMany({ where, include: { _count: { select: { summaries: true } } }, orderBy: [{ dateFrom: 'desc' }, { id: 'desc' }], skip: current.skip, take: current.limit }),
             prisma.attendancePeriod.count({ where }),
         ]);
         const scope = { branchId: filters.branchId, userId: filters.userId };
@@ -1121,7 +1121,7 @@ export class AttendanceCorrectionService {
         const current = page(filters);
         const where: Prisma.AttendanceCorrectionWhereInput = { companyId, userId: filters.userId, status: filters.status as AttendanceCorrectionStatus | undefined };
         const [items, total] = await Promise.all([
-            prisma.attendanceCorrection.findMany({ where, include: correctionInclude, orderBy: { createdAt: 'desc' }, skip: current.skip, take: current.limit }),
+            prisma.attendanceCorrection.findMany({ where, include: correctionInclude, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], skip: current.skip, take: current.limit }),
             prisma.attendanceCorrection.count({ where }),
         ]);
         return { items: items.map(correctionApi), pagination: pagination(total, current) };
@@ -1419,7 +1419,7 @@ export class OvertimeService {
             },
         };
         const [items, total] = await Promise.all([
-            prisma.overtimeRequest.findMany({ where, include: overtimeInclude, orderBy: [{ date: 'desc' }, { createdAt: 'desc' }], skip: current.skip, take: current.limit }),
+            prisma.overtimeRequest.findMany({ where, include: overtimeInclude, orderBy: [{ date: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }], skip: current.skip, take: current.limit }),
             prisma.overtimeRequest.count({ where }),
         ]);
         return { items: items.map(overtimeApi), pagination: pagination(total, current) };
@@ -1810,7 +1810,7 @@ export class LeaveRequestService {
             endDate: filters.dateFrom ? { gte: dateValue(filters.dateFrom, 'dateFrom') } : undefined,
         };
         const [items, total] = await Promise.all([
-            prisma.leaveRequest.findMany({ where, include: leaveRequestInclude, orderBy: [{ startDate: 'desc' }, { createdAt: 'desc' }], skip: current.skip, take: current.limit }),
+            prisma.leaveRequest.findMany({ where, include: leaveRequestInclude, orderBy: [{ startDate: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }], skip: current.skip, take: current.limit }),
             prisma.leaveRequest.count({ where }),
         ]);
         return { items: items.map(leaveRequestApi), pagination: pagination(total, current) };

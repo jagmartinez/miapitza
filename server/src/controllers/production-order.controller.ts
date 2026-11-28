@@ -3,6 +3,10 @@ import { ProductionOrderService } from '../services/production-order.service';
 import { getErrorMessage } from '../utils/error';
 import { resolveBranchScope, assertBranchAccess, BranchScopeError } from '../utils/branch-scope';
 import { WarehouseService } from '../services/warehouse.service';
+import { parsePagination, buildPagination, sendPaged } from '../utils/pagination';
+import { parseOptionalQueryDateFrom, parseOptionalQueryDateTo, InvalidQueryDateError } from '../utils/date-range';
+
+const PRODUCTION_ORDER_STATUSES = new Set(['DRAFT', 'PENDING', 'IN_PROGRESS', 'FINISHED', 'CANCELLED']);
 
 export class ProductionOrderController {
     static async getAll(req: Request, res: Response, next: NextFunction) {
@@ -15,10 +19,37 @@ export class ProductionOrderController {
             if (req.query.productId) filters.productId = parseInt(req.query.productId as string);
             if (req.query.warehouseId) filters.warehouseId = parseInt(req.query.warehouseId as string);
             if (req.query.search) filters.search = req.query.search as string;
-            const data = await ProductionOrderService.list(companyId, filters);
-            res.json({ success: true, data });
+
+            const pg = parsePagination(req.query);
+            if (!pg) {
+                const data = await ProductionOrderService.list(companyId, filters);
+                return res.json({ success: true, data });
+            }
+
+            // Modo paginado (opt-in): búsqueda `search` o `q`, estado validado, fechas y receta.
+            const status = typeof req.query.status === 'string' ? req.query.status.trim() : '';
+            if (status && !PRODUCTION_ORDER_STATUSES.has(status)) {
+                return next({ statusCode: 400, message: 'Estado de producción no válido' });
+            }
+            const rawSearch = typeof req.query.search === 'string' && req.query.search.trim()
+                ? req.query.search
+                : typeof req.query.q === 'string' ? req.query.q : '';
+            const recipeId = req.query.recipeId ? parseInt(req.query.recipeId as string) : undefined;
+            const tz = req.user!.timezone;
+            const { items, total, counts } = await ProductionOrderService.listPaged(companyId, {
+                branchId: filters.branchId,
+                productId: filters.productId && Number.isFinite(filters.productId) ? filters.productId : undefined,
+                warehouseId: filters.warehouseId && Number.isFinite(filters.warehouseId) ? filters.warehouseId : undefined,
+                recipeId: recipeId && Number.isFinite(recipeId) ? recipeId : undefined,
+                status: status || undefined,
+                search: rawSearch,
+                dateFrom: parseOptionalQueryDateFrom(req.query.dateFrom as string | undefined, tz),
+                dateTo: parseOptionalQueryDateTo(req.query.dateTo as string | undefined, tz)
+            }, pg);
+            return sendPaged(res, items, buildPagination(pg.page, pg.limit, total), { counts });
         } catch (error: unknown) {
             if (error instanceof BranchScopeError) return next(error);
+            if (error instanceof InvalidQueryDateError) return next({ statusCode: 400, message: error.message });
             next({ statusCode: 500, message: getErrorMessage(error) });
         }
     }

@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { getChairPlacements } from './tableChairLayout';
 import { resolveTablePresentationState } from '../utils/tablePresentation';
@@ -56,5 +57,35 @@ describe('table map operational presentation', () => {
             status: 'OUT_OF_SERVICE',
             operationalState: 'DISABLED',
         })).toBe('OCCUPIED');
+    });
+});
+
+describe('floor plan layout contract', () => {
+    const read = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8');
+    const mapSource = read('./TableMap.tsx');
+    const mapStyles = read('./TableMap.css');
+    const layoutSource = read('./Layout.tsx');
+    const layoutStyles = read('./Layout.css');
+    const tablesSource = read('../pages/Tables.tsx');
+
+    it('hides the navigation rail only while the plan view is active and restores it on cleanup', () => {
+        expect(tablesSource).toContain("useHideShellNav(view === 'plan')");
+        expect(layoutSource).toContain('return () => setNavHidden(false)');
+        expect(layoutSource).toContain("data-nav-hidden={navHidden ? 'true' : undefined}");
+        expect(layoutStyles).toContain(".app-layout[data-nav-hidden='true'] .ui-shell__rail { display: none; }");
+        // La barra superior conserva el acceso al menú (panel lateral).
+        expect(layoutStyles).toContain(".app-layout[data-nav-hidden='true'] .ui-shell__menubtn { display: inline-flex; }");
+    });
+
+    it('refits the canvas when its visible area changes (detail panel, window resize)', () => {
+        expect(mapSource).toContain('new ResizeObserver');
+        expect(mapSource).toContain('observer.observe(viewport)');
+        expect(mapSource).toContain('Ajustar plano a la pantalla');
+    });
+
+    it('groups filters on the left and zoom/actions on the right', () => {
+        expect(mapSource.indexOf('table-map-filters')).toBeLessThan(mapSource.indexOf('table-map-actions'));
+        expect(mapSource).toContain('aria-label="Zoom del plano"');
+        expect(mapStyles).toContain('.table-map-actions { display: flex; flex-wrap: wrap;');
     });
 });

@@ -2,6 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import { ReportExtendedService } from '../services/report-extended.service';
 import { ExcelExporter, sendExcelResponse } from '../utils/excel-export';
 import { getErrorMessage } from '../utils/error';
+import { buildPagination, parsePagination, sendPaged } from '../utils/pagination';
 import { resolveBranchScope } from '../utils/branch-scope';
 import { parseOptionalQueryDateFrom, parseOptionalQueryDateTo } from '../utils/date-range';
 
@@ -744,7 +745,12 @@ export class ReportExtendedController {
             if (req.query.userId) filters.userId = parseInt(req.query.userId as string);
             if (req.query.entityType) filters.entityType = req.query.entityType as string;
             if (req.query.action) filters.action = req.query.action as string;
-            if (req.query.limit) filters.limit = parseInt(req.query.limit as string);
+            const pg = parsePagination(req.query, { maxLimit: 500 });
+            if (pg) {
+                const result = await ReportExtendedService.getAuditReport(companyId, filters, { skip: pg.skip, take: pg.take });
+                const total = 'total' in result ? Number(result.total) : result.items.length;
+                return sendPaged(res, result.items, buildPagination(pg.page, pg.limit, total), { summary: result.summary });
+            }
             const data = await ReportExtendedService.getAuditReport(companyId, filters);
             res.json({ success: true, data });
         } catch (error: unknown) {

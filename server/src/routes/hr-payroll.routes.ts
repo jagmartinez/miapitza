@@ -17,6 +17,10 @@ const listQuery = {
     year: { type: 'number' as const, integer: true, min: 2000, max: 2200 },
     dateFrom: { type: 'string' as const, pattern: /^\d{4}-\d{2}-\d{2}$/ }, dateTo: { type: 'string' as const, pattern: /^\d{4}-\d{2}-\d{2}$/ },
     page: { type: 'number' as const, integer: true, min: 1 }, limit: { type: 'number' as const, integer: true, min: 1, max: 100 },
+    pageSize: { type: 'number' as const, integer: true, min: 1, max: 100 },
+    search: { type: 'string' as const, max: 120 }, q: { type: 'string' as const, max: 120 },
+    excludeStatus: { type: 'string' as const, max: 60 },
+    createdBefore: { type: 'string' as const, max: 40, pattern: /^\d{4}-\d{2}-\d{2}(T[\d:.]+(Z|[+-]\d{2}:\d{2})?)?$/ },
 };
 const ruleFields = ['name', 'effectiveFrom', 'effectiveTo', 'sourceReference', 'description'] as const;
 const ruleBody = {

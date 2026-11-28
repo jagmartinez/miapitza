@@ -23,6 +23,7 @@ import type {
     HrOvertimeRequestPayload,
 } from '@web/types/hr-workforce';
 import { appEvents } from '../../core/events';
+import { toPage, type Page } from '../../data/paging';
 
 /** Punch and enrollment upload up to 6 JPEGs: the 15 s default is too short on mobile data. */
 export const UPLOAD_TIMEOUT_MS = 45_000;
@@ -168,6 +169,8 @@ interface CallOpts {
     action?: ActionOpts;
     timeout?: number;
     responseType?: ResponseType;
+    /** Returns the whole body (paginated lists carry `pagination` next to `data`). */
+    raw?: boolean;
 }
 
 export function createHrApi(http: AxiosInstance) {
@@ -209,7 +212,7 @@ export function createHrApi(http: AxiosInstance) {
                 }
                 return blob as T;
             }
-            return unwrap<T>(res.data);
+            return o.raw ? (res.data as T) : unwrap<T>(res.data);
         } catch (error) {
             if (fingerprint && !isAmbiguousMutationFailure(error)) attempts.delete(fingerprint);
             if (o.responseType === 'blob') await decodeBlobError(error);
@@ -233,6 +236,12 @@ export function createHrApi(http: AxiosInstance) {
         const out = await call<unknown>(url, { params });
         return Array.isArray(out) ? (out as T[]) : [];
     };
+    /**
+     * One page of a paginated HR list (`{ data, pagination: { total } }`). Only page + limit are sent: every HR list
+     * validates its query and those two are the keys all of them accept (max 100).
+     */
+    const page = async <T>(url: string, params: Record<string, unknown>, pageNo: number, limit: number): Promise<Page<T>> =>
+        toPage<T>(await call<unknown>(url, { params: { ...params, page: pageNo, limit: Math.min(100, Math.max(1, limit)) }, raw: true }));
 
     return {
         dispose: off,
@@ -256,6 +265,8 @@ export function createHrApi(http: AxiosInstance) {
 
         // ---- payroll ----
         myReceipts: (params: HrReceiptParams = {}) => list<HrPayrollReceiptSummary>(`${H}/payroll/me/receipts`, params),
+        myReceiptsPage: (pageNo: number, limit: number, params: Omit<HrReceiptParams, 'page' | 'limit'> = {}) =>
+            page<HrPayrollReceiptSummary>(`${H}/payroll/me/receipts`, params, pageNo, limit),
         myReceipt: (id: number) => call<HrPayrollReceiptDetail>(`${H}/payroll/me/receipts/${id}`),
         receiptPdf: (id: number) => call<Blob>(`${H}/payroll/me/receipts/${id}/pdf`, { responseType: 'blob' }),
 
@@ -308,6 +319,9 @@ export function createHrApi(http: AxiosInstance) {
         pendingLeave: () => list<HrLeaveRequest>(`${H}/leave/requests`, { status: 'PENDING', limit: PENDING_LIMIT }),
         pendingOvertime: () => list<HrOvertimeRequest>(`${H}/overtime/requests`, { status: 'PENDING', limit: PENDING_LIMIT }),
         pendingCorrections: () => list<HrAttendanceCorrection>(`${H}/attendance/corrections`, { status: 'PENDING', limit: PENDING_LIMIT }),
+        pendingLeavePage: (pageNo: number, limit: number) => page<HrLeaveRequest>(`${H}/leave/requests`, { status: 'PENDING' }, pageNo, limit),
+        pendingOvertimePage: (pageNo: number, limit: number) => page<HrOvertimeRequest>(`${H}/overtime/requests`, { status: 'PENDING' }, pageNo, limit),
+        pendingCorrectionsPage: (pageNo: number, limit: number) => page<HrAttendanceCorrection>(`${H}/attendance/corrections`, { status: 'PENDING' }, pageNo, limit),
         /** A swap reaches the boss only after the colleague accepted it (the server approves ACCEPTED only). */
         pendingSwaps: () => list<HrSwap>(`${H}/swaps`, { status: 'ACCEPTED' }),
         decideLeave: (id: number, decision: HrDecision, reason: string, opts: ActionOpts = {}) =>
@@ -322,6 +336,7 @@ export function createHrApi(http: AxiosInstance) {
         // ---- loans ----
         loanPolicy: () => call<HrLoanPolicy>(`${B}/me/loan-policy`),
         myLoans: (params?: { status?: string; page?: number }) => list<HrLoan>(`${B}/me/loans`, params),
+        myLoansPage: (pageNo: number, limit: number, params: { status?: string } = {}) => page<HrLoan>(`${B}/me/loans`, params, pageNo, limit),
         myLoan: (id: number) => call<HrLoan>(`${B}/me/loans/${id}`),
         requestLoan: (body: HrLoanRequestPayload, opts: ActionOpts = {}) => post<HrLoan>(`${B}/me/loan-requests`, body, opts),
         cancelLoanRequest: (id: number, reason?: string, opts: ActionOpts = {}) =>

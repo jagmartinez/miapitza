@@ -2,6 +2,7 @@ import { Router, Request, Response, NextFunction } from 'express';
 import { StockAlertService } from '../services/stock-alert.service';
 import { authMiddleware } from '../middlewares/auth';
 import { getErrorMessage } from '../utils/error';
+import { buildPagination, parsePagination, sendPaged } from '../utils/pagination';
 import { resolveBranchScope, BranchScopeError } from '../utils/branch-scope';
 
 const router = Router();
@@ -23,6 +24,13 @@ router.get('/', async (req: Request, res: Response, next: NextFunction) => {
         const warehouseId = req.query.warehouseId ? parseInt(req.query.warehouseId as string) : undefined;
         const requested = req.query.branchId ? parseInt(req.query.branchId as string) : undefined;
         const branchId = resolveBranchScope(req.user!, requested);
+
+        // Opt-in: con page/limit/pageSize pagina en la base de datos y agrega `pagination`.
+        const pg = parsePagination(req.query as Record<string, unknown>, { defaultLimit: 25, maxLimit: 500 });
+        if (pg) {
+            const { items, total } = await StockAlertService.getLowStockProductsPaged(companyId, pg, warehouseId, branchId);
+            return sendPaged(res, items, buildPagination(pg.page, pg.limit, total));
+        }
 
         const alerts = await StockAlertService.getLowStockProducts(companyId, warehouseId, branchId);
 

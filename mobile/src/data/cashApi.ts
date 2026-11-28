@@ -22,6 +22,7 @@ import {
     type SuggestedFloat,
 } from './cashTypes';
 import { ownerKeyOf, SessionChangedError } from './types';
+import { toPage, type Page } from './paging';
 
 export { CashError, SessionChangedError };
 
@@ -84,6 +85,12 @@ export function createCashApi(deps: CashApiDeps) {
     }
 
     async function get<T>(url: string, params?: Record<string, unknown>): Promise<T> {
+        const body = (await getBody(url, params)) as { data?: unknown } | null | undefined;
+        return (body?.data ?? body) as T;
+    }
+
+    /** The raw body: paginated lists carry `pagination` next to `data`. */
+    async function getBody(url: string, params?: Record<string, unknown>): Promise<unknown> {
         requireOnline();
         const owner = ownerKeyOf(await sessions.load());
         let res;
@@ -93,8 +100,14 @@ export function createCashApi(deps: CashApiDeps) {
             throw toCashError(error);
         }
         await assertOwner(owner);
-        return (res.data?.data ?? res.data) as T;
+        return res.data as unknown;
     }
+
+    const historyParams = (q: HistoryQuery) => ({
+        ...(q.registerId != null ? { cashRegisterId: q.registerId } : {}),
+        ...(q.from ? { startDate: q.from } : {}),
+        ...(q.to ? { endDate: q.to } : {}),
+    });
 
     async function mutate<T>(method: 'POST', url: string, data: unknown, opts: ActionOpts = {}): Promise<T> {
         requireOnline();
@@ -137,12 +150,13 @@ export function createCashApi(deps: CashApiDeps) {
         summary: (shiftId: number) => get<ShiftSummary>(`/cash-shifts/${shiftId}/summary`),
         report: (shiftId: number) => get<ShiftReport>(`/cash-arqueo/${shiftId}/report`),
         /** `from` / `to` are real instants (ISO, UTC): the caller converts the local day bounds. */
-        history: (q: HistoryQuery = {}) =>
-            get<CashShiftInfo[]>('/cash-shifts', {
-                ...(q.registerId != null ? { cashRegisterId: q.registerId } : {}),
-                ...(q.from ? { startDate: q.from } : {}),
-                ...(q.to ? { endDate: q.to } : {}),
-            }),
+        history: (q: HistoryQuery = {}) => get<CashShiftInfo[]>('/cash-shifts', historyParams(q)),
+        /**
+         * One page of CLOSED shifts (server order: start desc, id desc). Sending page/limit opts the server into
+         * `{ data, pagination: { total } }`; without them it answers the whole list (installed apps rely on that).
+         */
+        historyPage: async (q: HistoryQuery, page: number, limit: number): Promise<Page<CashShiftInfo>> =>
+            toPage<CashShiftInfo>(await getBody('/cash-shifts', { ...historyParams(q), status: 'CLOSED', page, limit })),
         /** Exchange rate and tolerance (never GET /settings: unseeded keys are missing there). */
         settings: () => get<CashSettings>('/cash-shifts/cash-settings'),
 

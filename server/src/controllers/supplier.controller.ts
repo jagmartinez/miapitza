@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { SupplierService } from '../services/supplier.service';
 import { getErrorMessage } from '../utils/error';
+import { buildPagination, parsePagination, sendPaged } from '../utils/pagination';
 import { parseOptionalQueryDateFrom, parseOptionalQueryDateTo } from '../utils/date-range';
 
 export class SupplierController {
@@ -9,6 +10,15 @@ export class SupplierController {
         try {
             const companyId = req.user!.companyId;
             const active = req.query.active !== undefined ? req.query.active === 'true' : undefined;
+            const pg = parsePagination(req.query as Record<string, unknown>);
+            if (pg) {
+                const search = typeof req.query.search === 'string' && req.query.search.trim()
+                    ? req.query.search
+                    : typeof req.query.q === 'string' ? req.query.q : undefined;
+                const supplyType = typeof req.query.supplyType === 'string' ? req.query.supplyType : undefined;
+                const { items, total } = await SupplierService.getPaged(companyId, { active, search, supplyType }, pg);
+                return sendPaged(res, items, buildPagination(pg.page, pg.limit, total));
+            }
             const suppliers = await SupplierService.getAll(companyId, active);
             res.json({
                 success: true,

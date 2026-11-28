@@ -35,6 +35,7 @@ export function makeCash(over: Partial<Record<keyof CashApi, unknown>> = {}): Fa
         summary: vi.fn().mockResolvedValue(BLIND),
         report: vi.fn(),
         history: vi.fn(),
+        historyPage: vi.fn(),
         settings: vi.fn().mockResolvedValue({ exchangeRateUsd: 36.5, tolerance: 1 }),
         openShift: vi.fn().mockResolvedValue(SHIFT),
         addMovement: vi.fn().mockResolvedValue({ id: 1 }),

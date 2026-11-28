@@ -40,9 +40,9 @@ describe('DataTable', () => {
     expect(columnTemplate([{ width: '2.4fr' }, { width: 'minmax(8rem,1fr)' }, { width: '48px' }])).toBe(
       'minmax(160px,2.4fr) minmax(8rem,1fr) 48px',
     );
-    // sin canvas (jsdom): 18 caracteres * 7.6 + 32 + 4 = 173
+    // sin canvas (jsdom): 18 caracteres * 7.6 + 24 + 4 = 165
     expect(columnTemplate([{ header: 'Plato' }, { header: 'Vendidos (30 días)', type: 'number', width: '1fr' }])).toBe(
-      'minmax(160px,1.6fr) minmax(173px,1fr)',
+      'minmax(160px,1.6fr) minmax(165px,1fr)',
     );
   });
 
@@ -219,6 +219,21 @@ describe('DataTable con la preferencia "Filas por página" del usuario', () => {
       ]) {
         expect(frSum(measuredTemplate(cols).template)).toBeGreaterThanOrEqual(1);
       }
+    });
+      it('si no cabe, parte el texto por palabras y baja los números a su contenido en vez de desbordar', () => {
+      const cols = [
+        { type: 'text' as const, header: 'Plato', headerPx: 60, contentPx: 420, minContentPx: 130 },
+        { type: 'money' as const, header: 'Precio', headerPx: 70, contentPx: 87, minContentPx: 87 },
+        { type: 'text' as const, header: 'Categoría', headerPx: 90, contentPx: 200, minContentPx: 110 },
+      ];
+      const loose = measuredTemplate(cols);
+      const tight = measuredTemplate(cols, 300);
+      expect(tight.minWidth).toBeLessThan(loose.minWidth);
+      expect(tight.template.startsWith('minmax(130px,')).toBe(true);
+      expect(tight.template).toContain('minmax(87px,');
+      expect(tight.template).toContain('minmax(110px,');
+      // Con espacio de sobra se usa el modo normal.
+      expect(measuredTemplate(cols, 2000)).toEqual(loose);
     });
   });
 });

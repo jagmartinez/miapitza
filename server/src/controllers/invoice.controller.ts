@@ -8,6 +8,8 @@ import { InvalidQueryDateError, parseQueryDateFrom, parseQueryDateTo } from '../
 import { SettingService } from '../services/setting.service';
 import { CreditNoteService } from '../services/credit-note.service';
 import { InvoiceCancellationService } from '../services/invoice-cancellation.service';
+import { buildPagination, parsePagination, sendPaged } from '../utils/pagination';
+import { readSearchQuery } from '../utils/sales-list-query';
 
 const INVOICE_NOT_FOUND_ERRORS = new Set([
     'Order not found',
@@ -148,11 +150,17 @@ export class InvoiceController {
             const companyId = req.user!.companyId;
             const requestedBranchId = req.query.branchId ? Number(req.query.branchId) : undefined;
             const branchId = resolveBranchScope(req.user!, requestedBranchId);
-            const data = await InvoiceCancellationService.list(companyId, {
+            const listFilters = {
                 branchId,
                 startDate: req.query.startDate ? parseQueryDateFrom(String(req.query.startDate)) : undefined,
                 endDate: req.query.endDate ? parseQueryDateTo(String(req.query.endDate)) : undefined
-            });
+            };
+            const pg = parsePagination(req.query);
+            if (pg) {
+                const { items, total } = await InvoiceCancellationService.listPaged(companyId, { ...listFilters, q: readSearchQuery(req.query) }, pg);
+                return sendPaged(res, items, buildPagination(pg.page, pg.limit, total));
+            }
+            const data = await InvoiceCancellationService.list(companyId, listFilters);
             res.json({ success: true, data });
         } catch (error) {
             forwardCreditNoteError(error, next);
@@ -205,11 +213,17 @@ export class InvoiceController {
             const companyId = req.user!.companyId;
             const requestedBranchId = req.query.branchId ? Number(req.query.branchId) : undefined;
             const branchId = resolveBranchScope(req.user!, requestedBranchId);
-            const data = await CreditNoteService.list(companyId, {
+            const listFilters = {
                 branchId,
                 startDate: req.query.startDate ? parseQueryDateFrom(String(req.query.startDate)) : undefined,
                 endDate: req.query.endDate ? parseQueryDateTo(String(req.query.endDate)) : undefined
-            });
+            };
+            const pg = parsePagination(req.query);
+            if (pg) {
+                const { items, total, totalAmount } = await CreditNoteService.listPaged(companyId, { ...listFilters, q: readSearchQuery(req.query) }, pg);
+                return sendPaged(res, items, buildPagination(pg.page, pg.limit, total), { totalAmount });
+            }
+            const data = await CreditNoteService.list(companyId, listFilters);
             res.json({ success: true, data });
         } catch (error) {
             forwardCreditNoteError(error, next);

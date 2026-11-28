@@ -1,4 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
+import api from '../services/api';
+import ProductAsyncSelect from '../components/ProductAsyncSelect';
+import { normalizePaged, usePagedQuery } from '../hooks/usePagedQuery';
 import { notifyError } from '../services/notify';
 import { useNavigate } from 'react-router-dom';
 import { warehousesAPI, reportsAPI, settingsAPI, productsAPI } from '../services/api';
@@ -57,6 +60,7 @@ interface KardexMovement {
     user: string;
 }
 
+/** Agregados del kardex que el servidor envía como hermanos de `data` en modo paginado. */
 interface KardexData {
     product: {
         id: number;
@@ -74,7 +78,11 @@ interface KardexData {
         quantity: number;
         cost: number;
     };
-    movements: KardexMovement[];
+    /** Saldo acumulado justo antes de la primera fila de la página. */
+    pageOpeningBalance?: {
+        quantity: number;
+        cost: number;
+    };
     closingBalance: {
         quantity: number;
         cost: number;
@@ -86,12 +94,6 @@ interface KardexData {
     };
 }
 
-interface ProductRow {
-    id: number;
-    name: string;
-    sku: string;
-}
-
 const PAGE_SIZE = 20;
 
 const todayStr = () => formatLocalDateInput();
@@ -99,6 +101,8 @@ const monthStartStr = () => {
     const d = new Date();
     return formatLocalDateInput(new Date(d.getFullYear(), d.getMonth(), 1));
 };
+
+const productOptionLabel = (p: { name: string; sku?: string | null }) => `${p.name}${p.sku ? ` (${p.sku})` : ''}`;
 
 const num = (value: number | string | null | undefined) => {
     const n = Number(value);
@@ -109,17 +113,13 @@ const num = (value: number | string | null | undefined) => {
 export default function Kardex() {
     const navigate = useNavigate();
     const { toasts, removeToast, success: showSuccess, error: showError } = useToast();
-    const showErrorRef = useRef(showError);
-    showErrorRef.current = showError;
     // Track whether a productId arrived via the URL (explicit selection has
     // priority) and whether we already applied the default preselection.
     const urlHadProductIdRef = useRef(false);
     const autoSelectedRef = useRef(false);
 
     const [warehouses, setWarehouses] = useState<WarehouseRow[]>([]);
-    const [products, setProducts] = useState<ProductRow[]>([]);
-    const [kardexData, setKardexData] = useState<KardexData | null>(null);
-    const [loading, setLoading] = useState(false);
+    const [productLabel, setProductLabel] = useState<string | undefined>(undefined);
 
     // Filters
     const [selectedProduct, setSelectedProduct] = useState<number | null>(null);
@@ -138,11 +138,16 @@ export default function Kardex() {
         }
     }, []);
 
-    const loadProducts = useCallback(async () => {
+    // Sin productId en la URL se preselecciona el primer producto activo (una sola fila).
+    const loadFirstProduct = useCallback(async () => {
         try {
-            const res = await productsAPI.getAll({ active: true, limit: 500 });
-            const rows = (res.data?.data ?? res.data ?? []) as ProductRow[];
-            setProducts(Array.isArray(rows) ? rows : []);
+            const res = await productsAPI.getAll({ active: true, page: 1, limit: 1 });
+            const first = normalizePaged<{ id: number; name: string; sku?: string | null }>(res.data).items[0];
+            if (first && !urlHadProductIdRef.current && !autoSelectedRef.current) {
+                autoSelectedRef.current = true;
+                setProductLabel(productOptionLabel(first));
+                setSelectedProduct((current) => current ?? first.id);
+            }
         } catch (error) {
             notifyError(error, 'No se pudieron cargar los productos');
         }
@@ -157,64 +162,40 @@ export default function Kardex() {
         }
     }, []);
 
-    const loadKardex = useCallback(async () => {
-        if (!selectedProduct) {
-            showErrorRef.current('Selecciona un producto');
-            return;
-        }
-
-        setLoading(true);
-        try {
-            const params: Record<string, string> = {
-                productId: selectedProduct.toString()
-            };
-            if (selectedWarehouse) params.warehouseId = selectedWarehouse.toString();
-            if (dateFrom) params.dateFrom = dateFrom;
-            if (dateTo) params.dateTo = dateTo;
-            if (movementType) params.type = movementType;
-
-            const res = await reportsAPI.getKardex(params);
-            setKardexData(res.data);
-        } catch (error: unknown) {
-            showErrorRef.current(getApiErrorMessage(error, 'Error al cargar kardex'));
-        } finally {
-            setLoading(false);
-        }
-    }, [dateFrom, dateTo, movementType, selectedProduct, selectedWarehouse]);
+    // Movimientos paginados en el servidor (orden cronológico); saldos y totales del periodo completo.
+    const kardexList = usePagedQuery<KardexMovement>(
+        (params) => api.get('/reports/kardex', { params }).then((res) => normalizePaged<KardexMovement>(res.data)),
+        {
+            enabled: !!selectedProduct,
+            defaultPageSize: PAGE_SIZE,
+            filters: {
+                productId: selectedProduct,
+                warehouseId: selectedWarehouse,
+                dateFrom,
+                dateTo,
+                type: movementType,
+            },
+        },
+    );
+    const kardexData = selectedProduct && kardexList.extra?.product ? (kardexList.extra as unknown as KardexData) : null;
+    const loading = kardexList.loading;
 
     useEffect(() => {
         void loadWarehouses();
-        void loadProducts();
         void loadSettings();
 
         const fromUrl = kardexUrlFilters(window.location.search);
         if (fromUrl.productId) {
             urlHadProductIdRef.current = true;
             setSelectedProduct(fromUrl.productId);
+        } else {
+            void loadFirstProduct();
         }
         if (fromUrl.warehouseId) setSelectedWarehouse(fromUrl.warehouseId);
         if (fromUrl.dateFrom) setDateFrom(fromUrl.dateFrom);
-    }, [loadWarehouses, loadProducts, loadSettings]);
+    }, [loadWarehouses, loadFirstProduct, loadSettings]);
 
-    // When entering without an explicit productId in the URL, preselect the
-    // first available product so the page isn't empty (e.g. coming from the
-    // Reports hub). Runs once; never overrides a URL-provided selection.
-    useEffect(() => {
-        if (urlHadProductIdRef.current || autoSelectedRef.current) return;
-        if (selectedProduct) return;
-        if (products.length > 0) {
-            autoSelectedRef.current = true;
-            setSelectedProduct(products[0].id);
-        }
-    }, [products, selectedProduct]);
-
-    useEffect(() => {
-        if (selectedProduct) {
-            void loadKardex();
-        }
-    }, [loadKardex, selectedProduct]);
-
-    const movements = kardexData?.movements ?? [];
+    const movements = kardexList.items;
     // Stock/balances are kept in the product's base unit; prefer its real
     // abbreviation and fall back to the legacy `unit` field.
     const unitLabel = kardexData?.baseUnitAbbr || kardexData?.product.unit || '';
@@ -272,17 +253,21 @@ export default function Kardex() {
             <TableToolbar actions={(
                 <>
                     <Button icon={Download} onClick={handleExport} disabled={!kardexData}>Excel</Button>
-                    <Button variant="primary" icon={Filter} onClick={loadKardex} disabled={!selectedProduct} loading={loading}>
+                    <Button variant="primary" icon={Filter} onClick={kardexList.reload} disabled={!selectedProduct} loading={loading}>
                         Aplicar
                     </Button>
                 </>
             )}>
-                <AppSelect<number>
+                <ProductAsyncSelect
                     aria-label="Producto"
-                    options={products.map((p) => ({ value: p.id, label: `${p.name}${p.sku ? ` (${p.sku})` : ''}` }))}
+                    formatLabel={productOptionLabel}
+                    selectedLabel={productLabel}
                     value={selectedProduct}
-                    onChange={(v) => setSelectedProduct(v ?? null)}
-                    placeholder="Selecciona un producto..."
+                    onChange={(id, product) => {
+                        setProductLabel(product ? productOptionLabel(product) : undefined);
+                        setSelectedProduct(id);
+                    }}
+                    placeholder="Buscar producto por nombre o SKU..."
                     isClearable
                 />
                 <AppSelect<number>
@@ -322,12 +307,10 @@ export default function Kardex() {
 
             <DataTable
                 ariaLabel="Movimientos de kardex"
-                rows={movements}
+                {...kardexList.tableProps}
+                rows={selectedProduct ? movements : []}
                 rowKey={(movement) => movement.id}
-                loading={loading}
-                defaultPageSize={PAGE_SIZE}
                 pageSizeOptions={[10, 20, 50, 100]}
-                resetKey={kardexData}
                 empty={(
                     <EmptyState
                         icon={FileText}

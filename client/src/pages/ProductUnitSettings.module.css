@@ -20,6 +20,10 @@
 }
 @media (max-width: 980px) { .grid { grid-template-columns: minmax(0, 1fr); } }
 
+/* La unidad base queda visible mientras se recorre una lista larga de unidades (debajo de la topbar de 56px). */
+.baseColumn { position: sticky; top: calc(56px + var(--ui-space-4)); min-width: 0; }
+@media (max-width: 980px) { .baseColumn { position: static; } }
+
 .muted { margin: 0; color: var(--ui-text-muted); font-size: 13px; }
 
 .baseSummary { display: flex; gap: var(--ui-space-3); align-items: flex-start; }
@@ -52,21 +56,60 @@
 .unitRow {
     display: flex;
     flex-direction: column;
-    gap: var(--ui-space-3);
-    padding: var(--ui-space-4) 0;
+    gap: var(--ui-space-2);
+    padding: var(--ui-space-2) 0;
     border-bottom: 1px solid var(--ui-border);
 }
-.unitHead { display: flex; align-items: center; gap: var(--ui-space-3); flex-wrap: wrap; }
-.unitTitle { display: flex; flex-direction: column; min-width: 0; flex: 1 1 10rem; }
+.unitRowOpen { padding-bottom: var(--ui-space-4); }
+.unitHead { display: flex; align-items: center; gap: var(--ui-space-3); flex-wrap: wrap; min-height: 40px; }
+.unitHead .unitIcon { width: 30px; height: 30px; }
+.unitTitle { display: flex; flex-direction: column; min-width: 0; flex: 1 1 9rem; line-height: 1.3; }
+.equivalence {
+    flex: none;
+    margin-left: auto;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--ui-text);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    min-width: 9rem;
+    text-align: right;
+}
 .unitTitle strong { color: var(--ui-text); }
 .badges { display: flex; gap: var(--ui-space-2); flex-wrap: wrap; }
-.rowActions { display: flex; gap: var(--ui-space-1); }
+.rowActions { display: flex; justify-content: flex-end; gap: var(--ui-space-1); min-width: calc(3 * 36px + 2 * var(--ui-space-1)); }
+@media (max-width: 640px) { .rowActions { min-width: 0; } .equivalence { min-width: 0; text-align: left; } }
 
 .note { display: flex; gap: var(--ui-space-2); align-items: flex-start; margin: 0; color: var(--ui-text-muted); font-size: 13px; }
 .note svg { color: var(--ui-primary); flex: none; margin-top: 3px; }
 .note strong { color: var(--ui-text); }
 
-.conversion { display: flex; flex-direction: column; gap: var(--ui-space-2); }
+.conversion {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ui-space-2);
+    margin-left: calc(30px + var(--ui-space-3));
+    padding: var(--ui-space-3);
+    border-radius: var(--ui-radius-md);
+    background: var(--ui-surface-2);
+}
+@media (max-width: 640px) { .conversion { margin-left: 0; } }
 .convHead { display: flex; align-items: center; justify-content: space-between; gap: var(--ui-space-2); flex-wrap: wrap; }
 .convLabel { font-size: 12px; font-weight: 700; color: var(--ui-text-muted); text-transform: uppercase; letter-spacing: 0.04em; }
 .convGrid { display: grid; gap: var(--ui-space-3); grid-template-columns: repeat(auto-fit, minmax(12.5rem, 1fr)); }
+
+/* Guardar siempre visible: barra fija al pie de la vista. */
+.saveBar {
+    position: sticky;
+    bottom: 0;
+    z-index: 5;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--ui-space-3);
+    flex-wrap: wrap;
+    margin-top: var(--ui-space-6);
+    padding: var(--ui-space-3) 0;
+    border-top: 1px solid var(--ui-border);
+    background: var(--ui-bg);
+}

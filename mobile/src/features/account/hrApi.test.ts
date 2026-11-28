@@ -205,6 +205,38 @@ describe('hrApi', () => {
     });
 });
 
+describe('hrApi paged lists', () => {
+    const paged = (items: unknown[], total: number) => ({ status: 200, data: { success: true, data: items, pagination: { page: 2, limit: 20, total, totalPages: 3 } } });
+
+    it('pending lists send status + page + limit (never pageSize) and read the server total', async () => {
+        const { http, calls } = fakeApi(() => paged([{ id: 1 }], 41));
+        const api = createHrApi(http);
+        expect(await api.pendingLeavePage(2, 20)).toEqual({ items: [{ id: 1 }], total: 41 });
+        await api.pendingOvertimePage(1, 20);
+        await api.pendingCorrectionsPage(3, 500);
+        expect(calls.map(pathOf)).toEqual(['GET /v1/hr/leave/requests', 'GET /v1/hr/overtime/requests', 'GET /v1/hr/attendance/corrections']);
+        expect(calls.map((c) => c.params)).toEqual([
+            { status: 'PENDING', page: 2, limit: 20 },
+            { status: 'PENDING', page: 1, limit: 20 },
+            { status: 'PENDING', page: 3, limit: 100 }, // the HR validators cap limit at 100
+        ]);
+    });
+
+    it('receipts and loans pages', async () => {
+        const { http, calls } = fakeApi(() => paged([{ id: 5 }], 30));
+        const api = createHrApi(http);
+        expect(await api.myReceiptsPage(2, 24)).toEqual({ items: [{ id: 5 }], total: 30 });
+        expect(await api.myLoansPage(1, 20)).toEqual({ items: [{ id: 5 }], total: 30 });
+        expect(calls.map(pathOf)).toEqual(['GET /v1/hr/payroll/me/receipts', 'GET /v1/hr/benefits/me/loans']);
+        expect(calls.map((c) => c.params)).toEqual([{ page: 2, limit: 24 }, { page: 1, limit: 20 }]);
+    });
+
+    it('the array helpers stay arrays (home summary and installed callers)', async () => {
+        const { http } = fakeApi(() => paged([{ id: 5 }], 30));
+        expect(await createHrApi(http).myLoans()).toEqual([{ id: 5 }]);
+    });
+});
+
 describe('hrApi approvals', () => {
     const keyOf = (c: { headers?: unknown }) => (c.headers as unknown as { get(k: string): string }).get('Idempotency-Key');
 

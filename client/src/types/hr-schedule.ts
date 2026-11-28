@@ -86,6 +86,72 @@ export interface HrScheduleCreatePayload {
     weekStart: string;
     notes?: string | null;
     shifts: HrScheduleShiftInput[];
+    /** The server copies the published week itself and adds `shifts` on top. */
+    seedFromPublished?: boolean;
+}
+
+/** Query of GET /schedules/roster (pagination is opt-in: page & pageSize). */
+export interface HrScheduleRosterFilters {
+    weekStart: string;
+    branchId?: number;
+    jobPositionId?: number;
+    q?: string;
+    page?: number;
+    pageSize?: number;
+}
+
+/** Paged weekly roster: employees of the page plus only their shifts. */
+export interface HrScheduleRoster {
+    users: HrUserSummary[];
+    total: number;
+    page: number;
+    pageSize: number;
+    primaryScheduleId: number | null;
+    schedules: HrWeeklySchedule[];
+    /** Distinct employees on shift per local date over the whole filtered set. */
+    dayCounts: Record<string, number>;
+    hasAnyShifts: boolean;
+    /** Distinct shift kinds of the whole filtered week (colour legend). */
+    legend?: HrScheduleLegendEntry[];
+    conflicts: HrScheduleConflict[];
+    fromCache?: boolean;
+}
+
+export interface HrScheduleLegendEntry {
+    shiftTemplateId: number | null;
+    templateName: string | null;
+    templateColor: string | null;
+    startTime: string;
+    endTime: string;
+}
+
+/** Query of GET /schedules/lookups/users (searchable shift-form user picker). */
+export interface HrScheduleUserSearchFilters {
+    weekStart: string;
+    q?: string;
+    branchId?: number;
+    jobPositionId?: number;
+    page?: number;
+    pageSize?: number;
+}
+
+export interface HrScheduleUserPage {
+    users: HrUserSummary[];
+    total: number;
+    page: number;
+    pageSize: number;
+}
+
+export interface HrScheduleShiftMutationPayload {
+    expectedRevision: number;
+    shift: HrScheduledShiftApiInput;
+}
+
+export interface HrScheduleShiftMutationResult {
+    scheduleId: number;
+    revision: number;
+    shift?: HrScheduleShift;
+    shiftId?: number;
 }
 
 export interface HrScheduleUpdatePayload {

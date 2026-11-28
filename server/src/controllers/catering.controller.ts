@@ -3,6 +3,8 @@ import { CateringStatus } from '@prisma/client';
 import { CateringService } from '../services/catering.service';
 import { getErrorMessage } from '../utils/error';
 import { resolveBranchScope, assertBranchAccess, isCompanyWide, BranchScopeError } from '../utils/branch-scope';
+import { buildPagination, parsePagination, sendPaged } from '../utils/pagination';
+import { readSearchQuery } from '../utils/sales-list-query';
 import { CateringFiscalService } from '../services/catering-fiscal.service';
 import {
     CateringContractService,
@@ -54,6 +56,12 @@ export class CateringController {
                 startDate,
                 endDate,
             };
+
+            const pg = parsePagination(req.query);
+            if (pg) {
+                const { items, total, counts } = await CateringService.getEventsPaged(companyId, { ...filters, q: readSearchQuery(req.query) }, pg);
+                return sendPaged(res, items, buildPagination(pg.page, pg.limit, total), { counts });
+            }
 
             const events = await CateringService.getAllEvents(companyId, filters);
             res.json({ success: true, data: events });

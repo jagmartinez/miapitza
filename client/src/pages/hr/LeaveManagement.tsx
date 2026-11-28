@@ -1,5 +1,5 @@
 import { formatHrNumber } from '../../utils/hrDisplay';
-import { useCallback, useEffect, useState, useId } from 'react';
+import { useCallback, useEffect, useMemo, useState, useId } from 'react';
 import { Tags,
   AlertTriangle,
   CalendarDays,
@@ -18,7 +18,8 @@ import { AppSelect, Button, Checkbox, DataTable, DateInput, EmptyState, Field, F
 import HrLoading from '../../components/hr/HrLoading';
 import HrModalFormShell, { HrModalFooterSlot } from '../../components/hr/HrModalFormShell';
 import LeaveCalendarGrid from '../../components/hr/LeaveCalendarGrid';
-import { collectAllPages } from '../../components/hr/collectAllPages';
+import { hrCount, hrPaged, useHrCounts } from '../../components/hr/hrPaged';
+import { usePagedQuery } from '../../hooks/usePagedQuery';
 import LeaveRequestForm from '../../components/hr/LeaveRequestForm';
 import OnlineOnlyNotice from '../../components/hr/OnlineOnlyNotice';
 import useWorkforceOnline from '../../components/hr/useWorkforceOnline';
@@ -100,10 +101,9 @@ export default function LeaveManagement() {
   const [userId, setUserId] = useState('');
   const [lookups, setLookups] = useState<HrOrganizationCatalogs>(EMPTY_LOOKUPS);
   const [leaveTypes, setLeaveTypes] = useState<HrLeaveType[]>([]);
-  const [requests, setRequests] = useState<HrLeaveRequest[]>([]);
   const [calendar, setCalendar] = useState<HrLeaveCalendarEntry[]>([]);
-  const [balances, setBalances] = useState<HrVacationBalance[]>([]);
-  const [ledger, setLedger] = useState<HrVacationLedgerEntry[]>([]);
+  // Saldos del empleado elegido en el ajuste (no dependen de la página visible de Saldos).
+  const [adjustmentBalances, setAdjustmentBalances] = useState<HrVacationBalance[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -127,44 +127,82 @@ export default function LeaveManagement() {
   // The Calendario tab can be read as a list or as an employee × day grid.
   const [calendarView, setCalendarView] = useState<'grid' | 'list'>('grid');
   const showCalendarGrid = activeTable === 'CALENDAR' && calendarView === 'grid';
+  // Solo Calendario y Tipos dependen de load(); las tablas paginadas muestran su propio estado de carga/error.
+  const needsCatalog = activeTable === 'CALENDAR' || activeTable === 'TYPES';
+  const catalogReady = !needsCatalog || (!loading && !error);
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  // Catálogos y calendario (el calendario no pagina: la cuadrícula necesita el rango completo).
+  const load = useCallback(async (silent = false) => {
+    // silent: recarga tras una mutación sin desmontar lo que ya está en pantalla.
+    if (!silent) setLoading(true);
     setError(null);
     const filters = { dateFrom, dateTo, userId: userId ? Number(userId) : undefined };
     try {
-      const [
-        organization,
-        typesResult,
-        requestResult,
-        calendarResult,
-        balanceResult,
-        ledgerResult,
-      ] = await Promise.all([
+      const [organization, typesResult, calendarResult] = await Promise.all([
         hrClient.getOrganization(),
         workforceClient.getLeaveTypes(),
-        collectAllPages((page) => workforceClient.getLeaveRequests({ ...filters, page, limit: 100 })),
         workforceClient.getLeaveCalendar(filters),
-        collectAllPages((page) => workforceClient.getVacationBalances({ ...filters, page, limit: 100 })),
-        collectAllPages((page) => workforceClient.getVacationLedger({ ...filters, page, limit: 100 })),
       ]);
       setLookups(organization);
       setLeaveTypes(typesResult);
-      setRequests(requestResult);
       setCalendar(calendarResult);
-      setBalances(balanceResult);
-      setLedger(ledgerResult);
     } catch (loadError) {
       setLeaveTypes([]);
-      setRequests([]);
       setCalendar([]);
-      setBalances([]);
-      setLedger([]);
       setError(getWorkforceErrorMessage(loadError, 'No fue posible cargar permisos y vacaciones.'));
     } finally {
       setLoading(false);
     }
   }, [dateFrom, dateTo, userId]);
+
+  // Solicitudes, saldos y movimientos paginan y filtran en el servidor; solo se consulta la pestaña visible.
+  const listFilters = useMemo(
+    () => ({ dateFrom, dateTo, userId: userId ? Number(userId) : undefined }),
+    [dateFrom, dateTo, userId]
+  );
+  const requestList = usePagedQuery<HrLeaveRequest>(
+    (p) => workforceClient.getLeaveRequests({ ...listFilters, page: p.page, limit: p.limit }).then(hrPaged),
+    { filters: listFilters, enabled: activeTable === 'REQUESTS' },
+  );
+  const balanceList = usePagedQuery<HrVacationBalance>(
+    (p) => workforceClient.getVacationBalances({ ...listFilters, page: p.page, limit: p.limit }).then(hrPaged),
+    { filters: listFilters, enabled: activeTable === 'BALANCES' },
+  );
+  const ledgerList = usePagedQuery<HrVacationLedgerEntry>(
+    (p) => workforceClient.getVacationLedger({ ...listFilters, page: p.page, limit: p.limit }).then(hrPaged),
+    { filters: listFilters, enabled: activeTable === 'HISTORY' },
+  );
+  const [countsTick, setCountsTick] = useState(0);
+  const counts = useHrCounts(
+    {
+      REQUESTS: () => hrCount((q) => workforceClient.getLeaveRequests({ ...listFilters, status: 'PENDING', ...q })),
+      BALANCES: () => hrCount((q) => workforceClient.getVacationBalances({ ...listFilters, ...q })),
+      HISTORY: () => hrCount((q) => workforceClient.getVacationLedger({ ...listFilters, ...q })),
+    },
+    JSON.stringify(listFilters),
+    countsTick
+  );
+
+  const refresh = async () => {
+    if (activeTable === 'REQUESTS') requestList.reload();
+    else if (activeTable === 'BALANCES') balanceList.reload();
+    else if (activeTable === 'HISTORY') ledgerList.reload();
+    setCountsTick((tick) => tick + 1);
+    await load(true);
+  };
+
+  useEffect(() => {
+    if (panel !== 'adjustment' || !adjustment.userId) {
+      setAdjustmentBalances([]);
+      return;
+    }
+    let cancelled = false;
+    workforceClient.getVacationBalances({ userId: Number(adjustment.userId), page: 1, limit: 100 }).then(
+      (result) => { if (!cancelled) setAdjustmentBalances(result.items); },
+      () => { if (!cancelled) setAdjustmentBalances([]); }
+    );
+    return () => { cancelled = true; };
+  }, [panel, adjustment.userId]);
 
   useEffect(() => {
     void load();
@@ -181,7 +219,7 @@ export default function LeaveManagement() {
       await workforceClient.createLeaveRequest(payload);
       showSuccess('Borrador creado. Debe enviarse y luego decidirse; no hay autoaprobación.');
       setPanel(null);
-      await load();
+      await refresh();
     } catch (mutationError) {
       showError(getWorkforceErrorMessage(mutationError, 'No fue posible crear la solicitud.'));
     } finally {
@@ -194,7 +232,7 @@ export default function LeaveManagement() {
     try {
       await workforceClient.submitLeaveRequest(item.id);
       showSuccess('Solicitud enviada a aprobación.');
-      await load();
+      await refresh();
     } catch (mutationError) {
       showError(getWorkforceErrorMessage(mutationError, 'No fue posible enviar la solicitud.'));
     } finally {
@@ -222,7 +260,7 @@ export default function LeaveManagement() {
           : 'Solicitud cancelada con trazabilidad.'
       );
       setRequestAction(null);
-      await load();
+      await refresh();
     } catch (mutationError) {
       showError(getWorkforceErrorMessage(mutationError, 'No fue posible actualizar la solicitud.'));
     } finally {
@@ -257,7 +295,7 @@ export default function LeaveManagement() {
       else await workforceClient.createLeaveType(typeForm);
       showSuccess(editingTypeId ? 'Tipo actualizado.' : 'Tipo de ausencia creado.');
       setPanel(null);
-      await load();
+      await refresh();
     } catch (mutationError) {
       showError(getWorkforceErrorMessage(mutationError, 'No fue posible guardar el tipo.'));
     } finally {
@@ -283,7 +321,7 @@ export default function LeaveManagement() {
       );
       showSuccess('Ajuste agregado al ledger; el saldo mostrado vendrá del servidor.');
       setPanel(null);
-      await load();
+      await refresh();
     } catch (mutationError) {
       showError(getWorkforceErrorMessage(mutationError, 'No fue posible registrar el ajuste.'));
     } finally {
@@ -329,16 +367,16 @@ export default function LeaveManagement() {
         active={activeTable}
         onChange={(id) => setActiveTable(id as LeaveTable)}
         tabs={([
-          ['REQUESTS', 'Solicitudes', requests.filter((item) => item.status === 'PENDING').length],
-          ['CALENDAR', 'Calendario', calendar.length],
-          ['BALANCES', 'Saldos', balances.length],
-          ['TYPES', 'Tipos de ausencia', leaveTypes.length],
-          ['HISTORY', 'Movimientos', ledger.length],
-        ] as Array<[LeaveTable, string, number]>).map(([id, label, badge]) => ({ id, label, badge: loading || error ? undefined : badge }))}
+          ['REQUESTS', 'Solicitudes', counts.REQUESTS],
+          ['CALENDAR', 'Calendario', loading || error ? undefined : calendar.length],
+          ['BALANCES', 'Saldos', counts.BALANCES],
+          ['TYPES', 'Tipos de ausencia', loading || error ? undefined : leaveTypes.length],
+          ['HISTORY', 'Movimientos', counts.HISTORY],
+        ] as Array<[LeaveTable, string, number | undefined]>).map(([id, label, badge]) => ({ id, label, badge }))}
       />
 
       <TableToolbar
-        actions={<Button variant="ghost" icon={RefreshCw} onClick={() => void load()}>Actualizar</Button>}
+        actions={<Button variant="ghost" icon={RefreshCw} onClick={() => void refresh()}>Actualizar</Button>}
       >
         <DateInput aria-label="Desde" title="Desde" value={dateFrom} onChange={(event) => setDateFrom(event.target.value)} />
         <DateInput aria-label="Hasta" title="Hasta" min={dateFrom} value={dateTo} onChange={(event) => setDateTo(event.target.value)} />
@@ -354,9 +392,9 @@ export default function LeaveManagement() {
         />
       </TableToolbar>
 
-      {loading && <HrLoading text="Cargando permisos y vacaciones…" />}
-      {!loading && error && <LoadErrorState message={error} onRetry={() => void load()} />}
-      {!loading && !error && showCalendarGrid && (
+      {needsCatalog && loading && <HrLoading text="Cargando permisos y vacaciones…" />}
+      {needsCatalog && !loading && error && <LoadErrorState message={error} onRetry={() => void load()} />}
+      {catalogReady && showCalendarGrid && (
         <section className={form.frame} id={`leave-panel-${activeTable.toLowerCase()}`} role="tabpanel" aria-label="Calendario de ausencias">
           <LeaveCalendarGrid
             entries={calendar}
@@ -366,14 +404,13 @@ export default function LeaveManagement() {
           />
         </section>
       )}
-      {!loading && !error && !showCalendarGrid && (
+      {catalogReady && !showCalendarGrid && (
         <div className={form.stack} role="tabpanel" id={`leave-panel-${activeTable.toLowerCase()}`} aria-label="Administración de permisos y vacaciones">
             {activeTable === 'REQUESTS' && (
               <DataTable
                 ariaLabel="Solicitudes de permisos y vacaciones"
-                rows={requests}
+                {...requestList.tableProps}
                 rowKey={(item) => item.id}
-                pagination={{ mode: 'client' }}
                 rowTone={(item) => (focusedRequestId === item.id ? 'primary' : undefined)}
                 empty={<EmptyState title="No hay solicitudes en este periodo" description="Puedes registrar una solicitud en nombre de un empleado." action={<Button variant="primary" onClick={() => setPanel('request')} disabled={!online} aria-label="Crear ausencia" icon={Plus}>Nueva solicitud</Button>} />}
                 columns={[
@@ -410,9 +447,8 @@ export default function LeaveManagement() {
             {activeTable === 'BALANCES' && (
               <DataTable
                 ariaLabel="Saldos disponibles por empleado"
-                rows={balances}
+                {...balanceList.tableProps}
                 rowKey={(balance) => balance.id}
-                pagination={{ mode: 'client' }}
                 empty={<EmptyState title="No hay saldos configurados" description="Registra un ajuste inicial para comenzar el control." action={<Button variant="primary" onClick={() => setPanel('adjustment')} disabled={!online}>Registrar ajuste</Button>} />}
                 columns={[
                   { key: 'c0', header: 'Empleado', render: (balance) => <strong>{balance.user?.name ?? `Usuario #${balance.userId}`}</strong> },
@@ -451,9 +487,8 @@ export default function LeaveManagement() {
             {activeTable === 'HISTORY' && (
               <DataTable
                 ariaLabel="Movimientos de saldos"
-                rows={ledger}
+                {...ledgerList.tableProps}
                 rowKey={(entry) => entry.id}
-                pagination={{ mode: 'client' }}
                 empty={<EmptyState title="No hay movimientos" description="Los devengos, usos y ajustes aparecerán aquí." action={<Button variant="ghost" onClick={() => setPanel('adjustment')} disabled={!online}>Registrar ajuste</Button>} />}
                 columns={[
                   { key: 'c0', header: 'Fecha', type: 'date', render: (entry) => <>{dateLabel(entry.effectiveDate)}</> },
@@ -639,7 +674,7 @@ export default function LeaveManagement() {
               <AppSelect<string> inputId={`${fid}-saldo-objetivo`}
                 options={[
                   { value: '', label: 'Resolver en servidor' },
-                  ...balances
+                  ...adjustmentBalances
                     .filter((balance) => String(balance.userId) === adjustment.userId)
                     .map((balance) => ({
                       value: String(balance.id),
@@ -648,7 +683,7 @@ export default function LeaveManagement() {
                 ]}
                 value={adjustment.balanceId}
                 onChange={(next) => {
-                  const balance = balances.find((item) => String(item.id) === (next ?? ''));
+                  const balance = adjustmentBalances.find((item) => String(item.id) === (next ?? ''));
                   setAdjustment((current) => ({
                     ...current,
                     balanceId: next ?? '',

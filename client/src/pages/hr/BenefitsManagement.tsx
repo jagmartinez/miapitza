@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { formatHrMoney } from '../../utils/hrDisplay';
 import { Eye, Plus, RefreshCw, Search } from 'lucide-react';
 import {
-  AppSelect, Button, DataTable, EmptyState, FormSection, FullScreenModal, IconButton, Input, LoadErrorState, PageContent, PageHeader,
+  AppSelect, Button, DataTable, EmptyState, FormSection, FullScreenModal, IconButton, Input, PageContent, PageHeader,
   TableToolbar, Tabs,
 } from '@/ui';
 import { HrModalFooterSlot } from '../../components/hr/HrModalFormShell';
@@ -10,7 +10,8 @@ import HrLoading from '../../components/hr/HrLoading';
 import BenefitsOnlineNotice from '../../components/hr/BenefitsOnlineNotice';
 import BenefitsStatusPill from '../../components/hr/BenefitsStatusPill';
 import BenefitsTransitionForm from '../../components/hr/BenefitsTransitionForm';
-import { collectAllPages } from '../../components/hr/collectAllPages';
+import { hrCount, hrPaged, useHrCounts } from '../../components/hr/hrPaged';
+import { usePagedQuery } from '../../hooks/usePagedQuery';
 import BenefitsGovernance, { type BenefitsGovernanceSection } from './BenefitsGovernance';
 import DeductionForm from '../../components/hr/DeductionForm';
 import LoanRequestForm from '../../components/hr/LoanRequestForm';
@@ -81,6 +82,7 @@ type Transition =
   | { resource: 'LOAN'; item: HrLoan; action: HrLoanAction }
   | { resource: 'DEDUCTION'; item: HrDeduction; action: HrDeductionAction };
 type CreatePanel = 'TRAVEL' | 'LOAN' | 'DEDUCTION' | 'EXPENSE' | null;
+type BenefitRow = HrTravelRequest | HrLoan | HrDeduction;
 
 const EMPTY_ORGANIZATION: HrOrganizationCatalogs = {
   departments: [],
@@ -135,54 +137,60 @@ export default function BenefitsManagement() {
   const [tab, setTab] = useState<Tab>('TRAVEL');
   const governanceCreateRef = useRef<(() => void) | null>(null);
   const [organization, setOrganization] = useState<HrOrganizationCatalogs>(EMPTY_ORGANIZATION);
-  const [travel, setTravel] = useState<HrTravelRequest[]>([]);
-  const [loans, setLoans] = useState<HrLoan[]>([]);
-  const [deductions, setDeductions] = useState<HrDeduction[]>([]);
   const [status, setStatus] = useState('');
-  const [search, setSearch] = useState('');
-  const [loading, setLoading] = useState(true);
   const [detailLoading, setDetailLoading] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<Selected | null>(null);
   const [createPanel, setCreatePanel] = useState<CreatePanel>(null);
   const expenseOperationKey = useRef<string | null>(null);
   const [transition, setTransition] = useState<Transition | null>(null);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const filters = { status: status || undefined, limit: 100 };
-      const [org, travelItems, loanItems, deductionItems] = await Promise.all([
-        hrClient.getOrganization(),
-        collectAllPages((page) => benefitsClient.getTravelRequests({ ...filters, page })),
-        collectAllPages((page) => benefitsClient.getLoans({ ...filters, page })),
-        collectAllPages((page) => benefitsClient.getDeductions({ ...filters, page })),
-      ]);
-      setOrganization(org);
-      setTravel(travelItems);
-      setLoans(loanItems);
-      setDeductions(deductionItems);
-    } catch (loadError) {
-      setTravel([]);
-      setLoans([]);
-      setDeductions([]);
-      setError(
-        getBenefitsErrorMessage(
-          loadError,
-          'No fue posible cargar viáticos, préstamos y deducciones.'
-        )
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, [status]);
+  // Viáticos, préstamos y deducciones paginan, buscan y filtran por estado en el servidor;
+  // solo se consulta la pestaña visible.
+  const listFilters = { status: status || undefined };
+  const travelList = usePagedQuery<BenefitRow>(
+    (p) => benefitsClient.getTravelRequests({ ...listFilters, search: p.q, page: p.page, limit: p.limit }).then(hrPaged),
+    { filters: listFilters, enabled: tab === 'TRAVEL' },
+  );
+  const loanList = usePagedQuery<BenefitRow>(
+    (p) => benefitsClient.getLoans({ ...listFilters, search: p.q, page: p.page, limit: p.limit }).then(hrPaged),
+    { filters: listFilters, enabled: tab === 'LOAN' },
+  );
+  const deductionList = usePagedQuery<BenefitRow>(
+    (p) => benefitsClient.getDeductions({ ...listFilters, search: p.q, page: p.page, limit: p.limit }).then(hrPaged),
+    { filters: listFilters, enabled: tab === 'DEDUCTION' },
+  );
+  const activeList = tab === 'LOAN' ? loanList : tab === 'DEDUCTION' ? deductionList : travelList;
+  const search = activeList.search;
+  const setSearch = activeList.setSearch;
+
+  // Contadores de pestañas: total de registros por recurso según el servidor.
+  const [countsTick, setCountsTick] = useState(0);
+  const counts = useHrCounts(
+    {
+      TRAVEL: () => hrCount((q) => benefitsClient.getTravelRequests({ ...listFilters, ...q })),
+      LOAN: () => hrCount((q) => benefitsClient.getLoans({ ...listFilters, ...q })),
+      DEDUCTION: () => hrCount((q) => benefitsClient.getDeductions({ ...listFilters, ...q })),
+    },
+    JSON.stringify(listFilters),
+    countsTick
+  );
+
+  const refresh = () => {
+    activeList.reload();
+    setCountsTick((tick) => tick + 1);
+  };
 
   useEffect(() => {
-    void load();
-  }, [load]);
-
+    let cancelled = false;
+    hrClient.getOrganization().then(
+      (org) => { if (!cancelled) setOrganization(org); },
+      (loadError: unknown) => {
+        if (!cancelled) showError(getBenefitsErrorMessage(loadError, 'No fue posible cargar empleados y sucursales.'));
+      }
+    );
+    return () => { cancelled = true; };
+  }, [showError]);
 
   const openDetail = async (selection: Selected) => {
     setDetailLoading(true);
@@ -209,7 +217,7 @@ export default function BenefitsManagement() {
   };
 
   const refreshSelected = async (selection: Selected) => {
-    await load();
+    refresh();
     await openDetail(selection);
   };
 
@@ -351,20 +359,6 @@ export default function BenefitsManagement() {
     }
   };
 
-  const cards = tab === 'TRAVEL' ? travel : tab === 'LOAN' ? loans : deductions;
-  const filteredCards = useMemo(() => {
-    const term = search.trim().toLocaleLowerCase('es-NI');
-    if (!term) return cards;
-    return cards.filter((entry) => {
-      const item = entry as HrTravelRequest | HrLoan | HrDeduction;
-      const detail = tab === 'TRAVEL'
-        ? `${(item as HrTravelRequest).destination} ${(item as HrTravelRequest).departureDate}`
-        : tab === 'LOAN'
-          ? (item as HrLoan).purpose
-          : `${(item as HrDeduction).name} ${(item as HrDeduction).effectiveFrom}`;
-      return `${item.code} ${item.user?.name ?? ''} ${detail}`.toLocaleLowerCase('es-NI').includes(term);
-    });
-  }, [cards, search, tab]);
   const internalUsers = (organization.users ?? []).filter(
     (user) => user.accountType === 'INTERNAL' && Boolean(user.employeeId ?? user.employee?.id)
   );
@@ -381,9 +375,9 @@ export default function BenefitsManagement() {
       active={tab}
       onChange={(id) => selectTab(id as Tab)}
       tabs={[
-        { id: 'TRAVEL', label: 'Viáticos', badge: travel.length },
-        { id: 'LOAN', label: 'Préstamos', badge: loans.length },
-        { id: 'DEDUCTION', label: 'Deducciones', badge: deductions.length },
+        { id: 'TRAVEL', label: 'Viáticos', badge: counts.TRAVEL },
+        { id: 'LOAN', label: 'Préstamos', badge: counts.LOAN },
+        { id: 'DEDUCTION', label: 'Deducciones', badge: counts.DEDUCTION },
         { id: 'SETTLEMENTS', label: 'Liquidaciones' },
         { id: 'POLICIES', label: 'Políticas' },
       ]}
@@ -423,19 +417,14 @@ export default function BenefitsManagement() {
       />
       <BenefitsOnlineNotice online={online} />
       {tabsBar}
-      {!loading && error ? (
-        <LoadErrorState message={error} onRetry={() => void load()} />
-      ) : (
         <div id={activePanelId} role="tabpanel" aria-label={tab === 'TRAVEL' ? 'Viáticos' : tab === 'LOAN' ? 'Préstamos' : 'Deducciones'}>
           <DataTable
-            ariaLabel={`${tab === 'TRAVEL' ? 'Viáticos' : tab === 'LOAN' ? 'Préstamos' : 'Deducciones'}: ${filteredCards.length} registros`}
-            rows={filteredCards}
+            ariaLabel={`${tab === 'TRAVEL' ? 'Viáticos' : tab === 'LOAN' ? 'Préstamos' : 'Deducciones'}: ${activeList.total} registros`}
+            {...activeList.tableProps}
             rowKey={(entry) => `${tab}-${entry.id}`}
-            loading={loading}
-            pagination={{ mode: 'client' }}
             onRowClick={(entry) => void openDetail({ resource: tab, item: entry } as Selected)}
             toolbar={(
-              <TableToolbar actions={<Button variant="ghost" icon={RefreshCw} onClick={() => void load()} disabled={loading || !online}>Actualizar</Button>}>
+              <TableToolbar actions={<Button variant="ghost" icon={RefreshCw} onClick={refresh} disabled={activeList.loading || !online}>Actualizar</Button>}>
                 <Input
                   type="search"
                   aria-label="Buscar por código, empleado o detalle"
@@ -492,7 +481,6 @@ export default function BenefitsManagement() {
             ]}
           />
         </div>
-      )}
 
       <FullScreenModal
         isOpen={Boolean(selected) || detailLoading}

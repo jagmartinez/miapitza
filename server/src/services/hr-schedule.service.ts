@@ -15,6 +15,11 @@ const SCHEDULE_STATUSES = ['DRAFT', 'PUBLISHED', 'SUPERSEDED', 'CANCELLED'] as c
 const SWAP_STATUSES = ['PENDING', 'ACCEPTED', 'APPROVED', 'REJECTED', 'CANCELLED'] as const;
 const DEFAULT_SHIFT_TEMPLATE_COLOR = '#3B82F6';
 const GENERATED_SHIFT_TEMPLATE_CODE_ATTEMPTS = 3;
+const ROSTER_MAX_PAGE_SIZE = 100;
+const SEED_CREATE_CHUNK = 1000;
+const COPY_BATCH_SIZE = 1000;
+/** Large weeks (thousands of shifts) need more than Prisma's 5s interactive default. */
+const LARGE_TRANSACTION_OPTIONS = { timeout: 120_000, maxWait: 10_000 };
 
 type ScheduleStatusValue = typeof SCHEDULE_STATUSES[number];
 
@@ -252,12 +257,16 @@ function isPrismaConflict(error: unknown, code: string): boolean {
     return error instanceof Prisma.PrismaClientKnownRequestError && error.code === code;
 }
 
-async function serializableTransaction<T>(operation: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
-    const maxAttempts = 3;
+async function serializableTransaction<T>(
+    operation: (tx: Prisma.TransactionClient) => Promise<T>,
+    options: { timeout?: number; maxWait?: number; maxAttempts?: number } = {},
+): Promise<T> {
+    const { maxAttempts = 3, ...transactionOptions } = options;
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
         try {
             return await prisma.$transaction(operation, {
                 isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
+                ...transactionOptions,
             });
         } catch (error) {
             if (!isPrismaConflict(error, 'P2034')) throw error;
@@ -603,69 +612,143 @@ interface NormalizedScheduledShift {
     status: 'SCHEDULED' | 'CANCELLED';
 }
 
-export class WeeklyScheduleService {
-    static async listLookups(companyId: number, weekStart: string, scopeBranchId?: number) {
-        const week = parseWeekStart(weekStart);
-        const weekEnd = parseDateKey(addDateKey(week.key, 6), 'weekEnd').date;
-        const activeAssignment = {
-            effectiveFrom: { lte: weekEnd },
-            OR: [{ effectiveTo: null }, { effectiveTo: { gte: week.date } }],
-            ...(scopeBranchId ? { branchId: scopeBranchId } : {}),
-        };
-        const operationalBranchAccess = scopeBranchId ? {
-            OR: [
+type BranchAssignmentWindow = {
+    effectiveFrom: { lte: Date };
+    OR: Array<{ effectiveTo: null } | { effectiveTo: { gte: Date } }>;
+    branchId?: number;
+};
+
+/** Employee branch assignments that overlap the week (optionally limited to the scoped branch). */
+function weekAssignmentWindow(week: { key: string; date: Date }, scopeBranchId?: number): BranchAssignmentWindow {
+    const weekEnd = parseDateKey(addDateKey(week.key, 6), 'weekEnd').date;
+    return {
+        effectiveFrom: { lte: weekEnd },
+        OR: [{ effectiveTo: null }, { effectiveTo: { gte: week.date } }],
+        ...(scopeBranchId ? { branchId: scopeBranchId } : {}),
+    };
+}
+
+/**
+ * Active internal users with an active employee assigned during the week.
+ * Every OR lives inside AND so scope, branch and search filters never
+ * overwrite each other.
+ */
+function eligibleScheduleUserWhere(
+    activeAssignment: BranchAssignmentWindow,
+    scopeBranchId?: number,
+    branchId?: number,
+    jobPositionId?: number,
+): Prisma.UserWhereInput {
+    return {
+        status: 'ACTIVE',
+        accountType: 'INTERNAL',
+        AND: [
+            ...(scopeBranchId ? [{ OR: [
                 { branchId: scopeBranchId },
                 { allowedBranches: { some: { branchId: scopeBranchId } } },
-            ],
-        } : {};
+            ] }] : []),
+            ...(branchId ? [{ OR: [
+                { branchId },
+                { allowedBranches: { some: { branchId } } },
+                { employee: { is: { branchAssignments: { some: { ...activeAssignment, branchId } } } } },
+            ] }] : []),
+        ],
+        employee: {
+            is: {
+                status: 'ACTIVE',
+                branchAssignments: { some: activeAssignment },
+                ...(jobPositionId ? { jobPositionId } : {}),
+            },
+        },
+    };
+}
+
+/** Name / username / employee code search; case and accents follow the MySQL column collation. */
+function userSearchWhere(value?: string): Prisma.UserWhereInput | null {
+    const q = value?.trim().slice(0, 100);
+    if (!q) return null;
+    return { OR: [
+        { name: { contains: q } },
+        { username: { contains: q } },
+        { employee: { is: { employeeCode: { contains: q } } } },
+    ] };
+}
+
+function scheduleUserSelect(activeAssignment: BranchAssignmentWindow) {
+    return {
+        id: true, name: true, username: true, status: true, accountType: true, branchId: true,
+        branch: { select: { id: true, name: true, code: true, status: true } },
+        allowedBranches: { select: { branch: { select: { id: true, name: true, code: true, status: true } } } },
+        employee: {
+            select: {
+                id: true, employeeCode: true, status: true, jobPositionId: true,
+                branchAssignments: {
+                    where: activeAssignment,
+                    select: { branchId: true, isPrimary: true, effectiveFrom: true, effectiveTo: true },
+                },
+            },
+        },
+    } satisfies Prisma.UserSelect;
+}
+
+/** Opt-in pagination: without page/pageSize everything is returned (pageSize = total). */
+function pageWindow(
+    pageInput: number | undefined,
+    pageSizeInput: number | undefined,
+    total: number,
+): { page: number; pageSize: number; query: { skip?: number; take?: number } } {
+    if (pageInput === undefined && pageSizeInput === undefined) {
+        return { page: 1, pageSize: total, query: {} };
+    }
+    const pageSize = Math.min(Math.max(Math.trunc(pageSizeInput || 50), 1), ROSTER_MAX_PAGE_SIZE);
+    const lastPage = Math.max(1, Math.ceil(total / pageSize));
+    const page = Math.min(Math.max(Math.trunc(pageInput || 1), 1), lastPage);
+    return { page, pageSize, query: { skip: (page - 1) * pageSize, take: pageSize } };
+}
+
+/**
+ * Serializable publication: timeout grows with the week size (bounded) and large weeks are
+ * not retried, so a conflict surfaces as 409 instead of holding locks for several minutes.
+ */
+function publicationTransactionOptions(shiftCount: number) {
+    return {
+        timeout: Math.min(Math.max(15_000, 10_000 + shiftCount * 3), 120_000),
+        maxWait: 10_000,
+        maxAttempts: shiftCount > 2_000 ? 1 : 3,
+    };
+}
+
+function localTimeKey(instant: Date, timeZone: string): string {
+    const parts = getZonedParts(instant, timeZone);
+    return `${String(parts.hour).padStart(2, '0')}:${String(parts.minute).padStart(2, '0')}`;
+}
+
+interface PublicationView {
+    id: number;
+    companyId: number;
+    status: ScheduleStatusValue;
+    revision: number;
+    version: number;
+    weekStart: Date;
+    supersedesScheduleId: number | null;
+    shifts: Array<{
+        id: number; userId: number; branchId: number; shiftTemplateId: number | null; startAt: Date; endAt: Date;
+        status: 'SCHEDULED' | 'CANCELLED'; timezoneSnapshot: string;
+    }>;
+}
+
+export class WeeklyScheduleService {
+    static async listLookups(companyId: number, weekStart: string, scopeBranchId?: number, options: { includeUsers?: boolean } = {}) {
+        const week = parseWeekStart(weekStart);
+        const activeAssignment = weekAssignmentWindow(week, scopeBranchId);
+        const includeUsers = options.includeUsers !== false;
 
         const [users, branches, positions] = await Promise.all([
-            prisma.user.findMany({
-                where: {
-                    companyId,
-                    status: 'ACTIVE',
-                    accountType: 'INTERNAL',
-                    ...operationalBranchAccess,
-                    employee: {
-                        is: {
-                            status: 'ACTIVE',
-                            branchAssignments: { some: activeAssignment },
-                        },
-                    },
-                },
-                select: {
-                    id: true,
-                    name: true,
-                    username: true,
-                    status: true,
-                    accountType: true,
-                    branchId: true,
-                    branch: { select: { id: true, name: true, code: true, status: true } },
-                    allowedBranches: {
-                        select: {
-                            branch: { select: { id: true, name: true, code: true, status: true } },
-                        },
-                    },
-                    employee: {
-                        select: {
-                            id: true,
-                            employeeCode: true,
-                            status: true,
-                            jobPositionId: true,
-                            branchAssignments: {
-                                where: activeAssignment,
-                                select: {
-                                    branchId: true,
-                                    isPrimary: true,
-                                    effectiveFrom: true,
-                                    effectiveTo: true,
-                                },
-                            },
-                        },
-                    },
-                },
+            includeUsers ? prisma.user.findMany({
+                where: { companyId, ...eligibleScheduleUserWhere(activeAssignment, scopeBranchId) },
+                select: scheduleUserSelect(activeAssignment),
                 orderBy: [{ name: 'asc' }, { id: 'asc' }],
-            }),
+            }) : Promise.resolve([]),
             prisma.branch.findMany({
                 where: {
                     companyId,
@@ -683,6 +766,302 @@ export class WeeklyScheduleService {
         ]);
 
         return { users, branches, positions };
+    }
+
+    /**
+     * Searchable picker of schedulable employees for the shift form (same
+     * eligibility as the lookups). Pagination is opt-in (page/pageSize).
+     */
+    static async listLookupUsers(companyId: number, filters: {
+        weekStart: string; branchId?: number; jobPositionId?: number; q?: string; page?: number; pageSize?: number;
+    }, scopeBranchId?: number) {
+        const week = parseWeekStart(filters.weekStart);
+        const activeAssignment = weekAssignmentWindow(week, scopeBranchId);
+        const searchWhere = userSearchWhere(filters.q);
+        const where: Prisma.UserWhereInput = {
+            companyId,
+            AND: [
+                eligibleScheduleUserWhere(activeAssignment, scopeBranchId, filters.branchId, filters.jobPositionId),
+                ...(searchWhere ? [searchWhere] : []),
+            ],
+        };
+        const total = await prisma.user.count({ where });
+        const window = pageWindow(filters.page, filters.pageSize, total);
+        const users = await prisma.user.findMany({
+            where,
+            select: scheduleUserSelect(activeAssignment),
+            orderBy: [{ name: 'asc' }, { id: 'asc' }],
+            ...window.query,
+        });
+        return { users, total, page: window.page, pageSize: window.pageSize };
+    }
+
+    /**
+     * Paged roster for the weekly planner. Rows are employees (eligible for the
+     * week, plus anyone holding a shift in the primary schedule) ordered by
+     * name; shifts are returned only for the requested page. Pagination is
+     * opt-in: without page/pageSize every matching employee is returned.
+     */
+    static async listRoster(companyId: number, filters: {
+        weekStart: string; branchId?: number; jobPositionId?: number; q?: string;
+        page?: number; pageSize?: number;
+    }, scopeBranchId?: number) {
+        const week = parseWeekStart(filters.weekStart);
+        const branchId = scopeBranchId || filters.branchId;
+        const jobPositionId = filters.jobPositionId;
+
+        const scheduleMeta = await prisma.weeklySchedule.findMany({
+            where: {
+                companyId, weekStart: week.date,
+                ...(scopeBranchId ? { shifts: { some: { branchId: scopeBranchId } } } : {}),
+            },
+            select: { id: true, status: true, version: true },
+            orderBy: [{ version: 'desc' }],
+        });
+        const primary = scheduleMeta.find((entry) => entry.status === 'DRAFT')
+            ?? scheduleMeta.find((entry) => entry.status === 'PUBLISHED')
+            ?? scheduleMeta.find((entry) => entry.status === 'CANCELLED' || entry.status === 'SUPERSEDED')
+            ?? null;
+        const shiftFilter: Prisma.ScheduledShiftWhereInput = {
+            ...(branchId ? { branchId } : {}),
+            ...(jobPositionId ? { jobPositionId } : {}),
+        };
+        const lightShifts = primary ? await prisma.scheduledShift.findMany({
+            where: { companyId, scheduleId: primary.id, ...shiftFilter },
+            select: {
+                userId: true, startAt: true, endAt: true, timezoneSnapshot: true,
+                shiftTemplateId: true, templateNameSnapshot: true, templateColorSnapshot: true,
+                shiftTemplate: { select: { name: true, color: true } },
+                assignmentOverride: { select: { assignedUserId: true } },
+            },
+        }) : [];
+        const shiftUserIds = Array.from(new Set(lightShifts.map(effectiveShiftUserId)));
+
+        const activeAssignment = weekAssignmentWindow(week, scopeBranchId);
+        const eligible = eligibleScheduleUserWhere(activeAssignment, scopeBranchId, filters.branchId, jobPositionId);
+        const searchWhere = userSearchWhere(filters.q);
+        const rosterWhere: Prisma.UserWhereInput = {
+            companyId,
+            AND: [
+                { OR: [eligible, ...(shiftUserIds.length ? [{ id: { in: shiftUserIds } }] : [])] },
+                ...(searchWhere ? [searchWhere] : []),
+            ],
+        };
+
+        const total = await prisma.user.count({ where: rosterWhere });
+        const window = pageWindow(filters.page, filters.pageSize, total);
+        const users = await prisma.user.findMany({
+            where: rosterWhere,
+            select: scheduleUserSelect(activeAssignment),
+            orderBy: [{ name: 'asc' }, { id: 'asc' }],
+            ...window.query,
+        });
+
+        // Distinct employees on shift per local day over the whole filtered set (search included).
+        let countedUsers: Set<number> | null = null;
+        if (searchWhere && shiftUserIds.length) {
+            const matching = await prisma.user.findMany({
+                where: { companyId, id: { in: shiftUserIds }, ...searchWhere },
+                select: { id: true },
+            });
+            countedUsers = new Set(matching.map((entry) => entry.id));
+        } else if (searchWhere) {
+            countedUsers = new Set();
+        }
+        const perDay = new Map<string, Set<number>>();
+        for (let offset = 0; offset < 7; offset += 1) perDay.set(addDateKey(week.key, offset), new Set());
+        for (const shift of lightShifts) {
+            const userId = effectiveShiftUserId(shift);
+            if (countedUsers && !countedUsers.has(userId)) continue;
+            perDay.get(zonedDateKey(shift.startAt, shift.timezoneSnapshot))?.add(userId);
+        }
+        const dayCounts = Object.fromEntries(Array.from(perDay, ([day, set]) => [day, set.size]));
+
+        // Colour legend over the whole filtered week (not only the visible page).
+        const legend = new Map<string, {
+            shiftTemplateId: number | null; templateName: string | null; templateColor: string | null;
+            startTime: string; endTime: string;
+        }>();
+        for (const shift of lightShifts) {
+            if (countedUsers && !countedUsers.has(effectiveShiftUserId(shift))) continue;
+            const templateName = shift.templateNameSnapshot?.trim() || shift.shiftTemplate?.name?.trim() || null;
+            const templateColor = shift.templateColorSnapshot || shift.shiftTemplate?.color || null;
+            const startTime = localTimeKey(shift.startAt, shift.timezoneSnapshot);
+            const endTime = localTimeKey(shift.endAt, shift.timezoneSnapshot);
+            const key = `${shift.shiftTemplateId ?? 'custom'}|${templateName ?? ''}|${templateColor ?? ''}|${startTime}|${endTime}`;
+            if (!legend.has(key)) {
+                legend.set(key, { shiftTemplateId: shift.shiftTemplateId, templateName, templateColor, startTime, endTime });
+            }
+        }
+
+        const pageIds = users.map((user) => user.id);
+        const schedules = scheduleMeta.length ? await prisma.weeklySchedule.findMany({
+            where: { companyId, id: { in: scheduleMeta.map((entry) => entry.id) } },
+            include: {
+                ...scheduleInclude,
+                shifts: {
+                    ...scheduleInclude.shifts,
+                    where: {
+                        ...shiftFilter,
+                        OR: [
+                            { assignmentOverride: { is: { assignedUserId: { in: pageIds } } } },
+                            { userId: { in: pageIds }, assignmentOverride: { is: null } },
+                        ],
+                    },
+                },
+                acknowledgements: { ...scheduleInclude.acknowledgements, where: { userId: { in: pageIds } } },
+            },
+            orderBy: [{ weekStart: 'desc' }, { version: 'desc' }],
+        }) : [];
+
+        return {
+            users,
+            total,
+            page: window.page,
+            pageSize: window.pageSize,
+            primaryScheduleId: primary?.id ?? null,
+            schedules: schedules.map(mapSchedule),
+            dayCounts,
+            hasAnyShifts: lightShifts.length > 0,
+            legend: Array.from(legend.values()),
+            conflicts: [] as unknown[],
+        };
+    }
+
+    private static async loadDraftForShiftMutation(id: number, companyId: number, expectedRevisionInput: unknown) {
+        const expectedRevision = requiredNonNegativeInt(expectedRevisionInput, 'expectedRevision');
+        const schedule = await prisma.weeklySchedule.findFirst({
+            where: { id, companyId },
+            select: { id: true, status: true, revision: true, weekStart: true },
+        });
+        if (!schedule) throw new HrScheduleError('Agenda semanal no encontrada', 404);
+        if (schedule.status !== 'DRAFT') throw new HrScheduleError('Una agenda publicada es inmutable', 409);
+        if (schedule.revision !== expectedRevision) throw new HrScheduleError('La agenda fue modificada por otro usuario', 409);
+        return { schedule, expectedRevision, weekStart: schedule.weekStart.toISOString().slice(0, 10) };
+    }
+
+    private static async claimDraftRevision(tx: Prisma.TransactionClient, id: number, companyId: number, expectedRevision: number) {
+        const claimed = await tx.weeklySchedule.updateMany({
+            where: { id, companyId, status: 'DRAFT', revision: expectedRevision },
+            data: { revision: expectedRevision + 1 },
+        });
+        if (claimed.count !== 1) throw new HrScheduleError('La agenda fue modificada por otro usuario', 409);
+    }
+
+    private static async assertNoOverlapWithUserShifts(
+        tx: Prisma.TransactionClient,
+        scheduleId: number,
+        companyId: number,
+        shift: NormalizedScheduledShift,
+        excludeShiftId?: number,
+    ) {
+        const others = await tx.scheduledShift.findMany({
+            where: {
+                companyId, scheduleId,
+                ...(excludeShiftId ? { id: { not: excludeShiftId } } : {}),
+                OR: [
+                    { assignmentOverride: { is: { assignedUserId: shift.userId } } },
+                    { userId: shift.userId, assignmentOverride: { is: null } },
+                ],
+            },
+            select: {
+                id: true, userId: true, startAt: true, endAt: true, status: true,
+                assignmentOverride: { select: { assignedUserId: true } },
+            },
+        });
+        assertNoShiftOverlaps([
+            ...others.map((entry) => ({
+                id: entry.id, userId: effectiveShiftUserId(entry), startAt: entry.startAt, endAt: entry.endAt, status: entry.status,
+            })),
+            shift,
+        ]);
+    }
+
+    private static async mappedShift(tx: Prisma.TransactionClient, shiftId: number) {
+        const shift = await tx.scheduledShift.findUnique({ where: { id: shiftId }, include: scheduleInclude.shifts.include });
+        if (!shift) throw new HrScheduleError('Turno no encontrado', 404);
+        return mapSchedule({ shifts: [shift] }).shifts[0];
+    }
+
+    static async addDraftShift(
+        id: number,
+        companyId: number,
+        input: { expectedRevision?: unknown; shift?: ScheduledShiftInput },
+        actorUserId: number,
+        scopeBranchId?: number,
+    ) {
+        assertCompanyWideScheduleMutation(scopeBranchId);
+        const { expectedRevision, weekStart } = await this.loadDraftForShiftMutation(id, companyId, input.expectedRevision);
+        const [normalized] = await this.normalizeShifts(companyId, id, weekStart, [input.shift as ScheduledShiftInput], scopeBranchId);
+        return prisma.$transaction(async (tx) => {
+            await this.claimDraftRevision(tx, id, companyId, expectedRevision);
+            await this.assertNoOverlapWithUserShifts(tx, id, companyId, normalized);
+            const created = await tx.scheduledShift.create({ data: normalized, select: { id: true } });
+            await AuditLogService.log({
+                companyId, userId: actorUserId, entityType: 'WeeklySchedule', entityId: id,
+                action: 'UPDATE', details: { transition: 'ADD_SHIFT', shiftId: created.id, userId: normalized.userId, revision: expectedRevision + 1 },
+            }, tx);
+            return { scheduleId: id, revision: expectedRevision + 1, shift: await this.mappedShift(tx, created.id) };
+        });
+    }
+
+    static async updateDraftShift(
+        id: number,
+        shiftId: number,
+        companyId: number,
+        input: { expectedRevision?: unknown; shift?: ScheduledShiftInput },
+        actorUserId: number,
+        scopeBranchId?: number,
+    ) {
+        assertCompanyWideScheduleMutation(scopeBranchId);
+        const { expectedRevision, weekStart } = await this.loadDraftForShiftMutation(id, companyId, input.expectedRevision);
+        const [normalized] = await this.normalizeShifts(companyId, id, weekStart, [input.shift as ScheduledShiftInput], scopeBranchId);
+        return prisma.$transaction(async (tx) => {
+            await this.claimDraftRevision(tx, id, companyId, expectedRevision);
+            const existing = await tx.scheduledShift.findFirst({ where: { id: shiftId, scheduleId: id, companyId }, select: { id: true } });
+            if (!existing) throw new HrScheduleError('El turno ya no existe en el borrador', 404);
+            await this.assertNoOverlapWithUserShifts(tx, id, companyId, normalized, shiftId);
+            const data: Partial<NormalizedScheduledShift> = { ...normalized };
+            delete data.companyId;
+            delete data.scheduleId;
+            await tx.scheduledShift.update({ where: { id: shiftId }, data });
+            await AuditLogService.log({
+                companyId, userId: actorUserId, entityType: 'WeeklySchedule', entityId: id,
+                action: 'UPDATE', details: { transition: 'UPDATE_SHIFT', shiftId, userId: normalized.userId, revision: expectedRevision + 1 },
+            }, tx);
+            return { scheduleId: id, revision: expectedRevision + 1, shift: await this.mappedShift(tx, shiftId) };
+        });
+    }
+
+    static async deleteDraftShift(
+        id: number,
+        shiftId: number,
+        companyId: number,
+        expectedRevisionInput: unknown,
+        actorUserId: number,
+        scopeBranchId?: number,
+    ) {
+        assertCompanyWideScheduleMutation(scopeBranchId);
+        const { expectedRevision } = await this.loadDraftForShiftMutation(id, companyId, expectedRevisionInput);
+        return prisma.$transaction(async (tx) => {
+            await this.claimDraftRevision(tx, id, companyId, expectedRevision);
+            const existing = await tx.scheduledShift.findFirst({
+                where: { id: shiftId, scheduleId: id, companyId },
+                select: { userId: true, branchId: true, startAt: true, endAt: true },
+            });
+            if (!existing) throw new HrScheduleError('El turno ya no existe en el borrador', 404);
+            const removed = await tx.scheduledShift.deleteMany({ where: { id: shiftId, scheduleId: id, companyId } });
+            if (removed.count !== 1) throw new HrScheduleError('El turno ya no existe en el borrador', 404);
+            await AuditLogService.log({
+                companyId, userId: actorUserId, entityType: 'WeeklySchedule', entityId: id,
+                action: 'UPDATE', details: {
+                    transition: 'DELETE_SHIFT', shiftId, revision: expectedRevision + 1,
+                    shiftUserId: existing.userId, branchId: existing.branchId,
+                    startAt: existing.startAt.toISOString(), endAt: existing.endAt.toISOString(),
+                },
+            }, tx);
+            return { scheduleId: id, revision: expectedRevision + 1, shiftId };
+        });
     }
 
     static async list(companyId: number, filters: {
@@ -745,15 +1124,18 @@ export class WeeklyScheduleService {
     }
 
     static async createDraft(companyId: number, input: {
-        weekStart?: string; notes?: string | null; shifts?: ScheduledShiftInput[];
+        weekStart?: string; notes?: string | null; shifts?: ScheduledShiftInput[]; seedFromPublished?: boolean;
     }, actorUserId: number, scopeBranchId?: number) {
         assertCompanyWideScheduleMutation(scopeBranchId);
+        if (input.seedFromPublished === true) return this.createSeededDraft(companyId, input, actorUserId);
         const week = parseWeekStart(input.weekStart);
         const shifts = await this.normalizeShifts(companyId, 0, week.key, input.shifts || [], scopeBranchId);
-        const [latest, currentPublished] = await Promise.all([
+        const [latest, currentPublished, existingDraft] = await Promise.all([
             prisma.weeklySchedule.findFirst({ where: { companyId, weekStart: week.date }, orderBy: { version: 'desc' }, select: { version: true } }),
             prisma.weeklySchedule.findFirst({ where: { companyId, weekStart: week.date, status: 'PUBLISHED' }, select: { id: true } }),
+            prisma.weeklySchedule.findFirst({ where: { companyId, weekStart: week.date, status: 'DRAFT' }, select: { id: true } }),
         ]);
+        if (existingDraft) throw new HrScheduleError('Ya existe un borrador para esta semana; recargue antes de guardar', 409);
         const schedule = await prisma.$transaction(async (tx) => {
             const schedule = await tx.weeklySchedule.create({
                 data: {
@@ -777,15 +1159,83 @@ export class WeeklyScheduleService {
         return this.getById(schedule.id, companyId, scopeBranchId);
     }
 
+    /**
+     * Creates a new draft version server-side from the week's published
+     * schedule (rows copied as-is with the effective assignee) plus the given
+     * new shifts, so the client never ships the whole week. Returns metadata
+     * and the newly added shifts only.
+     */
+    private static async createSeededDraft(companyId: number, input: {
+        weekStart?: string; notes?: string | null; shifts?: ScheduledShiftInput[];
+    }, actorUserId: number) {
+        const week = parseWeekStart(input.weekStart);
+        const added = await this.normalizeShifts(companyId, 0, week.key, input.shifts || []);
+        const draft = await prisma.$transaction(async (tx) => {
+            const [existingDraft, latest, published] = await Promise.all([
+                tx.weeklySchedule.findFirst({ where: { companyId, weekStart: week.date, status: 'DRAFT' }, select: { id: true } }),
+                tx.weeklySchedule.findFirst({ where: { companyId, weekStart: week.date }, orderBy: { version: 'desc' }, select: { version: true } }),
+                tx.weeklySchedule.findFirst({ where: { companyId, weekStart: week.date, status: 'PUBLISHED' }, select: { id: true } }),
+            ]);
+            if (existingDraft) {
+                throw new HrScheduleError('Ya existe un borrador para esta semana; recargue antes de guardar', 409);
+            }
+            const seedRows = published ? await tx.scheduledShift.findMany({
+                where: { companyId, scheduleId: published.id },
+                select: {
+                    userId: true, branchId: true, jobPositionId: true, shiftTemplateId: true,
+                    templateNameSnapshot: true, templateColorSnapshot: true, startAt: true, endAt: true,
+                    timezoneSnapshot: true, breakMinutes: true, paidBreak: true, notes: true, status: true,
+                    assignmentOverride: { select: { assignedUserId: true } },
+                },
+                orderBy: [{ startAt: 'asc' }, { id: 'asc' }],
+            }) : [];
+            const seeded = seedRows.map(({ assignmentOverride, ...row }) => ({
+                ...row,
+                // The new version keeps the effective assignee (approved swaps stay applied).
+                userId: assignmentOverride?.assignedUserId ?? row.userId,
+            }));
+            assertNoShiftOverlaps([...seeded, ...added]);
+            const schedule = await tx.weeklySchedule.create({
+                data: {
+                    companyId, weekStart: week.date, version: (latest?.version || 0) + 1,
+                    supersedesScheduleId: published?.id || null,
+                    createdById: actorUserId,
+                    notes: optionalText(input.notes, 'notes'),
+                },
+            });
+            const rows = seeded.map((row) => ({ ...row, companyId, scheduleId: schedule.id }));
+            for (let index = 0; index < rows.length; index += SEED_CREATE_CHUNK) {
+                await tx.scheduledShift.createMany({ data: rows.slice(index, index + SEED_CREATE_CHUNK) });
+            }
+            const addedIds: number[] = [];
+            for (const shift of added) {
+                const created = await tx.scheduledShift.create({ data: { ...shift, scheduleId: schedule.id }, select: { id: true } });
+                addedIds.push(created.id);
+            }
+            await AuditLogService.log({
+                companyId, userId: actorUserId, entityType: 'WeeklySchedule', entityId: schedule.id,
+                action: 'CREATE', details: {
+                    weekStart: week.key, version: schedule.version, seededFrom: published?.id ?? null,
+                    seededShiftCount: seeded.length, shiftCount: seeded.length + added.length,
+                },
+            }, tx);
+            const shifts = [];
+            for (const shiftId of addedIds) shifts.push(await this.mappedShift(tx, shiftId));
+            return { ...schedule, shifts };
+        }, LARGE_TRANSACTION_OPTIONS);
+        return draft;
+    }
+
     private static async normalizeShifts(
         companyId: number,
         scheduleId: number,
         weekStart: string,
         shifts: ScheduledShiftInput[],
         scopeBranchId?: number,
+        maxShifts = 500,
     ): Promise<NormalizedScheduledShift[]> {
         if (!Array.isArray(shifts)) throw new HrScheduleError('shifts debe ser un arreglo');
-        if (shifts.length > 500) throw new HrScheduleError('Una agenda no puede contener más de 500 turnos');
+        if (shifts.length > maxShifts) throw new HrScheduleError(`Una agenda no puede contener más de ${maxShifts} turnos`);
         for (const [index, shift] of shifts.entries()) {
             if (!shift || typeof shift !== 'object' || Array.isArray(shift)) {
                 throw new HrScheduleError(`shifts[${index}] debe ser un objeto`);
@@ -988,55 +1438,72 @@ export class WeeklyScheduleService {
         scopeBranchId?: number,
     ) {
         assertCompanyWideScheduleMutation(scopeBranchId);
-        const source = await this.getById(sourceId, companyId, scopeBranchId);
-        const target = parseWeekStart(targetWeekStart);
-        const sourceDate = source.weekStart;
-        const dayDelta = Math.round((target.date.getTime() - sourceDate.getTime()) / 86400000);
-        const sourceShifts = source.shifts.map((shift) => shift as typeof shift & {
-            originalUserId: number;
-            date: string;
-            startTime: string;
-            endTime: string;
-            templateNameSnapshot?: string | null;
-            templateColorSnapshot?: string | null;
-            shiftTemplate?: { name: string; color: string } | null;
+        const source = await prisma.weeklySchedule.findFirst({
+            where: { id: sourceId, companyId },
+            select: { id: true, weekStart: true, notes: true },
         });
-        const normalizedCopies = await this.normalizeShifts(
-            companyId,
-            0,
-            target.key,
-            sourceShifts.map((mapped) => {
-                return {
-                    userId: mapped.originalUserId,
-                    branchId: mapped.branchId,
-                    jobPositionId: mapped.jobPositionId,
-                    // A copied week preserves the effective historical shift as
-                    // a custom snapshot. It must not be reinterpreted through a
-                    // template that may now be edited or inactive.
-                    shiftTemplateId: null,
-                    date: addDateKey(mapped.date, dayDelta),
-                    startTime: mapped.startTime,
-                    endTime: mapped.endTime,
-                    breakMinutes: mapped.breakMinutes,
-                    paidBreak: mapped.paidBreak,
-                    notes: mapped.notes,
-                    status: mapped.status,
-                };
-            }),
-        );
-        const copiedShifts = normalizedCopies.map((shift, index) => ({
-            ...shift,
-            templateNameSnapshot: sourceShifts[index].templateNameSnapshot
-                || sourceShifts[index].shiftTemplate?.name
-                || null,
-            templateColorSnapshot: sourceShifts[index].templateColorSnapshot
-                || sourceShifts[index].shiftTemplate?.color
-                || null,
-        }));
-        const [latest, currentPublished] = await Promise.all([
+        if (!source) throw new HrScheduleError('Agenda semanal no encontrada', 404);
+        const target = parseWeekStart(targetWeekStart);
+        const dayDelta = Math.round((target.date.getTime() - source.weekStart.getTime()) / 86400000);
+        const [latest, currentPublished, existingDraft] = await Promise.all([
             prisma.weeklySchedule.findFirst({ where: { companyId, weekStart: target.date }, orderBy: { version: 'desc' }, select: { version: true } }),
             prisma.weeklySchedule.findFirst({ where: { companyId, weekStart: target.date, status: 'PUBLISHED' }, select: { id: true } }),
+            prisma.weeklySchedule.findFirst({ where: { companyId, weekStart: target.date, status: 'DRAFT' }, select: { id: true } }),
         ]);
+        if (existingDraft) throw new HrScheduleError('Ya existe un borrador para la semana destino; edítelo o cancélelo antes de copiar', 409);
+
+        // Validate and normalize the source in batches (no 500 cap, no full join load). Each
+        // batch revalidates users, branches and RH assignments for the target week exactly
+        // like a regular draft; overlaps are inherited from the valid source schedule.
+        const copiedShifts: NormalizedScheduledShift[] = [];
+        let cursor: number | undefined;
+        for (;;) {
+            const batch = await prisma.scheduledShift.findMany({
+                where: { companyId, scheduleId: sourceId },
+                select: {
+                    id: true, userId: true, branchId: true, jobPositionId: true, startAt: true, endAt: true,
+                    timezoneSnapshot: true, breakMinutes: true, paidBreak: true, notes: true, status: true,
+                    templateNameSnapshot: true, templateColorSnapshot: true,
+                    shiftTemplate: { select: { name: true, color: true } },
+                },
+                orderBy: { id: 'asc' },
+                take: COPY_BATCH_SIZE,
+                ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+            });
+            if (batch.length === 0) break;
+            cursor = batch[batch.length - 1].id;
+            const normalized = await this.normalizeShifts(
+                companyId,
+                0,
+                target.key,
+                batch.map((shift) => ({
+                    // A copied week preserves the original owner and the historical shift as a
+                    // custom snapshot; it is not reinterpreted through an editable template.
+                    userId: shift.userId,
+                    branchId: shift.branchId,
+                    jobPositionId: shift.jobPositionId,
+                    shiftTemplateId: null,
+                    date: addDateKey(zonedDateKey(shift.startAt, shift.timezoneSnapshot), dayDelta),
+                    startTime: localTimeKey(shift.startAt, shift.timezoneSnapshot),
+                    endTime: localTimeKey(shift.endAt, shift.timezoneSnapshot),
+                    breakMinutes: shift.breakMinutes,
+                    paidBreak: shift.paidBreak,
+                    notes: shift.notes,
+                    status: shift.status,
+                })),
+                scopeBranchId,
+                COPY_BATCH_SIZE,
+            );
+            normalized.forEach((shift, index) => {
+                copiedShifts.push({
+                    ...shift,
+                    templateNameSnapshot: batch[index].templateNameSnapshot || batch[index].shiftTemplate?.name || null,
+                    templateColorSnapshot: batch[index].templateColorSnapshot || batch[index].shiftTemplate?.color || null,
+                });
+            });
+            if (batch.length < COPY_BATCH_SIZE) break;
+        }
+
         const draft = await prisma.$transaction(async (tx) => {
             const draft = await tx.weeklySchedule.create({
                 data: {
@@ -1046,9 +1513,9 @@ export class WeeklyScheduleService {
                     notes: source.notes ? `Copia: ${source.notes}` : `Copia de agenda ${source.id}`,
                 },
             });
-            if (copiedShifts.length) {
+            for (let index = 0; index < copiedShifts.length; index += SEED_CREATE_CHUNK) {
                 await tx.scheduledShift.createMany({
-                    data: copiedShifts.map((shift) => ({ ...shift, scheduleId: draft.id })),
+                    data: copiedShifts.slice(index, index + SEED_CREATE_CHUNK).map((shift) => ({ ...shift, scheduleId: draft.id })),
                 });
             }
             await AuditLogService.log({
@@ -1056,49 +1523,91 @@ export class WeeklyScheduleService {
                 action: 'CREATE', details: {
                     copiedFrom: sourceId,
                     targetWeekStart: target.key,
+                    shiftCount: copiedShifts.length,
                     templateSnapshotsPreserved: copiedShifts.filter((shift) => shift.templateNameSnapshot).length,
                 },
             }, tx);
             return draft;
+        }, LARGE_TRANSACTION_OPTIONS);
+        return { ...draft, shifts: [], shiftCount: copiedShifts.length };
+    }
+
+    /** Light publication view: metadata plus the minimal shift columns, effective user applied. */
+    private static async loadPublicationView(id: number, companyId: number): Promise<PublicationView> {
+        const schedule = await prisma.weeklySchedule.findFirst({
+            where: { id, companyId },
+            select: {
+                id: true, companyId: true, status: true, revision: true, version: true,
+                weekStart: true, supersedesScheduleId: true,
+            },
         });
-        return this.getById(draft.id, companyId, scopeBranchId);
+        if (!schedule) throw new HrScheduleError('Agenda semanal no encontrada', 404);
+        const shifts = await prisma.scheduledShift.findMany({
+            where: { companyId, scheduleId: id },
+            select: {
+                id: true, userId: true, branchId: true, shiftTemplateId: true,
+                startAt: true, endAt: true, status: true, timezoneSnapshot: true,
+                assignmentOverride: { select: { assignedUserId: true } },
+            },
+        });
+        return {
+            ...schedule,
+            shifts: shifts.map((shift) => ({
+                id: shift.id, userId: effectiveShiftUserId(shift), branchId: shift.branchId,
+                shiftTemplateId: shift.shiftTemplateId,
+                startAt: shift.startAt, endAt: shift.endAt, status: shift.status, timezoneSnapshot: shift.timezoneSnapshot,
+            })),
+        };
     }
 
     private static async assertNoPublishedConflicts(
-        schedule: Awaited<ReturnType<typeof WeeklyScheduleService.getById>>,
+        schedule: PublicationView,
         tx: Prisma.TransactionClient,
     ) {
         assertNoShiftOverlaps(schedule.shifts);
-        if (!schedule.shifts.some((shift) => shift.status === 'SCHEDULED')) throw new HrScheduleError('No se puede publicar una agenda sin turnos');
-        const starts = schedule.shifts.map((shift) => shift.startAt.getTime());
-        const ends = schedule.shifts.map((shift) => shift.endAt.getTime());
+        const scheduled = schedule.shifts.filter((shift) => shift.status === 'SCHEDULED');
+        if (scheduled.length === 0) throw new HrScheduleError('No se puede publicar una agenda sin turnos');
+        let minStart = Infinity;
+        let maxEnd = -Infinity;
+        for (const shift of schedule.shifts) {
+            minStart = Math.min(minStart, shift.startAt.getTime());
+            maxEnd = Math.max(maxEnd, shift.endAt.getTime());
+        }
+        const userIds = Array.from(new Set(schedule.shifts.map((shift) => shift.userId)));
         const existing = await tx.scheduledShift.findMany({
             where: {
                 companyId: schedule.companyId,
                 OR: [
-                    { userId: { in: Array.from(new Set(schedule.shifts.map((shift) => shift.userId))) } },
-                    { assignmentOverride: { is: { assignedUserId: { in: Array.from(new Set(schedule.shifts.map((shift) => shift.userId))) } } } },
+                    { userId: { in: userIds } },
+                    { assignmentOverride: { is: { assignedUserId: { in: userIds } } } },
                 ],
                 status: 'SCHEDULED',
                 schedule: { status: 'PUBLISHED' },
                 ...(schedule.supersedesScheduleId ? { scheduleId: { not: schedule.supersedesScheduleId } } : {}),
-                startAt: { lt: new Date(Math.max(...ends)) },
-                endAt: { gt: new Date(Math.min(...starts)) },
+                startAt: { lt: new Date(maxEnd) },
+                endAt: { gt: new Date(minStart) },
             },
             select: {
                 id: true, userId: true, startAt: true, endAt: true,
                 assignmentOverride: { select: { assignedUserId: true } },
             },
         });
-        for (const proposed of schedule.shifts.filter((shift) => shift.status === 'SCHEDULED')) {
-            if (existing.some((shift) => effectiveShiftUserId(shift) === proposed.userId && shift.startAt < proposed.endAt && shift.endAt > proposed.startAt)) {
+        const existingByUser = new Map<number, typeof existing>();
+        for (const shift of existing) {
+            const owner = effectiveShiftUserId(shift);
+            const list = existingByUser.get(owner);
+            if (list) list.push(shift);
+            else existingByUser.set(owner, [shift]);
+        }
+        for (const proposed of scheduled) {
+            if ((existingByUser.get(proposed.userId) ?? []).some((shift) => shift.startAt < proposed.endAt && shift.endAt > proposed.startAt)) {
                 throw new HrScheduleError(`El usuario ${proposed.userId} ya tiene un turno publicado en ese intervalo`, 409);
             }
         }
     }
 
     private static async assertPublishableUsers(
-        schedule: Awaited<ReturnType<typeof WeeklyScheduleService.getById>>,
+        schedule: PublicationView,
         tx: Prisma.TransactionClient,
     ) {
         const scheduledShifts = schedule.shifts.filter((shift) => shift.status === 'SCHEDULED');
@@ -1117,6 +1626,7 @@ export class WeeklyScheduleService {
                 allowedBranches: { select: { branchId: true } },
                 employee: {
                     select: {
+                        jobPositionId: true,
                         branchAssignments: {
                             where: {
                                 effectiveFrom: { lte: new Date(schedule.weekStart.getTime() + 6 * 86400000) },
@@ -1135,8 +1645,28 @@ export class WeeklyScheduleService {
             );
         }
         const usersById = new Map(users.map((user) => [user.id, user]));
+        // Seeded drafts copy published rows with the effective assignee (approved swaps), so a
+        // position-bound template must still match the employee who will actually work it.
+        const templateIds = Array.from(new Set(scheduledShifts
+            .map((shift) => shift.shiftTemplateId)
+            .filter((id): id is number => typeof id === 'number')));
+        const templatePositions = new Map<number, number | null>();
+        if (templateIds.length > 0) {
+            const templates = await tx.shiftTemplate.findMany({
+                where: { companyId: schedule.companyId, id: { in: templateIds } },
+                select: { id: true, jobPositionId: true },
+            });
+            for (const template of templates) templatePositions.set(template.id, template.jobPositionId);
+        }
         for (const shift of scheduledShifts) {
             const user = usersById.get(shift.userId)!;
+            const templatePositionId = shift.shiftTemplateId ? templatePositions.get(shift.shiftTemplateId) : null;
+            if (templatePositionId && user.employee?.jobPositionId !== templatePositionId) {
+                throw new HrScheduleError(
+                    `La jornada del turno ${shift.id} no corresponde al puesto del empleado ${shift.userId}`,
+                    409,
+                );
+            }
             if (user.branchId !== shift.branchId && !user.allowedBranches.some((entry) => entry.branchId === shift.branchId)) {
                 throw new HrScheduleError(
                     `El usuario ${shift.userId} ya no esta autorizado para la sucursal ${shift.branchId}`,
@@ -1155,7 +1685,7 @@ export class WeeklyScheduleService {
 
     static async publish(id: number, companyId: number, expectedRevision: number, actorUserId: number, scopeBranchId?: number) {
         assertCompanyWideScheduleMutation(scopeBranchId);
-        const schedule = await this.getById(id, companyId, scopeBranchId);
+        const schedule = await this.loadPublicationView(id, companyId);
         if (schedule.status !== 'DRAFT') throw new HrScheduleError('Sólo una agenda DRAFT puede publicarse', 409);
         if (schedule.revision !== expectedRevision) throw new HrScheduleError('La agenda fue modificada por otro usuario', 409);
         const weekKey = schedule.weekStart.toISOString().slice(0, 10);
@@ -1195,14 +1725,16 @@ export class WeeklyScheduleService {
                     companyId, userId: actorUserId, entityType: 'WeeklySchedule', entityId: id,
                     action: 'UPDATE', details: { transition: 'PUBLISH', weekStart: weekKey, version: schedule.version },
                 }, tx);
-            });
+            }, publicationTransactionOptions(schedule.shifts.length));
         } catch (error) {
             if (isPrismaConflict(error, 'P2002')) {
                 throw new HrScheduleError('Otra versión fue publicada concurrentemente', 409);
             }
             throw error;
         }
-        return this.getById(id, companyId, scopeBranchId);
+        // Metadata only: re-reading thousands of shifts with joins is not needed by any caller.
+        const published = await prisma.weeklySchedule.findFirst({ where: { id, companyId } });
+        return { ...published!, shifts: [], shiftCount: schedule.shifts.length };
     }
 
     static async cancel(id: number, companyId: number, expectedRevision: number, actorUserId: number, scopeBranchId?: number) {

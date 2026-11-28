@@ -93,6 +93,7 @@ function assertPrintableSnapshot(value: unknown): asserts value is PrintableInvo
 /**
  * Renders only the immutable snapshot returned by fiscal issuance. It never
  * reads the mutable order/table state to reconstruct an already-issued invoice.
+ * Formato ticket térmico (80 mm): texto negro, separadores punteados y totales destacados.
  */
 function renderSalesDocumentHtml(
     value: unknown,
@@ -101,14 +102,14 @@ function renderSalesDocumentHtml(
     assertPrintableSnapshot(value);
     const invoice = value;
     const e = escapeHtml;
-    const issuedAt = new Date(invoice.date).toLocaleString('es-NI');
+    const cur = e(invoice.currencySymbol);
+    const amount = (n: number) => `${cur} ${e(money(n))}`;
+    const issuedAt = new Date(invoice.date).toLocaleString('es-NI', { dateStyle: 'short', timeStyle: 'short' });
     const isPreInvoice = documentType === 'PRE_INVOICE';
     const documentTitle = isPreInvoice
         ? `Prefactura de orden #${invoice.orderId}`
         : `Factura ${invoice.invoiceNumber}`;
-    const documentHeading = isPreInvoice
-        ? 'PREFACTURA'
-        : `FACTURA ${invoice.invoiceNumber}`;
+    const itemCount = invoice.items.reduce((sum, item) => sum + item.quantity, 0);
 
     return `<!doctype html>
 <html lang="es">
@@ -117,68 +118,76 @@ function renderSalesDocumentHtml(
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>${e(documentTitle)}</title>
     <style>
-        body { font-family: Arial, sans-serif; max-width: 760px; margin: 0 auto; padding: 24px; color: #111827; }
-        header { display: flex; justify-content: space-between; gap: 24px; border-bottom: 2px solid #111827; padding-bottom: 16px; }
-        h1, h2, p { margin: 0; }
-        h1 { font-size: 24px; }
-        h2 { font-size: 18px; text-align: right; }
-        .muted { color: #4b5563; margin-top: 4px; }
-        .customer { margin: 18px 0; padding: 14px; border: 1px solid #d1d5db; border-radius: 8px; }
-        table { width: 100%; border-collapse: collapse; margin-top: 18px; }
-        th, td { padding: 10px 8px; border-bottom: 1px solid #d1d5db; text-align: left; }
-        th:nth-child(n+2), td:nth-child(n+2) { text-align: right; }
-        .totals { width: min(360px, 100%); margin: 20px 0 0 auto; }
-        .totals div { display: flex; justify-content: space-between; padding: 5px 0; }
-        .total { margin-top: 6px; padding-top: 10px !important; border-top: 2px solid #111827; font-size: 20px; font-weight: 800; }
-        footer { margin-top: 28px; text-align: center; color: #4b5563; }
-        @media print { body { padding: 0; } }
+        @page { size: 80mm auto; margin: 0; }
+        * { box-sizing: border-box; }
+        html, body { margin: 0; padding: 0; background: #fff; }
+        body { width: 80mm; margin: 0 auto; padding: 5mm 4mm 7mm; color: #000; font-family: 'Segoe UI', Roboto, Arial, sans-serif; font-size: 12px; line-height: 1.35; }
+        p { margin: 0; }
+        .center { text-align: center; }
+        .brand { font-size: 17px; font-weight: 800; letter-spacing: .01em; }
+        .small { font-size: 11px; }
+        .sep { border: 0; border-top: 1px dashed #000; margin: 8px 0; }
+        .doc { margin: 2px 0; font-size: 14px; font-weight: 800; letter-spacing: .04em; }
+        .badge { display: inline-block; margin-top: 3px; padding: 1px 8px; border: 1px solid #000; border-radius: 3px; font-size: 10px; font-weight: 700; letter-spacing: .06em; }
+        .row { display: flex; justify-content: space-between; gap: 8px; }
+        .row > span:last-child { text-align: right; white-space: nowrap; }
+        .label { color: #000; opacity: .75; }
+        .items-head { display: flex; justify-content: space-between; font-size: 10px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; padding-bottom: 3px; border-bottom: 1px solid #000; margin-bottom: 4px; }
+        .item { padding: 3px 0; }
+        .item + .item { border-top: 1px dotted #999; }
+        .item-name { font-weight: 600; overflow-wrap: anywhere; }
+        .item-calc { display: flex; justify-content: space-between; font-size: 11px; font-variant-numeric: tabular-nums; }
+        .item-calc span:last-child { font-weight: 700; font-size: 12px; }
+        .totals .row { padding: 1px 0; font-variant-numeric: tabular-nums; }
+        .grand { margin-top: 5px; padding: 6px 0; border-top: 2px solid #000; border-bottom: 2px solid #000; font-size: 16px; font-weight: 900; }
+        .thanks { margin-top: 10px; font-weight: 700; }
+        @media screen { body { margin: 16px auto; box-shadow: 0 0 0 1px #ddd, 0 6px 24px rgba(0,0,0,.12); } }
     </style>
 </head>
 <body>
-    <header>
-        <div>
-            <h1>${e(invoice.companyName)}</h1>
-            <p class="muted">RUC: ${e(invoice.companyRuc || 'N/A')}</p>
-            <p class="muted">${e(invoice.branchName)}</p>
-            ${invoice.branchAddress ? `<p class="muted">${e(invoice.branchAddress)}</p>` : ''}
-            ${invoice.branchPhone ? `<p class="muted">Tel: ${e(invoice.branchPhone)}</p>` : ''}
-        </div>
-        <div>
-            <h2>${e(documentHeading)}</h2>
-            ${isPreInvoice ? `<p class="muted">Referencia ${e(invoice.invoiceNumber)}</p>` : ''}
-            <p class="muted">Orden #${e(invoice.orderId)}</p>
-            <p class="muted">${e(issuedAt)}</p>
-        </div>
-    </header>
-    <section class="customer">
-        <strong>Cliente: ${e(invoice.customerName || 'Cliente general')}</strong>
-        <p class="muted">${e(invoice.customerTaxIdType || 'Identificación')}: ${e(invoice.customerRuc || 'N/A')}</p>
-        ${invoice.customerFiscalAddress ? `<p class="muted">Dirección fiscal: ${e(invoice.customerFiscalAddress)}</p>` : ''}
-        ${invoice.customerEmail ? `<p class="muted">Correo: ${e(invoice.customerEmail)}</p>` : ''}
-        ${invoice.customerPhone ? `<p class="muted">Tel: ${e(invoice.customerPhone)}</p>` : ''}
-    </section>
-    <table>
-        <thead><tr><th>Descripción</th><th>Cant.</th><th>Precio</th><th>Subtotal</th></tr></thead>
-        <tbody>
-            ${invoice.items.map((item) => `<tr>
-                <td>${e(item.name)}</td>
-                <td>${e(item.quantity)}</td>
-                <td>${e(invoice.currencySymbol)} ${e(money(item.price))}</td>
-                <td>${e(invoice.currencySymbol)} ${e(money(item.subtotal))}</td>
-            </tr>`).join('')}
-        </tbody>
-    </table>
-    <section class="totals">
-        <div><span>Subtotal bruto</span><span>${e(invoice.currencySymbol)} ${e(money(invoice.grossSubtotal))}</span></div>
-        ${invoice.discount > 0 ? `<div><span>Descuento</span><span>-${e(invoice.currencySymbol)} ${e(money(invoice.discount))}</span></div>` : ''}
-        <div><span>Subtotal neto</span><span>${e(invoice.currencySymbol)} ${e(money(invoice.subtotal))}</span></div>
-        <div><span>IVA (${e(invoice.taxRatePercent)}%)</span><span>${e(invoice.currencySymbol)} ${e(money(invoice.tax))}</span></div>
-        ${invoice.tipAmount > 0 ? `<div><span>Propina (${e(invoice.tipRatePercent)}%)</span><span>${e(invoice.currencySymbol)} ${e(money(invoice.tipAmount))}</span></div>` : ''}
-        <div class="total"><span>TOTAL</span><span>${e(invoice.currencySymbol)} ${e(money(invoice.total))}</span></div>
-    </section>
-    <footer>${isPreInvoice
+    <div class="center">
+        <p class="brand">${e(invoice.companyName)}</p>
+        <p class="small">RUC: ${e(invoice.companyRuc || 'N/A')}</p>
+        <p class="small">${e(invoice.branchName)}</p>
+        ${invoice.branchAddress ? `<p class="small">${e(invoice.branchAddress)}</p>` : ''}
+        ${invoice.branchPhone ? `<p class="small">Tel: ${e(invoice.branchPhone)}</p>` : ''}
+    </div>
+    <hr class="sep">
+    <div class="center">
+        ${isPreInvoice
+        ? `<p class="doc">PREFACTURA</p><p class="small">Referencia ${e(invoice.invoiceNumber)}</p><span class="badge">NO ES FACTURA FISCAL</span>`
+        : `<p class="doc">FACTURA ${e(invoice.invoiceNumber)}</p>`}
+    </div>
+    <hr class="sep">
+    <div class="row"><span class="label">Fecha</span><span>${e(issuedAt)}</span></div>
+    <div class="row"><span class="label">Orden</span><span>#${e(invoice.orderId)}</span></div>
+    <div class="row"><span class="label">Cliente</span><span>${e(invoice.customerName || 'Cliente general')}</span></div>
+    <div class="row"><span class="label">${e(invoice.customerTaxIdType || 'Identificación')}</span><span>${e(invoice.customerRuc || 'N/A')}</span></div>
+    ${invoice.customerFiscalAddress ? `<p class="small">Dirección fiscal: ${e(invoice.customerFiscalAddress)}</p>` : ''}
+    ${invoice.customerEmail ? `<p class="small">Correo: ${e(invoice.customerEmail)}</p>` : ''}
+    ${invoice.customerPhone ? `<p class="small">Tel: ${e(invoice.customerPhone)}</p>` : ''}
+    <hr class="sep">
+    <div class="items-head"><span>Descripción</span><span>Importe</span></div>
+    ${invoice.items.map((item) => `<div class="item">
+        <p class="item-name">${e(item.name)}</p>
+        <div class="item-calc"><span>${e(item.quantity)} x ${amount(item.price)}</span><span>${amount(item.subtotal)}</span></div>
+    </div>`).join('')}
+    <hr class="sep">
+    <div class="totals">
+        <div class="row small"><span class="label">Artículos</span><span>${e(itemCount)}</span></div>
+        <div class="row"><span>Subtotal bruto</span><span>${amount(invoice.grossSubtotal)}</span></div>
+        ${invoice.discount > 0 ? `<div class="row"><span>Descuento</span><span>-${amount(invoice.discount)}</span></div>` : ''}
+        <div class="row"><span>Subtotal neto</span><span>${amount(invoice.subtotal)}</span></div>
+        <div class="row"><span>IVA (${e(invoice.taxRatePercent)}%)</span><span>${amount(invoice.tax)}</span></div>
+        ${invoice.tipAmount > 0 ? `<div class="row"><span>Propina (${e(invoice.tipRatePercent)}%)</span><span>${amount(invoice.tipAmount)}</span></div>` : ''}
+        <div class="row grand"><span>TOTAL</span><span>${amount(invoice.total)}</span></div>
+    </div>
+    <div class="center">
+        <p class="thanks">${isPreInvoice
         ? 'Documento previo al pago. No es una factura fiscal.'
-        : '¡Gracias por su compra!'}</footer>
+        : '¡Gracias por su compra!'}</p>
+        <p class="small">Impreso el ${e(new Date().toLocaleString('es-NI', { dateStyle: 'short', timeStyle: 'short' }))}</p>
+    </div>
 </body>
 </html>`;
 }

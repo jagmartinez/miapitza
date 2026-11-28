@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Armchair, CopyPlus, LayoutDashboard, Link2, Lock, Maximize2, Plus, RotateCw, Save, Shapes, Trash2, Unlock, ZoomIn, ZoomOut } from 'lucide-react';
+import { Armchair, CopyPlus, LayoutDashboard, Link2, Lock, Maximize2, Plus, RotateCw, Save, Scan, Shapes, Trash2, Unlock, ZoomIn, ZoomOut } from 'lucide-react';
 import type { FloorArea, FloorAreaKind, FloorAreaShape, Table, TableFloorPlan } from '../types';
 import { AppSelect, Button, Field, IconButton, Input, SegmentedControl, formatMoney, formatNumber } from '@/ui';
 import { getChairPlacements } from './tableChairLayout';
@@ -94,6 +94,11 @@ type TableGroupConnection = {
 type SelectOption<T extends string = string> = { value: T; label: string };
 
 const FALLBACK_COLUMNS = 5;
+const MIN_ZOOM = 0.35;
+const MAX_ZOOM = 1.8;
+const FIT_MAX_ZOOM = 1.15;
+const FIT_MIN_ZOOM = 0.5;
+const FIT_PADDING = 24;
 const FALLBACK_X_GAP = 165;
 const FALLBACK_Y_GAP = 125;
 // Paleta con la que se crean los salones: se guarda como dato del plano (el usuario lo edita); sin color guardado se usa el token del tema.
@@ -196,6 +201,9 @@ export default function TableMap({
     const [canvasHeight, setCanvasHeight] = useState(plan.canvasHeight);
     const [editing, setEditing] = useState(false);
     const [zoom, setZoom] = useState(1);
+    // Ajuste automático: el plano se escala al espacio visible (se recalcula al redimensionar o abrir el panel de mesa)
+    // hasta que el usuario elige un zoom manual; "Ajustar a la pantalla" lo reactiva.
+    const [autoFit, setAutoFit] = useState(true);
     const [dirty, setDirty] = useState(false);
     const [selection, setSelection] = useState<Selection | null>(null);
     const [deletedAreaIds, setDeletedAreaIds] = useState<number[]>([]);
@@ -373,6 +381,7 @@ export default function TableMap({
         // approximately 78x52 px target.
         const nextZoom = Math.min(1.15, Math.max(0.65, availableWidth / (area.mapWidth + 36)));
         setFocusedAreaKey(key);
+        setAutoFit(false);
         setZoom(nextZoom);
         window.requestAnimationFrame(() => {
             viewport.scrollTo({
@@ -391,6 +400,70 @@ export default function TableMap({
         const timer = window.setTimeout(() => focusArea(validKey), 0);
         return () => window.clearTimeout(timer);
     }, [areas, editing, focusArea, focusedAreaKey]);
+
+    // Extensión real del contenido (salones y mesas) para ajustar el zoom sin dejar salones fuera de la vista.
+    const contentBounds = useMemo(() => {
+        let right = 0;
+        let bottom = 0;
+        for (const item of [...areas, ...layout]) {
+            right = Math.max(right, item.mapX + item.mapWidth);
+            bottom = Math.max(bottom, item.mapY + item.mapHeight);
+        }
+        return {
+            width: right > 0 ? Math.min(canvasWidth, right + FIT_PADDING) : canvasWidth,
+            height: bottom > 0 ? Math.min(canvasHeight, bottom + FIT_PADDING) : canvasHeight,
+        };
+    }, [areas, layout, canvasWidth, canvasHeight]);
+    const contentBoundsRef = useRef(contentBounds);
+    contentBoundsRef.current = contentBounds;
+
+    const fitToViewport = useCallback(() => {
+        const viewport = viewportRef.current;
+        if (!viewport) return;
+        // offset* (incluye barras de desplazamiento) evita oscilar cuando aparece o desaparece una barra.
+        const availableWidth = viewport.offsetWidth - FIT_PADDING;
+        const availableHeight = viewport.offsetHeight - FIT_PADDING;
+        if (availableWidth <= 0 || availableHeight <= 0) return;
+        const bounds = contentBoundsRef.current;
+        const fitWidth = availableWidth / bounds.width;
+        const fitHeight = availableHeight / bounds.height;
+        // Prioriza que entre todo el ancho (ningún salón oculto tras el panel); el alto solo reduce un poco más
+        // para no encoger las mesas por debajo de un objetivo táctil razonable.
+        const next = Math.min(fitWidth, Math.max(fitHeight, fitWidth * 0.75));
+        const clamped = Math.min(FIT_MAX_ZOOM, Math.max(FIT_MIN_ZOOM, next));
+        setZoom(Math.round(clamped * 100) / 100);
+    }, []);
+
+    // Recalcula el ajuste cuando cambia el tamaño del lienzo visible (abrir/cerrar el panel de mesa, ventana, riel).
+    // En edición no se reajusta para que arrastrar elementos no cambie la escala bajo el puntero.
+    useEffect(() => {
+        if (!autoFit || editing) return;
+        const viewport = viewportRef.current;
+        if (!viewport) return;
+        fitToViewport();
+        if (typeof ResizeObserver === 'undefined') return;
+        let frame = 0;
+        const observer = new ResizeObserver(() => {
+            window.cancelAnimationFrame(frame);
+            frame = window.requestAnimationFrame(fitToViewport);
+        });
+        observer.observe(viewport);
+        return () => {
+            observer.disconnect();
+            window.cancelAnimationFrame(frame);
+        };
+    }, [autoFit, editing, fitToViewport, contentBounds]);
+
+    const zoomBy = (delta: number) => {
+        setAutoFit(false);
+        setZoom((value) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round((value + delta) * 100) / 100)));
+    };
+
+    const fitNow = () => {
+        setAutoFit(true);
+        fitToViewport();
+        viewportRef.current?.scrollTo?.({ left: 0, top: 0 });
+    };
 
     const activeGroupIds = useMemo(
         () => [...new Set(layout.map((table) => table.activeTableGroupId).filter((id): id is number => Boolean(id)))],
@@ -455,7 +528,8 @@ export default function TableMap({
                         <span>Selecciona un salón o mesa para cambiar tamaño, forma y rotación</span>
                     </div>
                 )}
-                <div className="table-map-actions">
+                {/* Filtros a la izquierda; acciones (zoom, edición y de página) a la derecha. */}
+                <div className="table-map-filters">
                     {!editing && (
                         <div className="table-map-status-filter">
                             <AppSelect<string>
@@ -480,8 +554,6 @@ export default function TableMap({
                     )}
                     {!editing && branchControl}
                     {!editing && themeControl}
-                    {!editing && onCreateTable && <Button variant="primary" icon={Plus} className={styles.touch} onClick={onCreateTable}>Nueva mesa</Button>}
-                    {!editing && onReturnToAdministration && <Button variant="secondary" icon={LayoutDashboard} className={styles.touch} onClick={onReturnToAdministration}>Administración</Button>}
                     {editing && (
                         <div className="table-map-area-selector">
                             <AppSelect<string>
@@ -493,15 +565,19 @@ export default function TableMap({
                             />
                         </div>
                     )}
-                    <span className="table-map-action-divider table-map-zoom-only" aria-hidden="true" />
-                    <div className="table-map-zoom-controls">
-                        <IconButton icon={ZoomOut} label="Alejar plano" tooltip="Alejar" onClick={() => setZoom((value) => Math.max(0.35, value - 0.1))} />
+                </div>
+                <div className="table-map-actions">
+                    <div className="table-map-zoom-controls table-map-zoom-only" role="group" aria-label="Zoom del plano">
+                        <IconButton size="sm" icon={ZoomOut} label="Alejar plano" tooltip="Alejar" onClick={() => zoomBy(-0.1)} />
                         <output aria-label="Nivel de zoom">{formatNumber(zoom * 100, 0)}%</output>
-                        <IconButton icon={ZoomIn} label="Acercar plano" tooltip="Acercar" onClick={() => setZoom((value) => Math.min(1.8, value + 0.1))} />
+                        <IconButton size="sm" icon={ZoomIn} label="Acercar plano" tooltip="Acercar" onClick={() => zoomBy(0.1)} />
+                        <IconButton size="sm" icon={Scan} label="Ajustar plano a la pantalla" tooltip="Ajustar a la pantalla" aria-pressed={autoFit} onClick={fitNow} />
                     </div>
                     {editing && <Button variant="secondary" icon={CopyPlus} className={styles.touch} onClick={addArea}>Agregar salón</Button>}
                     {canEdit && <Button variant="secondary" icon={editing ? Unlock : Lock} className={styles.touch} onClick={toggleEditing}>{editing ? 'Salir' : 'Editar plano'}</Button>}
                     {editing && <Button variant="primary" icon={Save} className={styles.touch} loading={saving} disabled={saving || !dirty} onClick={() => void save()}>{saving ? 'Guardando…' : 'Guardar plano'}</Button>}
+                    {!editing && onCreateTable && <Button variant="secondary" icon={Plus} className={styles.touch} onClick={onCreateTable}>Nueva mesa</Button>}
+                    {!editing && onReturnToAdministration && <Button variant="secondary" icon={LayoutDashboard} className={styles.touch} onClick={onReturnToAdministration}>Administración</Button>}
                     {!editing && extraActions}
                 </div>
             </div>

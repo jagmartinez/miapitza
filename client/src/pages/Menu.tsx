@@ -1,4 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
+import ProductAsyncSelect from '../components/ProductAsyncSelect';
+import { normalizePaged } from '../hooks/usePagedQuery';
 import { branchPricingAPI, menuAPI, productsAPI, categoriesAPI, branchesAPI, unitsAPI, menuBrandsAPI, modifiersAPI, reportsAPI } from '../services/api';
 import { useAuth } from '../hooks/useAuth';
 import { useConfirmDialog } from '../context/ConfirmContext';
@@ -169,7 +171,8 @@ export default function Menu() {
   const canSeeCosts = hasAnyRole(user, ['SUPERADMIN', 'ADMIN']);
 
   const [menuItems, setMenuItems] = useState<MenuItem[]>([]);
-  const [products, setProducts] = useState<Product[]>([]);
+  // Ingrediente elegido en el buscador (ProductAsyncSelect busca en el servidor).
+  const [ingredientProduct, setIngredientProduct] = useState<Product | null>(null);
   const [categories, setCategories] = useState<CategoryRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -231,7 +234,6 @@ export default function Menu() {
   // ── Modifiers admin (groups + modifiers with inventory link) ──
   const [isModifierModalOpen, setIsModifierModalOpen] = useState(false);
   const [modifierGroups, setModifierGroups] = useState<ModifierGroupRow[]>([]);
-  const [modifierProducts, setModifierProducts] = useState<Product[]>([]);
   const [units, setUnits] = useState<UnitOfMeasure[]>([]);
   const [selectedGroupId, setSelectedGroupId] = useState<number | null>(null);
   const [newGroupName, setNewGroupName] = useState('');
@@ -250,9 +252,8 @@ export default function Menu() {
 
   const loadData = useCallback(async () => {
     try {
-      const [menuRes, productsRes, categoriesRes, branchesRes, brandsRes] = await Promise.all([
+      const [menuRes, categoriesRes, branchesRes, brandsRes] = await Promise.all([
         menuAPI.getAll(),
-        productsAPI.getAll({ active: true, limit: 500 }),
         categoriesAPI.getAll(),
         branchesAPI.getAll(),
         menuBrandsAPI.getAll()
@@ -260,7 +261,6 @@ export default function Menu() {
       setMenuItems(menuRes.data.data);
       setBranches(branchesRes.data.data || []);
       setBrands(brandsRes.data.data || []);
-      setProducts((productsRes.data.data || []).filter((p: Product) => RECIPE_PRODUCT_TYPES.includes(p.type)));
       setCategories(categoriesRes.data.data);
       setLoadError(null);
     } catch (error) {
@@ -313,16 +313,13 @@ export default function Menu() {
 
   const loadModifierData = async () => {
     try {
-      const [groupsRes, productsRes, unitsRes] = await Promise.all([
+      // Los productos del modificador se buscan en el servidor (ProductAsyncSelect).
+      const [groupsRes, unitsRes] = await Promise.all([
         modifiersAPI.getAllGroups(),
-        productsAPI.getAll({ active: true }),
         unitsAPI.getAll()
       ]);
       const groups: ModifierGroupRow[] = groupsRes.data.data || [];
       setModifierGroups(groups);
-      setModifierProducts(
-        (productsRes.data.data || []).filter((p: Product) => MODIFIER_PRODUCT_TYPES.includes(p.type))
-      );
       setUnits((unitsRes.data.data || []).filter((u: UnitOfMeasure) => u.active));
       // Keep the current selection if it still exists, otherwise pick the first group.
       setSelectedGroupId((prev) =>
@@ -476,9 +473,20 @@ export default function Menu() {
         const recipeRows: MenuRecipe[] = recipesRes.data.data || [];
         const uniqueProductIds = Array.from(new Set(recipeRows.map((r) => r.product.id)));
         const productUnitsMap = new Map<number, ProductAllowedUnit[]>();
+        // Costo promedio vigente de los ingredientes de la receta: una petición por ids
+        // (antes salía del catálogo completo, truncado a 500).
+        const catalogById = new Map<number, Product>();
+        if (uniqueProductIds.length > 0) {
+          try {
+            const catalogRes = await productsAPI.getAll({ ids: uniqueProductIds.join(','), page: 1, limit: Math.min(500, uniqueProductIds.length) });
+            normalizePaged<Product>(catalogRes.data).items.forEach((product) => catalogById.set(product.id, product));
+          } catch {
+            // Sin catálogo se usa el costo que trae la receta.
+          }
+        }
 
         await Promise.all(uniqueProductIds.map(async (productId) => {
-          const catalogProduct = products.find((product) => product.id === productId)
+          const catalogProduct = catalogById.get(productId)
             ?? recipeRows.find((row) => row.product.id === productId)?.product;
           try {
             const unitsRes = await unitsAPI.getProductUnits(productId);
@@ -498,7 +506,7 @@ export default function Menu() {
           const matchedUnit = allowedUnits.find(
             (u) => u.abbreviation.toLowerCase() === String(recipeUnit).toLowerCase()
           );
-          const catalogProduct = products.find((product) => product.id === r.product.id);
+          const catalogProduct = catalogById.get(r.product.id);
           return {
             id: r.id,
             productId: r.product.id,
@@ -614,18 +622,18 @@ export default function Menu() {
     }
   };
 
-  const handleIngredientProductChange = useCallback(async (productId: string) => {
+  const handleIngredientProductChange = useCallback(async (productId: string, product: Product | null = null) => {
     setSelectedProductId(productId);
+    setIngredientProduct(product);
     if (!productId) {
       setIngredientUnits([]);
       setSelectedIngredientUnit('');
       return;
     }
-    const product = products.find(p => p.id === parseInt(productId));
     try {
       const res = await unitsAPI.getProductUnits(Number(productId));
       const configuredUnits: ProductAllowedUnit[] = res.data.data || [];
-      const units = configuredUnits.length > 0 ? configuredUnits : fallbackProductUnit(product);
+      const units = configuredUnits.length > 0 ? configuredUnits : fallbackProductUnit(product ?? undefined);
       setRecipeUnitsByProduct((previous) => ({ ...previous, [Number(productId)]: units }));
       if (units.length > 0) {
         setIngredientUnits(units);
@@ -637,12 +645,12 @@ export default function Menu() {
         setSelectedIngredientUnit(baseUnit);
       }
     } catch {
-      const units = fallbackProductUnit(product);
+      const units = fallbackProductUnit(product ?? undefined);
       setRecipeUnitsByProduct((previous) => ({ ...previous, [Number(productId)]: units }));
       setIngredientUnits(units);
       setSelectedIngredientUnit(units[0]?.abbreviation || '');
     }
-  }, [products]);
+  }, []);
 
   const addIngredient = () => {
     if (!selectedProductId) {
@@ -650,7 +658,7 @@ export default function Menu() {
       return;
     }
 
-    const product = products.find(p => p.id === parseInt(selectedProductId));
+    const product = ingredientProduct?.id === parseInt(selectedProductId) ? ingredientProduct : null;
     if (!product) return;
     const parsedQuantity = Number(quantity);
     if (!Number.isFinite(parsedQuantity) || parsedQuantity <= 0) {
@@ -682,6 +690,7 @@ export default function Menu() {
 
     setRecipe((previous) => [...previous, newIngredient]);
     setSelectedProductId('');
+    setIngredientProduct(null);
     setSelectedIngredientUnit('');
     setIngredientUnits([]);
     setQuantity('');
@@ -812,6 +821,7 @@ export default function Menu() {
       setRecipe([]);
       setRecipeUnitsByProduct({});
       setSelectedProductId('');
+      setIngredientProduct(null);
       setSelectedIngredientUnit('');
       setIngredientUnits([]);
       setQuantity('');
@@ -1632,11 +1642,14 @@ export default function Menu() {
               <Field label="Incorporar ingrediente" htmlFor="menu-ingredient-product">
                 <div className={s.addRow} role="group" aria-label="Incorporar ingrediente">
                   <div className={s.addProduct}>
-                    <AppSelect<string>
+                    <ProductAsyncSelect
                       inputId="menu-ingredient-product"
-                      options={products.map(p => ({ value: p.id.toString(), label: p.name }))}
-                      value={selectedProductId || null}
-                      onChange={(v) => void handleIngredientProductChange(v ?? '')}
+                      type={RECIPE_PRODUCT_TYPES}
+                      excludeIds={recipe.map((ingredient) => ingredient.productId)}
+                      formatLabel={(p) => p.name}
+                      selectedLabel={ingredientProduct?.name}
+                      value={selectedProductId ? Number(selectedProductId) : null}
+                      onChange={(id, product) => void handleIngredientProductChange(id ? String(id) : '', product)}
                       placeholder="Buscar..."
                       isDisabled={!canMutateMenu}
                     />
@@ -1863,12 +1876,14 @@ export default function Menu() {
                     label={modifierForm.inventoryEffect === 'REMOVE' ? 'Ingrediente de la receta a quitar' : 'Producto / insumo a consumir (opcional)'}
                     htmlFor="modifier-product"
                   >
-                    <AppSelect<string>
+                    <ProductAsyncSelect
                       inputId="modifier-product"
-                      options={modifierProducts.map((p) => ({ value: String(p.id), label: p.sku ? `${p.name} (${p.sku})` : p.name }))}
-                      value={modifierForm.productId || null}
-                      onChange={(v) => setModifierForm({ ...modifierForm, productId: v ?? '', ...(v ? {} : { consumeQuantity: '', unitId: '' }) })}
+                      type={MODIFIER_PRODUCT_TYPES}
+                      formatLabel={(p) => p.sku ? `${p.name} (${p.sku})` : p.name}
+                      value={modifierForm.productId ? Number(modifierForm.productId) : null}
+                      onChange={(id) => setModifierForm({ ...modifierForm, productId: id ? String(id) : '', ...(id ? {} : { consumeQuantity: '', unitId: '' }) })}
                       placeholder="Sin vínculo de inventario"
+                      isClearable
                     />
                   </Field>
                   <Field label={modifierForm.inventoryEffect === 'REMOVE' ? 'Cantidad a quitar (vacío = todo)' : 'Cantidad a consumir'} htmlFor="modifier-qty">

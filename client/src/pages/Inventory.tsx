@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { collectAllPages } from '../components/hr/collectAllPages';
 import { autoPurchaseOrdersAPI, branchesAPI, productsAPI, inventoryMovementsAPI, categoriesAPI, suppliersAPI, unitsAPI, settingsAPI } from '../services/api';
 // import Input from '../components/Input';
 import { ToastContainer } from '../components/Toast';
@@ -333,7 +334,12 @@ export default function Inventory() {
 
     const loadInventory = useCallback(async () => {
         const results = await Promise.allSettled([
-            productsAPI.getAll({ active: true, limit: 500 }),
+            // La cuadrícula filtra, ordena (stock bajo primero) y cuenta en el cliente: se recorren
+            // todas las páginas del servidor para no perder filas ni falsear los contadores.
+            collectAllPages<Product>(async (page) => {
+                const res = await productsAPI.getAll({ active: true, page, limit: 500 });
+                return { items: res.data.data || [], pagination: res.data.pagination };
+            }),
             productsAPI.getLowStock(),
             autoPurchaseOrdersAPI.getSuggestions()
         ]);
@@ -341,7 +347,7 @@ export default function Inventory() {
         const [productsRes, lowStockRes, suggestionsRes] = results;
 
         if (productsRes.status === 'fulfilled') {
-            setProducts(productsRes.value.data.data || []);
+            setProducts(productsRes.value);
             setLoadIssue('Productos');
         } else {
             console.error('Error loading products:', productsRes.reason);
@@ -871,7 +877,7 @@ export default function Inventory() {
                 active={filter}
                 onChange={(id) => setFilter(id as typeof filter)}
                 tabs={[
-                    { id: 'all', label: 'Todos', badge: productsFailed ? undefined : (products.length >= 500 ? '500+' : products.length) },
+                    { id: 'all', label: 'Todos', badge: productsFailed ? undefined : products.length },
                     { id: 'INGREDIENT', label: 'Ingredientes', badge: productsFailed ? undefined : products.filter((p) => p.type === 'INGREDIENT').length },
                     { id: 'PRODUCT_FOR_SALE', label: 'Productos', badge: productsFailed ? undefined : products.filter((p) => p.type === 'PRODUCT_FOR_SALE').length },
                     { id: 'INTERMEDIATE', label: 'Intermedios', badge: productsFailed ? undefined : products.filter((p) => p.type === 'INTERMEDIATE').length },

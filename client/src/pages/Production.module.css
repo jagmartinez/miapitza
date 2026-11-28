@@ -9,10 +9,6 @@
 .good { color: var(--ui-success); font-weight: 600; }
 .rowActions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--ui-space-1); }
 .form { display: flex; flex-direction: column; gap: var(--ui-space-5); min-width: 0; }
-.masterDetail { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: var(--ui-space-4); align-items: start; margin-top: var(--ui-space-4); }
-.master, .detail { min-width: 0; }
-.detail { border: 1px solid var(--ui-border); border-radius: var(--ui-radius-lg); background: var(--ui-surface); padding: var(--ui-space-4); }
-@media (max-width: 1100px) { .masterDetail { grid-template-columns: minmax(0, 1fr); } }
 .variation { display: flex; flex-direction: column; gap: var(--ui-space-1); padding: var(--ui-space-2) var(--ui-space-3); border-left: 3px solid var(--ui-border); background: var(--ui-surface-2); border-radius: 0 var(--ui-radius-sm) var(--ui-radius-sm) 0; font-size: var(--ui-text-sm); }
 .variationUp { border-left-color: var(--ui-warning); background: var(--ui-warning-soft); }
 .usedIn { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--ui-space-2); }
@@ -35,11 +31,8 @@
 .panelHead h3 { margin: 0; font-size: var(--ui-text-md); }
 .panelHead span { color: var(--ui-text-muted); font-size: var(--ui-text-sm); }
 
-/* Detalle de receta (maestro-detalle del mockup). */
+/* Detalle de receta (cuerpo del modal de detalle). */
 .recipeDetail { display: flex; flex-direction: column; gap: var(--ui-space-4); min-width: 0; }
-.recipeHead { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--ui-space-3); }
-.recipeTitle { margin: 0; font-size: 18px; font-weight: 700; color: var(--ui-text); }
-.recipeMeta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ui-space-2); }
 .facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 7.5rem), 1fr)); gap: var(--ui-space-3); margin: 0; border-top: 1px solid var(--ui-border); border-bottom: 1px solid var(--ui-border); }
 .facts > div { padding: var(--ui-space-3) var(--ui-space-3) var(--ui-space-3) 0; min-width: 0; overflow-wrap: anywhere; }
 .facts > div + div { padding-left: var(--ui-space-3); border-left: 1px solid var(--ui-border); }

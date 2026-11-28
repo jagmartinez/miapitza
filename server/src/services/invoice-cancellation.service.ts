@@ -249,18 +249,36 @@ export class InvoiceCancellationService {
         return snapshot;
     }
 
+    private static listWhere(companyId: number, filters: { branchId?: number; startDate?: Date; endDate?: Date; q?: string }) {
+        const q = filters.q?.trim();
+        return {
+            companyId,
+            ...(filters.branchId ? { branchId: filters.branchId } : {}),
+            ...(filters.startDate || filters.endDate ? {
+                cancelledAt: { ...(filters.startDate ? { gte: filters.startDate } : {}), ...(filters.endDate ? { lte: filters.endDate } : {}) }
+            } : {}),
+            ...(q ? { OR: [{ originalInvoiceNumber: { contains: q } }, { reason: { contains: q } }] } : {})
+        };
+    }
+
+    private static readonly LIST_SELECT = { id: true, orderId: true, branchId: true, originalInvoiceNumber: true, reason: true, cancelledAt: true, cancelledBy: { select: { id: true, name: true } } } as const;
+
     static async list(companyId: number, filters: { branchId?: number; startDate?: Date; endDate?: Date } = {}) {
         return prisma.fiscalInvoiceCancellation.findMany({
-            where: {
-                companyId,
-                ...(filters.branchId ? { branchId: filters.branchId } : {}),
-                ...(filters.startDate || filters.endDate ? {
-                    cancelledAt: { ...(filters.startDate ? { gte: filters.startDate } : {}), ...(filters.endDate ? { lte: filters.endDate } : {}) }
-                } : {})
-            },
-            select: { id: true, orderId: true, branchId: true, originalInvoiceNumber: true, reason: true, cancelledAt: true, cancelledBy: { select: { id: true, name: true } } },
+            where: this.listWhere(companyId, filters),
+            select: this.LIST_SELECT,
             orderBy: [{ cancelledAt: 'desc' }, { id: 'desc' }]
         });
+    }
+
+    /** Listado paginado opt-in (q busca número de factura o motivo). */
+    static async listPaged(companyId: number, filters: { branchId?: number; startDate?: Date; endDate?: Date; q?: string }, paging: { skip: number; take: number }) {
+        const where = this.listWhere(companyId, filters);
+        const [items, total] = await Promise.all([
+            prisma.fiscalInvoiceCancellation.findMany({ where, select: this.LIST_SELECT, orderBy: [{ cancelledAt: 'desc' }, { id: 'desc' }], skip: paging.skip, take: paging.take }),
+            prisma.fiscalInvoiceCancellation.count({ where })
+        ]);
+        return { items, total };
     }
 
     static async generatePDF(orderId: number, companyId: number): Promise<Buffer> {

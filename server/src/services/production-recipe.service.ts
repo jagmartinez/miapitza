@@ -7,6 +7,9 @@ import { effectiveUnitCost } from '../utils/product-cost';
 
 type Tx = Prisma.TransactionClient;
 
+/** Variación de costo unitario (vs versión anterior) a partir de la cual una receta activa se marca "al alza". Igual que la web. */
+export const COST_VARIATION_ALERT_PCT = 5;
+
 export interface RecipeComponentInput {
     componentProductId: number;
     quantity: number;
@@ -146,6 +149,177 @@ export class ProductionRecipeService {
                     })))
             };
         }));
+    }
+
+    /** Costo de una receta sin lanzar: `{ cost, costError }` (misma regla que el listado legado). */
+    private static async safeCost(recipeId: number, companyId: number): Promise<{ cost: RecipeCost | null; costError: string | null }> {
+        try {
+            return { cost: await this.computeRecipeCost(recipeId, companyId), costError: null };
+        } catch (error: unknown) {
+            return { cost: null, costError: error instanceof Error ? error.message : String(error) };
+        }
+    }
+
+    /**
+     * Recetas con alerta de costo, calculadas sobre todo el catálogo de la empresa:
+     * - `noCost`: no inactivas cuyo costo no se puede calcular.
+     * - `rising`: activas cuyo costo unitario subió >= COST_VARIATION_ALERT_PCT frente a la versión anterior.
+     * Costoso (calcula el costo de cada receta vigente): solo se usa con `focus` o en `/alerts`.
+     */
+    static async costAlerts(companyId: number): Promise<{ rising: number[]; noCost: number[] }> {
+        const all = await prisma.productionRecipe.findMany({
+            where: { companyId },
+            select: { id: true, productId: true, version: true, status: true }
+        });
+        const memo = new Map<number, Promise<{ cost: RecipeCost | null; costError: string | null }>>();
+        const costOf = (id: number) => {
+            let p = memo.get(id);
+            if (!p) {
+                p = this.safeCost(id, companyId);
+                memo.set(id, p);
+            }
+            return p;
+        };
+        const previousOf = (r: { productId: number; version: number }) => all
+            .filter((c) => c.productId === r.productId && c.version < r.version)
+            .sort((a, b) => b.version - a.version)[0];
+
+        const rising: number[] = [];
+        const noCost: number[] = [];
+        await Promise.all(all.filter((r) => r.status !== 'INACTIVE').map(async (r) => {
+            const own = await costOf(r.id);
+            if (!own.cost) {
+                noCost.push(r.id);
+                return;
+            }
+            if (r.status !== 'ACTIVE') return;
+            const prev = previousOf(r);
+            if (!prev) return;
+            const prevCost = (await costOf(prev.id)).cost;
+            const unitCost = Number(own.cost.unitCost);
+            const previousUnitCost = Number(prevCost?.unitCost);
+            if (!prevCost || !Number.isFinite(unitCost) || !Number.isFinite(previousUnitCost) || previousUnitCost <= 0) return;
+            if (((unitCost - previousUnitCost) / previousUnitCost) * 100 >= COST_VARIATION_ALERT_PCT) rising.push(r.id);
+        }));
+        return { rising: rising.sort((a, b) => a - b), noCost: noCost.sort((a, b) => a - b) };
+    }
+
+    /**
+     * Listado paginado (opt-in). Filtros: búsqueda (nombre de receta, nombre o SKU del producto),
+     * estado (uno o varios separados por coma), producto, `componentProductId` (recetas que usan ese
+     * producto como componente) y `focus` ('rising' | 'nocost'). Cada fila trae su costo y la versión
+     * anterior con su costo (`previousVersion`) para calcular la variación sin cargar todo el catálogo.
+     */
+    static async listPaged(
+        companyId: number,
+        filters: {
+            productId?: number;
+            statuses?: string[];
+            search?: string;
+            componentProductId?: number;
+            focus?: 'rising' | 'nocost';
+        },
+        page: { skip: number; take: number }
+    ) {
+        const base: Prisma.ProductionRecipeWhereInput = { companyId };
+        if (filters.productId) base.productId = filters.productId;
+        if (filters.componentProductId) base.components = { some: { componentProductId: filters.componentProductId } };
+        const search = filters.search?.trim().slice(0, 100);
+        if (search) {
+            base.OR = [
+                { name: { contains: search } },
+                { product: { name: { contains: search } } },
+                { product: { sku: { contains: search } } }
+            ];
+        }
+        let alerts: { rising: number; nocost: number } | undefined;
+        if (filters.focus) {
+            const sets = await this.costAlerts(companyId);
+            alerts = { rising: sets.rising.length, nocost: sets.noCost.length };
+            base.id = { in: filters.focus === 'rising' ? sets.rising : sets.noCost };
+        }
+        const where: Prisma.ProductionRecipeWhereInput = filters.statuses?.length
+            ? { ...base, status: { in: filters.statuses as Prisma.EnumProductionRecipeStatusFilter['in'] } }
+            : base;
+
+        const [rows, total, grouped] = await Promise.all([
+            prisma.productionRecipe.findMany({
+                where,
+                include: this.recipeInclude(),
+                orderBy: [{ productId: 'asc' }, { version: 'desc' }, { id: 'desc' }],
+                skip: page.skip,
+                take: page.take
+            }),
+            prisma.productionRecipe.count({ where }),
+            prisma.productionRecipe.groupBy({ by: ['status'], where: base, _count: { _all: true } })
+        ]);
+
+        const counts: Record<string, number> = { all: 0, ACTIVE: 0, DRAFT: 0, INACTIVE: 0 };
+        for (const row of grouped) {
+            counts[row.status] = row._count._all;
+            counts.all += row._count._all;
+        }
+
+        // Versión anterior (la de mayor número menor a la actual) de cada producto de la página.
+        const productIds = [...new Set(rows.map((r) => r.productId))];
+        const siblings = productIds.length > 0
+            ? await prisma.productionRecipe.findMany({
+                where: { companyId, productId: { in: productIds } },
+                select: { id: true, productId: true, version: true, status: true }
+            })
+            : [];
+
+        const items = await Promise.all(rows.map(async (recipe) => {
+            const effectiveYieldUnit = this.effectiveYieldUnit(recipe);
+            const prev = siblings
+                .filter((s) => s.productId === recipe.productId && s.version < recipe.version)
+                .sort((a, b) => b.version - a.version)[0];
+            const [own, prevCost] = await Promise.all([
+                this.safeCost(recipe.id, companyId),
+                prev ? this.safeCost(prev.id, companyId) : Promise.resolve(null)
+            ]);
+            return {
+                ...recipe,
+                yieldUnitAbbreviation: effectiveYieldUnit.abbreviation,
+                yieldUnitSource: effectiveYieldUnit.source,
+                ...own,
+                previousVersion: prev && prevCost
+                    ? { id: prev.id, version: prev.version, status: prev.status, ...prevCost }
+                    : null
+            };
+        }));
+
+        return { items, total, counts, alerts };
+    }
+
+    /**
+     * Datos del detalle que antes se derivaban del catálogo completo en el cliente:
+     * versión anterior con su costo y recetas vigentes (no inactivas) que usan este producto como componente.
+     */
+    static async detailExtras(recipe: { id: number; productId: number; version: number }, companyId: number) {
+        const [prev, usedIn] = await Promise.all([
+            prisma.productionRecipe.findFirst({
+                where: { companyId, productId: recipe.productId, version: { lt: recipe.version } },
+                select: { id: true, version: true, status: true },
+                orderBy: { version: 'desc' }
+            }),
+            prisma.productionRecipe.findMany({
+                where: {
+                    companyId,
+                    id: { not: recipe.id },
+                    status: { not: 'INACTIVE' },
+                    components: { some: { componentProductId: recipe.productId } }
+                },
+                select: {
+                    id: true, productId: true, name: true, version: true, status: true,
+                    product: { select: { id: true, name: true, sku: true, type: true, unit: true } }
+                },
+                orderBy: [{ productId: 'asc' }, { version: 'desc' }, { id: 'desc' }],
+                take: 100
+            })
+        ]);
+        const previousVersion = prev ? { ...prev, ...(await this.safeCost(prev.id, companyId)) } : null;
+        return { previousVersion, usedIn };
     }
 
     static async getById(id: number, companyId: number) {

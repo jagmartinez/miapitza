@@ -7,8 +7,8 @@ import { isVoidableOrderLine, isVoidedOrderLine, orderLineVoidBlocker } from '..
 import { useDebounce } from '../utils/useDebounce';
 import PaymentModal from '../components/PaymentModal';
 import {
-    AppSelect, Badge, Button, DataTable, DateInput, Field, FormSection, FullScreenModal, Input,
-    LoadErrorState, PageContent, PageHeader, TableToolbar, Tabs, Textarea,
+    AppSelect, Badge, Button, DataTable, DateInput, Field, FormSection, FullScreenModal, IconButton, Input,
+    LoadErrorState, formatNumber, PageContent, PageHeader, TableToolbar, Tabs, Textarea,
     type Column, type Opt, type Tone,
 } from '@/ui';
 import {
@@ -63,7 +63,6 @@ export default function Orders() {
     const [statusCounts, setStatusCounts] = useState<Record<string, number>>({});
     const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
     const [voidLineItemId, setVoidLineItemId] = useState<number | null>(null);
-    const [activeTab, setActiveTab] = useState<'info' | 'items'>('info');
     const [isSidebarOpen, setIsSidebarOpen] = useState(false);
     const [searchQuery, setSearchQuery] = useState('');
     const debouncedSearch = useDebounce(searchQuery, 300);
@@ -213,7 +212,6 @@ export default function Orders() {
 
     const handleViewDetails = (order: Order) => {
         setSelectedOrder(order);
-        setActiveTab('info');
         setIsSidebarOpen(true);
     };
 
@@ -606,6 +604,41 @@ export default function Orders() {
         { key: 'total', header: `Total (${currencySymbol})`, type: 'money', accessor: (o) => Number(o.total) },
     ];
 
+    type OrderItemRow = Order['items'][number];
+    const lineColumns: Column<OrderItemRow>[] = [
+        { key: 'qty', header: 'Cant.', type: 'qty', decimals: 0, accessor: (item) => (isVoidedOrderLine(item) ? item.voidedQuantity : item.quantity) },
+        {
+            key: 'name',
+            header: 'Producto',
+            render: (item) => isVoidedOrderLine(item) ? (
+                <span className="order-line is-voided" title={item.voidReason || undefined}>
+                    <span className="order-line__name">{item.menuItem?.name || 'Item eliminado'}</span>
+                    {item.voidReason && <small>Anulado: {item.voidReason}</small>}
+                </span>
+            ) : (
+                <span className="order-line">
+                    <span className="order-line__name">{item.menuItem?.name || 'Item eliminado'}</span>
+                    {item.notes && <small>{item.notes}</small>}
+                </span>
+            ),
+        },
+        {
+            key: 'amount',
+            header: `Importe (${currencySymbol})`,
+            type: 'money',
+            accessor: (item) => (isVoidedOrderLine(item) ? null : Number(item.subtotal)),
+            render: (item) => (isVoidedOrderLine(item) ? <Badge tone="danger">Anulado</Badge> : formatNumber(Number(item.subtotal), 2)),
+        },
+        {
+            key: 'actions',
+            header: 'Acciones',
+            type: 'actions',
+            render: (item) => (!isVoidedOrderLine(item) && selectedOrder && canVoidLines && isVoidableOrderLine(item) && !orderLineVoidBlocker(selectedOrder) ? (
+                <IconButton size="sm" icon={Ban} tone="danger" tooltip="Anular línea y registrar merma" label={`Anular ${item.menuItem?.name || 'línea'}`} onClick={() => setVoidLineItemId(item.id)} />
+            ) : null),
+        },
+    ];
+
     // Acciones de la orden en el pie del modal: cancelar a la izquierda, el resto a la derecha.
     const orderActions = selectedOrder ? getActionButtons(selectedOrder) : [];
     const orderFooterStart = orderActions.filter((b) => b.key === 'cancel');
@@ -686,30 +719,12 @@ export default function Orders() {
                 onClose={() => setIsSidebarOpen(false)}
                 title={`Orden #${selectedOrder?.id ?? ''}`}
                 status={selectedOrder ? <Badge tone={getStatusTone(selectedOrder.status)} dot>{getStatusText(selectedOrder.status)}</Badge> : undefined}
-                tabs={selectedOrder ? [
-                    { id: 'info', label: 'Información' },
-                    { id: 'items', label: 'Productos', badge: selectedOrder.items?.length || 0 },
-                ] : undefined}
-                activeTab={activeTab}
-                onTabChange={(id) => setActiveTab(id as 'info' | 'items')}
                 footerStart={orderFooterStart.length > 0 ? orderFooterStart : undefined}
                 footer={orderFooterEnd.length > 0 ? orderFooterEnd : undefined}
             >
-                {selectedOrder && (activeTab === 'info' ? (
+                {selectedOrder && (
                     <div className="order-detail">
-                        <dl className="order-detail__list">
-                            <div>
-                                <dt>Estado</dt>
-                                <dd><Badge tone={getStatusTone(selectedOrder.status)} dot>{getStatusText(selectedOrder.status)}</Badge></dd>
-                            </div>
-                            <div>
-                                <dt>Estado financiero</dt>
-                                <dd><Badge tone={financialTone(selectedOrder)}>{financialLabel(selectedOrder)}</Badge></dd>
-                            </div>
-                            <div>
-                                <dt>Fecha y Hora</dt>
-                                <dd>{formatDateTime(selectedOrder.createdAt)}</dd>
-                            </div>
+                        <dl className="order-detail__list" aria-label="Datos de la orden">
                             <div>
                                 <dt>Mesa</dt>
                                 <dd>{selectedOrder.table ? `Mesa ${selectedOrder.table.number}` : 'Para Llevar'}</dd>
@@ -726,6 +741,18 @@ export default function Orders() {
                                     )}
                                     {selectedOrder.user?.name || 'Sin asignar'}
                                 </dd>
+                            </div>
+                            <div>
+                                <dt>Fecha y Hora</dt>
+                                <dd>{formatDateTime(selectedOrder.createdAt)}</dd>
+                            </div>
+                            <div>
+                                <dt>Estado</dt>
+                                <dd><Badge tone={getStatusTone(selectedOrder.status)} dot>{getStatusText(selectedOrder.status)}</Badge></dd>
+                            </div>
+                            <div>
+                                <dt>Estado financiero</dt>
+                                <dd><Badge tone={financialTone(selectedOrder)}>{financialLabel(selectedOrder)}</Badge></dd>
                             </div>
                             {selectedOrder.customerName && (
                                 <div>
@@ -773,52 +800,49 @@ export default function Orders() {
                             </section>
                         )}
 
+                        <section className="order-detail__section" aria-label="Productos de la orden">
+                            <h3 className="order-detail__heading">Productos ({selectedOrder.items?.length || 0})</h3>
+                            <DataTable<OrderItemRow>
+                                ariaLabel="Productos de la orden"
+                                variant="flat"
+                                columns={lineColumns}
+                                rows={selectedOrder.items ?? []}
+                                rowKey={(item) => item.id || item.menuItemId}
+                                hidePaginationIfSinglePage
+                                defaultPageSize={25}
+                                empty="Esta orden no tiene productos."
+                            />
+                        </section>
+
                         <dl className="order-detail__totals" aria-label="Totales">
-                            <div>
-                                <dt>Subtotal</dt>
-                                <dd>{formatMoney(Number(selectedOrder.total))}</dd>
-                            </div>
+                            {(() => {
+                                const lineSum = selectedOrder.items
+                                    .filter((item) => !isVoidedOrderLine(item))
+                                    .reduce((sum, item) => sum + Number(item.subtotal || 0), 0);
+                                const subtotal = selectedOrder.subtotal != null ? Number(selectedOrder.subtotal) : lineSum;
+                                const discount = Number(selectedOrder.discount || 0);
+                                const tip = Number(selectedOrder.tipAmount || 0);
+                                const tax = Number(selectedOrder.tax || 0);
+                                const other = Number(selectedOrder.total) - (subtotal - discount + tax + tip);
+                                const rows: Array<[string, number]> = [['Subtotal', subtotal]];
+                                if (discount > 0) rows.push(['Descuento', -discount]);
+                                if (tax > 0) rows.push(['Impuesto', tax]);
+                                if (Math.abs(other) >= 0.01) rows.push([other > 0 ? 'Impuestos y cargos' : 'Ajuste', other]);
+                                if (tip > 0) rows.push(['Propina', tip]);
+                                return rows.map(([label, value]) => (
+                                    <div key={label}>
+                                        <dt>{label}</dt>
+                                        <dd>{formatMoney(value)}</dd>
+                                    </div>
+                                ));
+                            })()}
                             <div className="order-detail__grand">
                                 <dt>Total a Pagar</dt>
                                 <dd>{formatMoney(Number(selectedOrder.total))}</dd>
                             </div>
                         </dl>
                     </div>
-                ) : (
-                    <ul className="order-lines">
-                        {selectedOrder.items?.map((item) => isVoidedOrderLine(item) ? (
-                            <li key={item.id} className="order-lines__row is-voided" title={item.voidReason || undefined}>
-                                <span className="order-lines__qty">{item.voidedQuantity}×</span>
-                                <span className="order-lines__info">
-                                    <span className="order-lines__name">{item.menuItem?.name || 'Item eliminado'}</span>
-                                    {item.voidReason && <small>Anulado: {item.voidReason}</small>}
-                                </span>
-                                <Badge tone="danger">Anulado</Badge>
-                            </li>
-                        ) : (
-                            <li key={item.id || item.menuItemId} className="order-lines__row">
-                                <span className="order-lines__qty">{item.quantity}×</span>
-                                <span className="order-lines__info">
-                                    <span className="order-lines__name">{item.menuItem?.name || 'Item eliminado'}</span>
-                                    {item.notes && <small>{item.notes}</small>}
-                                </span>
-                                <span className="order-lines__amount">{formatMoney(Number(item.subtotal))}</span>
-                                {canVoidLines && isVoidableOrderLine(item) && !orderLineVoidBlocker(selectedOrder) && (
-                                    <Button
-                                        size="sm"
-                                        variant="ghost"
-                                        icon={Ban}
-                                        className="order-lines__void"
-                                        onClick={() => setVoidLineItemId(item.id)}
-                                        title="Anular línea y registrar merma"
-                                    >
-                                        Anular
-                                    </Button>
-                                )}
-                            </li>
-                        ))}
-                    </ul>
-                ))}
+                )}
             </FullScreenModal>
 
 

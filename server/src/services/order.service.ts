@@ -490,12 +490,20 @@ export class OrderService {
         invoicedEndDate?: Date;
         invoicedOnly?: boolean;
         search?: string;
+        /** Varios estados operativos (CSV en la query `statuses`). */
+        statuses?: Array<'OPEN' | 'SENT_TO_KITCHEN' | 'IN_PREPARATION' | 'READY' | 'DELIVERED' | 'CANCELLED'>;
+        /** Solo cuentas abiertas que retienen la mesa (estado operativo o entregado, no pagadas). */
+        openAccount?: boolean;
         page?: number;
         limit?: number;
     }) {
         const where: Prisma.OrderWhereInput = { companyId };
+        const and: Prisma.OrderWhereInput[] = [];
         const searchWhere = this.buildOrderSearchWhere(filters?.search);
-        if (searchWhere) where.AND = [searchWhere];
+        if (searchWhere) and.push(searchWhere);
+        if (filters?.statuses) and.push({ status: { in: filters.statuses } });
+        if (filters?.openAccount) and.push(tableOpenAccountWhere());
+        if (and.length) where.AND = and;
 
         if (filters?.branchId) {
             where.branchId = filters.branchId;

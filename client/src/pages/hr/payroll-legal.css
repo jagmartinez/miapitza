@@ -392,3 +392,107 @@
   .hr-legal-readonly-note { margin: var(--ui-space-4) 0; }
   .hr-legal-readonly-config > section { padding: var(--ui-space-4) 0; }
 }
+
+/* ── Página «IR laboral, INSS e INATEC»: layout plano (sin tarjetas anidadas) ── */
+.hr-legal-overview {
+  display: grid;
+  gap: var(--ui-space-3);
+  padding-bottom: var(--ui-space-4);
+  border-bottom: 1px solid var(--ui-border);
+  min-width: 0;
+}
+.hr-legal-overview p { margin: 0; }
+.hr-legal-overview-facts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--ui-space-3);
+  margin: 0;
+}
+.hr-legal-overview-facts > div { display: grid; gap: 2px; min-width: 0; padding-left: var(--ui-space-3); border-left: 1px solid var(--ui-border); }
+.hr-legal-overview-facts > div:first-child { padding-left: 0; border-left: 0; }
+.hr-legal-overview-facts dt { color: var(--ui-text-muted); font-size: var(--ui-text-xs); }
+.hr-legal-overview-facts dd { margin: 0; color: var(--ui-text); font-weight: 600; overflow-wrap: anywhere; }
+
+.hr-legal-workspace { display: grid; gap: var(--ui-space-4); min-width: 0; }
+
+.hr-legal-selected {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--ui-space-3);
+  min-width: 0;
+}
+.hr-legal-selected-identity { display: grid; gap: 4px; min-width: 0; }
+.hr-legal-selected-identity h2 { margin: 0; overflow-wrap: anywhere; }
+.hr-legal-selected-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ui-space-2) var(--ui-space-3);
+  color: var(--ui-text-muted);
+  font-size: var(--ui-text-sm);
+}
+.hr-legal-selected-meta > span { display: inline-flex; align-items: center; gap: 4px; overflow-wrap: anywhere; }
+.hr-legal-selected-actions { display: flex; flex-wrap: wrap; gap: var(--ui-space-2); }
+
+.hr-legal-summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--ui-space-5) var(--ui-space-6);
+  align-items: start;
+  min-width: 0;
+}
+.hr-legal-summary > :last-child { grid-column: 1 / -1; }
+
+/* Lista de definición compacta: concepto a la izquierda, valor numérico a la derecha. */
+.hr-legal-rates { display: grid; margin: 0; min-width: 0; }
+.hr-legal-rates > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--ui-space-3);
+  padding: var(--ui-space-2) 0;
+  border-bottom: 1px solid var(--ui-border);
+  min-width: 0;
+}
+.hr-legal-rates > div:last-child { border-bottom: 0; }
+.hr-legal-rates dt { display: grid; gap: 1px; color: var(--ui-text); min-width: 0; }
+.hr-legal-rates dt small { color: var(--ui-text-muted); font-size: var(--ui-text-xs); }
+.hr-legal-rates dd {
+  margin: 0;
+  color: var(--ui-text);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+.hr-legal-rates > .hr-legal-rates-source { display: grid; gap: 2px; }
+.hr-legal-rates > .hr-legal-rates-source dt { color: var(--ui-text-muted); font-size: var(--ui-text-xs); }
+.hr-legal-rates > .hr-legal-rates-source dd {
+  color: var(--ui-text-muted);
+  font-weight: 400;
+  font-size: var(--ui-text-xs);
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 900px) {
+  .hr-legal-summary { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (max-width: 640px) {
+  .hr-legal-overview-facts { grid-template-columns: minmax(0, 1fr); }
+  .hr-legal-overview-facts > div { padding-left: 0; border-left: 0; }
+  .hr-legal-selected { align-items: stretch; flex-direction: column; }
+  .hr-legal-selected-actions > .ui-button { flex: 1 1 10rem; }
+  .hr-legal-rates dd { white-space: normal; }
+  /* Panel de parámetros (componente compartido) sin márgenes laterales extra en teléfonos. */
+  .hr-legal-form-section,
+  .hr-legal-history,
+  .hr-legal-readonly-config > section { padding-inline: 0; }
+  .hr-legal-advanced > summary,
+  .hr-legal-advanced-grid { padding-inline: 0; }
+  .hr-legal-readonly-obligations dl > div { flex-wrap: wrap; }
+}

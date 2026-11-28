@@ -55,8 +55,72 @@ export class HrScheduleController {
                 req.user!.companyId,
                 String(req.query.weekStart),
                 branchScope(req),
+                { includeUsers: queryBoolean(req.query.includeUsers) },
             );
             res.json({ success: true, data });
+        } catch (error) { handleError(error, res, next); }
+    }
+
+    static async scheduleLookupUsers(req: Request, res: Response, next: NextFunction) {
+        try {
+            const data = await WeeklyScheduleService.listLookupUsers(req.user!.companyId, {
+                weekStart: String(req.query.weekStart),
+                branchId: queryId(req.query.branchId),
+                jobPositionId: queryId(req.query.jobPositionId),
+                q: queryText(req.query.q),
+                page: queryId(req.query.page),
+                pageSize: queryId(req.query.pageSize),
+            // The requested branch is a row filter, never the actor's scope.
+            }, branchScope(req));
+            res.json({ success: true, data });
+        } catch (error) { handleError(error, res, next); }
+    }
+
+    static async scheduleRoster(req: Request, res: Response, next: NextFunction) {
+        try {
+            const data = await WeeklyScheduleService.listRoster(req.user!.companyId, {
+                weekStart: String(req.query.weekStart),
+                branchId: queryId(req.query.branchId),
+                jobPositionId: queryId(req.query.jobPositionId),
+                q: queryText(req.query.q),
+                page: queryId(req.query.page),
+                pageSize: queryId(req.query.pageSize),
+            // Requested branch filters rows/shifts only; schedule metadata (draft/published)
+            // must never disappear because of a filter for company-wide users.
+            }, branchScope(req));
+            res.json({ success: true, data });
+        } catch (error) { handleError(error, res, next); }
+    }
+
+    static async addShift(req: Request, res: Response, next: NextFunction) {
+        try {
+            const data = await WeeklyScheduleService.addDraftShift(
+                Number(req.params.id), req.user!.companyId,
+                { expectedRevision: req.body.expectedRevision, shift: req.body.shift as ScheduledShiftInput },
+                req.user!.userId, branchScope(req),
+            );
+            res.status(201).json({ success: true, data, message: 'Turno agregado al borrador' });
+        } catch (error) { handleError(error, res, next); }
+    }
+
+    static async updateShift(req: Request, res: Response, next: NextFunction) {
+        try {
+            const data = await WeeklyScheduleService.updateDraftShift(
+                Number(req.params.id), Number(req.params.shiftId), req.user!.companyId,
+                { expectedRevision: req.body.expectedRevision, shift: req.body.shift as ScheduledShiftInput },
+                req.user!.userId, branchScope(req),
+            );
+            res.json({ success: true, data, message: 'Turno actualizado' });
+        } catch (error) { handleError(error, res, next); }
+    }
+
+    static async deleteShift(req: Request, res: Response, next: NextFunction) {
+        try {
+            const data = await WeeklyScheduleService.deleteDraftShift(
+                Number(req.params.id), Number(req.params.shiftId), req.user!.companyId,
+                req.query.expectedRevision, req.user!.userId, branchScope(req),
+            );
+            res.json({ success: true, data, message: 'Turno eliminado del borrador' });
         } catch (error) { handleError(error, res, next); }
     }
 

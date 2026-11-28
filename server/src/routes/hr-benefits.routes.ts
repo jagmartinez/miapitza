@@ -16,12 +16,14 @@ const datePattern = /^\d{4}-\d{2}-\d{2}$/;
 const listQuery = {
   status: { type: 'string' as const, max: 32 },
   search: { type: 'string' as const, max: 120 },
+  q: { type: 'string' as const, max: 120 },
   userId: { type: 'number' as const, integer: true, min: 1 },
   branchId: { type: 'number' as const, integer: true, min: 1 },
   dateFrom: { type: 'string' as const, pattern: datePattern },
   dateTo: { type: 'string' as const, pattern: datePattern },
   page: { type: 'number' as const, integer: true, min: 1 },
   limit: { type: 'number' as const, integer: true, min: 1, max: 100 },
+  pageSize: { type: 'number' as const, integer: true, min: 1, max: 100 },
 };
 const travelFields = [
   'userId',

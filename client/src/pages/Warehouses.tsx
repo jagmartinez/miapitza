@@ -1,5 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { warehousesAPI, inventoryMovementsAPI, branchesAPI, productsAPI, unitsAPI } from '../services/api';
+import { collectAllPages } from '../components/hr/collectAllPages';
+import { warehousesAPI, inventoryMovementsAPI, branchesAPI, unitsAPI } from '../services/api';
+import ProductAsyncSelect from '../components/ProductAsyncSelect';
 import { ToastContainer } from '../components/Toast';
 import { useToast } from '../hooks/useToast';
 import { useAuth } from '../hooks/useAuth';
@@ -66,7 +68,8 @@ export default function Warehouses() {
     const canTransferStock = hasAnyRole(user, ['SUPERADMIN', 'ADMIN', 'BODEGA']);
     const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
     const [branches, setBranches] = useState<Branch[]>([]);
-    const [products, setProducts] = useState<Product[]>([]);
+    // Producto elegido en el buscador del traslado (búsqueda en el servidor).
+    const [transferProduct, setTransferProduct] = useState<Product | null>(null);
     const [loading, setLoading] = useState(true);
     const [loadError, setLoadError] = useState<string | null>(null);
     const [warehouseTypeFilter, setWarehouseTypeFilter] = useState<TypeFilter>('ALL');
@@ -101,14 +104,12 @@ export default function Warehouses() {
     const loadData = async () => {
         setLoading(true);
         try {
-            const [whRes, brRes, prRes] = await Promise.all([
+            const [whRes, brRes] = await Promise.all([
                 warehousesAPI.getAll(),
                 branchesAPI.getAll(),
-                productsAPI.getAll({ active: true, limit: 500 })
             ]);
             setWarehouses(whRes.data.data);
             setBranches(brRes.data.data);
-            setProducts(prRes.data.data || []);
             setLoadError(null);
         } catch (e) {
             console.error(e);
@@ -168,8 +169,14 @@ export default function Warehouses() {
         }
     };
 
-    const handleTransferProductChange = useCallback(async (productId: string) => {
-        const product = products.find(p => p.id === parseInt(productId));
+    const handleTransferProductChange = useCallback(async (id: number | null, product: Product | null) => {
+        setTransferProduct(product);
+        if (!id) {
+            setTransferUnits([]);
+            setTransferData(prev => ({ ...prev, productId: '', unit: '' }));
+            return;
+        }
+        const productId = String(id);
         try {
             const res = await unitsAPI.getProductUnits(Number(productId));
             const units: ProductAllowedUnit[] = res.data.data || [];
@@ -191,7 +198,7 @@ export default function Warehouses() {
             setTransferUnits([{ unitId: 0, abbreviation: baseUnit, name: baseUnit, conversionFactor: 1, isBase: true, isDefault: true }] as ProductAllowedUnit[]);
             setTransferData(prev => ({ ...prev, productId, unit: baseUnit }));
         }
-    }, [products]);
+    }, []);
 
     const handleTransfer = async (e: React.FormEvent) => {
         e.preventDefault();
@@ -215,6 +222,7 @@ export default function Warehouses() {
             showSuccess('Traslado realizado correctamente');
             setShowTransfer(false);
             setTransferData({ fromWarehouseId: '', toWarehouseId: '', productId: '', quantity: '', reference: '', unit: '' });
+            setTransferProduct(null);
             setTransferUnits([]);
             loadData();
         } catch (err: unknown) {
@@ -226,8 +234,13 @@ export default function Warehouses() {
 
     const viewTransferHistory = async () => {
         try {
-            const res = await inventoryMovementsAPI.getAll({ type: 'TRANSFER' });
-            setTransferHistory(res.data.data || []);
+            // Cada traslado tiene dos movimientos (salida y entrada): se agrupan en el cliente,
+            // así que se recorren todas las páginas (500 por vez) en lugar de quedar cortado en 100.
+            const all = await collectAllPages<InventoryMovement>(async (page) => {
+                const res = await inventoryMovementsAPI.getAll({ type: 'TRANSFER', page, limit: 500 });
+                return { items: res.data.data || [], pagination: res.data.pagination };
+            });
+            setTransferHistory(all);
             setShowHistory(true);
         } catch (error) {
             showError(getApiErrorMessage(error, 'Error al cargar historial de transferencias'));
@@ -539,13 +552,16 @@ export default function Warehouses() {
                     <FormSection step={2} title="Producto y cantidad" description="La cantidad se descuenta del origen en la unidad elegida.">
                         <FormGrid>
                             <Field label="Producto" htmlFor="transfer-product" required>
-                                <AppSelect
+                                <ProductAsyncSelect
                                     isClearable={false}
                                     inputId="transfer-product"
-                                    options={products.map((p) => ({ value: p.id.toString(), label: `${p.name} (${p.unit})` }))}
-                                    value={transferData.productId || null}
-                                    onChange={(v) => { if (v) void handleTransferProductChange(v); }}
-                                    placeholder="Seleccionar producto..."
+                                    // Solo productos con existencia registrada en la bodega origen.
+                                    warehouseId={transferData.fromWarehouseId ? Number(transferData.fromWarehouseId) : null}
+                                    formatLabel={(p) => `${p.name} (${p.unit})`}
+                                    selectedLabel={transferProduct ? `${transferProduct.name} (${transferProduct.unit})` : undefined}
+                                    value={transferData.productId ? Number(transferData.productId) : null}
+                                    onChange={(id, product) => { if (id) void handleTransferProductChange(id, product); }}
+                                    placeholder="Buscar producto por nombre o SKU..."
                                 />
                             </Field>
                             <Field label="Cantidad" htmlFor="transfer-quantity" required>

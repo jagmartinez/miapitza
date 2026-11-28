@@ -6,6 +6,7 @@ import { getErrorMessage } from '../utils/error';
 import { CashError } from '../services/cash-errors';
 import { redactBlindSummary } from '../services/cash-blind';
 import { assertBranchAccess, isCompanyWide, resolveBranchScope } from '../utils/branch-scope';
+import { buildPagination, parsePagination, sendPaged } from '../utils/pagination';
 
 export class CashShiftController {
 
@@ -66,6 +67,15 @@ export class CashShiftController {
 
             if (req.query.endDate) {
                 filters.endDate = req.query.endDate as string;
+            }
+
+            const pg = parsePagination(req.query);
+            if (pg) {
+                const rawQ = req.query.q ?? req.query.search;
+                const q = typeof rawQ === 'string' ? rawQ.trim().slice(0, 100) : '';
+                if (q) filters.q = q;
+                const { items, total, counts } = await CashShiftService.getPaged(companyId, filters, pg);
+                return sendPaged(res, items, buildPagination(pg.page, pg.limit, total), { counts });
             }
 
             const shifts = await CashShiftService.getAll(companyId, filters);

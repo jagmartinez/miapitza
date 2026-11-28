@@ -125,6 +125,8 @@ function useMeasuredColumns<T>(columns: Column<T>[], enabled: boolean) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const [measured, setMeasured] = useState<Measured | null>(null);
   const [, setTick] = useState(0);
+  /** Ancho disponible con el que se pintó la plantilla estimada (antes de poder medir filas). */
+  const widthRef = useRef<number | undefined>(undefined);
   const sig = columns.map((c) => `${c.key}:${c.type ?? ''}:${c.width ?? ''}`).join('|');
 
   // Sin deps a propósito: un `render` puede cambiar sin que cambien las filas. No hay bucle porque
@@ -134,7 +136,15 @@ function useMeasuredColumns<T>(columns: Column<T>[], enabled: boolean) {
     const table = tableRef.current;
     if (!enabled || !table) return;
     const bodyRows = table.querySelectorAll(':scope > tbody > tr[data-measure]');
-    if (bodyRows.length === 0) return; // carga, vacío o error: se conserva la última medición
+    if (bodyRows.length === 0) {
+      // Carga, vacío o error: se conserva la última medición; la estimada se ajusta al ancho disponible.
+      const w = scrollRef.current?.clientWidth || undefined;
+      if (w !== widthRef.current) {
+        widthRef.current = w;
+        setTick((t) => t + 1);
+      }
+      return;
+    }
     const rowEls = [
       ...Array.from(table.querySelectorAll(':scope > thead > tr')),
       ...Array.from(bodyRows),
@@ -143,6 +153,7 @@ function useMeasuredColumns<T>(columns: Column<T>[], enabled: boolean) {
     const n = columns.length;
     const headerPx = new Array<number>(n).fill(0);
     const contentPx = new Array<number>(n).fill(0);
+    const minPx = new Array<number>(n).fill(0);
     const scroll = scrollRef.current;
     const prevHeight = scroll?.style.height ?? '';
     // Congela el alto: al poner todo en una línea las filas se acortan y el scroll de la página podría saltar.
@@ -159,8 +170,19 @@ function useMeasuredColumns<T>(columns: Column<T>[], enabled: boolean) {
           else contentPx[i] = Math.max(contentPx[i], w);
         }
       }
+      table.classList.remove('ui-table--measuring');
+      table.classList.add('ui-table--measuring-min');
+      for (const tr of rowEls) {
+        const cells = tr.children;
+        if (cells.length !== n) continue;
+        for (let i = 0; i < n; i++) {
+          const cell = cells[i] as HTMLElement;
+          if (cell.tagName !== 'TH') minPx[i] = Math.max(minPx[i], cell.getBoundingClientRect().width);
+        }
+      }
     } finally {
       table.classList.remove('ui-table--measuring');
+      table.classList.remove('ui-table--measuring-min');
       if (scroll) scroll.style.height = prevHeight;
     }
     if (!headerPx.some((w) => w > 0) && !contentPx.some((w) => w > 0)) return; // oculto o jsdom
@@ -172,7 +194,9 @@ function useMeasuredColumns<T>(columns: Column<T>[], enabled: boolean) {
         // +1 px: el redondeo subpíxel no debe partir una fecha u hora.
         headerPx: headerPx[i] ? headerPx[i] + 1 : 0,
         contentPx: contentPx[i] ? contentPx[i] + 1 : 0,
+        minContentPx: minPx[i] ? minPx[i] + 1 : 0,
       })),
+      scroll?.clientWidth,
     );
     if (!measured || measured.sig !== sig || measured.template !== res.template || measured.minWidth !== res.minWidth) {
       setMeasured({ sig, ...res });
@@ -205,7 +229,7 @@ function useMeasuredColumns<T>(columns: Column<T>[], enabled: boolean) {
   }, [enabled]);
 
   const current = enabled && measured && measured.sig === sig ? measured : null;
-  return { tableRef, scrollRef, measured: current };
+  return { tableRef, scrollRef, measured: current, availablePx: widthRef.current };
 }
 
 const INTERACTIVE = 'button, a, input, label, select, textarea, [role=switch], [role=checkbox], [role=button]';
@@ -253,10 +277,10 @@ export function DataTable<T>({
         };
 
   const stacked = stackOnMobile && belowMd;
-  const { tableRef, scrollRef, measured } = useMeasuredColumns(columns, !stacked);
+  const { tableRef, scrollRef, measured, availablePx } = useMeasuredColumns(columns, !stacked);
   // Primera pinta con la plantilla estimada por tipo; tras medir (antes de pintar), la plantilla por contenido.
-  const gridStyle = stacked ? undefined : { gridTemplateColumns: measured?.template ?? columnTemplate(columns) };
-  const colsMin = measured?.minWidth ?? columnsMinWidth(columns);
+  const gridStyle = stacked ? undefined : { gridTemplateColumns: measured?.template ?? columnTemplate(columns, availablePx) };
+  const colsMin = measured?.minWidth ?? columnsMinWidth(columns, availablePx);
   // `max()` no acepta números sin unidad: '0' se pasa como '0px'.
   const tableMinWidth = `max(${/^\d+(\.\d+)?$/.test(minWidth) ? `${minWidth}px` : minWidth}, ${colsMin}px)`;
   const labelOf = (c: Column<T>) => (stacked && typeof c.header === 'string' ? c.header : undefined);

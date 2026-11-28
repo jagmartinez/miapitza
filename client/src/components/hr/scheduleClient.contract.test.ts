@@ -5,6 +5,7 @@ const apiMock = vi.hoisted(() => ({
     post: vi.fn(),
     put: vi.fn(),
     patch: vi.fn(),
+    delete: vi.fn(),
 }));
 
 vi.mock('../../services/api', () => ({ default: apiMock }));
@@ -42,6 +43,76 @@ describe('Phase 2 schedule API contract', () => {
         apiMock.post.mockReset();
         apiMock.put.mockReset();
         apiMock.patch.mockReset();
+        apiMock.delete.mockReset();
+    });
+
+    it('reads the paged roster with opt-in page/pageSize and server-side search', async () => {
+        apiMock.get.mockResolvedValueOnce(response({
+            users: [{ id: 3, name: 'Ana', username: 'ana' }],
+            total: 4200, page: 2, pageSize: 50, primaryScheduleId: 7,
+            schedules: [schedule], dayCounts: { '2026-07-13': 311 }, hasAnyShifts: true, conflicts: [],
+        }, true));
+        const result = await scheduleClient.getScheduleRoster({
+            weekStart: '2026-07-13', branchId: 4, jobPositionId: 5, q: '  ana ', page: 2, pageSize: 50,
+        });
+
+        expect(apiMock.get).toHaveBeenCalledWith('/v1/hr/schedules/roster', {
+            params: { weekStart: '2026-07-13', branchId: 4, jobPositionId: 5, q: 'ana', page: 2, pageSize: 50 },
+        });
+        expect(result).toEqual(expect.objectContaining({
+            total: 4200, page: 2, pageSize: 50, primaryScheduleId: 7, hasAnyShifts: true,
+            dayCounts: { '2026-07-13': 311 }, fromCache: true,
+        }));
+        expect(result.schedules[0].shifts[0]).toEqual(expect.objectContaining({ date: '2026-07-13', startTime: '08:00' }));
+    });
+
+    it('loads lookups without users on request and searches users server-side', async () => {
+        apiMock.get
+            .mockResolvedValueOnce(response({ users: [], branches: [{ id: 4 }], positions: [{ id: 5 }] }))
+            .mockResolvedValueOnce(response({ users: [{ id: 3, name: 'Ana', username: 'ana' }], total: 1, page: 1, pageSize: 50 }));
+
+        await scheduleClient.getScheduleLookups('2026-07-13', { includeUsers: false });
+        const found = await scheduleClient.searchScheduleUsers({ weekStart: '2026-07-13', q: ' ana ', page: 1, pageSize: 50 });
+
+        expect(apiMock.get).toHaveBeenNthCalledWith(1, '/v1/hr/schedules/lookups', {
+            params: { weekStart: '2026-07-13', includeUsers: false },
+        });
+        expect(apiMock.get).toHaveBeenNthCalledWith(2, '/v1/hr/schedules/lookups/users', {
+            params: { weekStart: '2026-07-13', q: 'ana', page: 1, pageSize: 50 },
+        });
+        expect(found).toEqual({ users: [{ id: 3, name: 'Ana', username: 'ana' }], total: 1, page: 1, pageSize: 50 });
+    });
+
+    it('keeps the whole-week colour legend from the roster', async () => {
+        const legend = [{ shiftTemplateId: 3, templateName: 'Apertura', templateColor: '#2563EB', startTime: '08:00', endTime: '16:00' }];
+        apiMock.get.mockResolvedValueOnce(response({
+            users: [], total: 0, page: 1, pageSize: 25, schedules: [], dayCounts: {}, hasAnyShifts: true, legend, conflicts: [],
+        }));
+        await expect(scheduleClient.getScheduleRoster({ weekStart: '2026-07-13', page: 1, pageSize: 25 }))
+            .resolves.toEqual(expect.objectContaining({ legend }));
+    });
+
+    it('rejects a malformed roster instead of rendering an empty week', async () => {
+        apiMock.get.mockResolvedValueOnce(response({ users: [], schedules: [] }));
+        await expect(scheduleClient.getScheduleRoster({ weekStart: '2026-07-13' })).rejects.toThrow('formato esperado');
+    });
+
+    it('sends single-shift draft mutations with the optimistic revision', async () => {
+        const mutation = { scheduleId: 7, revision: 3, shift };
+        apiMock.post.mockResolvedValueOnce(response(mutation));
+        apiMock.put.mockResolvedValueOnce(response(mutation));
+        apiMock.delete.mockResolvedValueOnce(response({ scheduleId: 7, revision: 4, shiftId: 9 }));
+        const payload = { expectedRevision: 2, shift: {
+            userId: 3, branchId: 4, jobPositionId: 5, date: '2026-07-13', startTime: '08:00', endTime: '17:00', breakMinutes: 30,
+        } };
+
+        await expect(scheduleClient.addScheduleShift(7, payload)).resolves.toEqual(expect.objectContaining({ revision: 3 }));
+        await scheduleClient.updateScheduleShift(7, 9, payload);
+        await expect(scheduleClient.deleteScheduleShift(7, 9, 3)).resolves.toEqual({ scheduleId: 7, revision: 4, shiftId: 9 });
+
+        expect(apiMock.post).toHaveBeenCalledWith('/v1/hr/schedules/7/shifts/add', payload);
+        expect(apiMock.put).toHaveBeenCalledWith('/v1/hr/schedules/7/shifts/9', payload);
+        expect(apiMock.delete).toHaveBeenCalledWith('/v1/hr/schedules/7/shifts/9', { params: { expectedRevision: 3 } });
     });
 
     it('sends every supported schedule filter and preserves offline-cache provenance', async () => {
@@ -165,7 +236,7 @@ describe('Phase 2 schedule API contract', () => {
             active: false,
             expectedRevision: 5,
         });
-        expect(apiMock).not.toHaveProperty('delete');
+        expect(apiMock.delete).not.toHaveBeenCalled();
     });
 
     it('treats a published week without a schedule as a valid empty team result', async () => {

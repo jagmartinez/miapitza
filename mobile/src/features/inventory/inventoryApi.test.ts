@@ -198,6 +198,29 @@ describe('inventory data layer', () => {
     });
 });
 
+describe('recentPage', () => {
+    it('sends status + page + pageSize (capped at 50) and reads { items, total }', async () => {
+        const env = await setup();
+        env.reply(() => sheetReply({ items: [{ id: 9 }], total: 31 }));
+        expect(await env.inventory.recentPage('approved', 2, 80)).toEqual({ items: [{ id: 9 }], total: 31 });
+        expect(env.seen[0].url).toBe(COUNT_URL);
+        expect(env.seen[0].params).toEqual({ status: 'approved', page: 2, pageSize: 50 });
+    });
+
+    it('offline: page 1 falls back to its own cached copy, a later page is refused instead of mixing an old snapshot', async () => {
+        const env = await setup();
+        env.reply((req) => sheetReply({ items: [{ id: (req.params as { page: number }).page }], total: 40 }));
+        await env.inventory.recentPage('all', 1, 20);
+        await env.inventory.recentPage('all', 2, 20);
+        env.reply(() => ({ network: true }));
+        expect(await env.inventory.recentPage('all', 1, 20)).toEqual({ items: [{ id: 1 }], total: 40 });
+        await expect(env.inventory.recentPage('all', 2, 20)).rejects.toBeInstanceOf(OfflineError);
+        // Each page has its own cache entry: page 1 never answers with page 2's rows.
+        env.reply((req) => sheetReply({ items: [{ id: 100 + (req.params as { page: number }).page }], total: 40 }));
+        expect(await env.inventory.recentPage('all', 1, 20)).toEqual({ items: [{ id: 101 }], total: 40 });
+    });
+});
+
 describe('count lines are never left failed', () => {
     async function queued() {
         const env = await setup();

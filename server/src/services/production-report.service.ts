@@ -132,7 +132,7 @@ export class ProductionReportService {
                 warehouse: { select: { id: true, name: true } },
                 user: { select: { id: true, name: true } }
             },
-            orderBy: { date: 'desc' }
+            orderBy: [{ date: 'desc' }, { id: 'desc' }]
         });
 
         const plannedByUnit = new Map<string, number>();
@@ -223,7 +223,7 @@ export class ProductionReportService {
             }
         }
 
-        const items = Array.from(byComponent.values()).sort((a, b) => b.totalCost - a.totalCost);
+        const items = Array.from(byComponent.values()).sort((a, b) => (b.totalCost - a.totalCost) || (a.componentProductId - b.componentProductId));
         const totalCost = items.reduce((s, i) => s + i.totalCost, 0);
         return { summary: { components: items.length, totalCost }, items };
     }
@@ -246,7 +246,7 @@ export class ProductionReportService {
                     }
                 }
             },
-            orderBy: { finishedAt: 'desc' }
+            orderBy: [{ finishedAt: 'desc' }, { id: 'desc' }]
         });
 
         const items = orders.map((o) => {
@@ -323,7 +323,7 @@ export class ProductionReportService {
                 product: { select: { id: true, name: true, sku: true, type: true } },
                 warehouse: { select: { id: true, name: true } }
             },
-            orderBy: { createdAt: 'desc' }
+            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }]
         });
         const productionOrderIds = [...new Set(movements.flatMap((movement) => {
             const match = movement.reference?.match(/^PROD-(\d+)$/);
@@ -452,6 +452,50 @@ export class ProductionReportService {
         );
 
         return { summary: { products: items.length }, items };
+    }
+
+    /** Rentabilidad paginada en BD: solo la página consulta su última producción. Orden nombre asc, id asc. */
+    static async getProfitabilityPaged(companyId: number, filters: BaseFilters, page: { skip: number; take: number }) {
+        const where: Prisma.ProductWhereInput = {
+            companyId,
+            active: true,
+            type: { in: ['PRODUCT_FOR_SALE', 'BOTH', 'INTERMEDIATE'] }
+        };
+        if (filters.productId) where.id = filters.productId;
+
+        const [products, total] = await Promise.all([
+            prisma.product.findMany({
+                where,
+                select: { id: true, name: true, sku: true, type: true, price: true, currentAverageCost: true, cost: true },
+                orderBy: [{ name: 'asc' }, { id: 'asc' }],
+                skip: page.skip,
+                take: page.take
+            }),
+            prisma.product.count({ where })
+        ]);
+
+        const items = await Promise.all(products.map(async (p) => {
+            const lastProd = await prisma.productionOrder.findFirst({
+                where: { companyId, productId: p.id, status: 'FINISHED' },
+                orderBy: { finishedAt: 'desc' },
+                select: { realUnitCost: true, finishedAt: true }
+            });
+            const cost = effectiveUnitCost(p.currentAverageCost, p.cost);
+            const price = p.price != null ? Number(p.price) : null;
+            return {
+                productId: p.id,
+                name: p.name,
+                sku: p.sku,
+                type: p.type,
+                averageCost: cost,
+                lastProductionUnitCost: lastProd ? Number(lastProd.realUnitCost) : null,
+                salePrice: price,
+                margin: price != null ? price - cost : null,
+                marginPct: price != null && price > 0 ? Math.round(((price - cost) / price) * 10000) / 100 : null
+            };
+        }));
+
+        return { items, total, summary: { products: total } };
     }
 
     /**

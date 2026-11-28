@@ -20,7 +20,11 @@ function mount(ui: React.ReactNode) {
         </ToastProvider>,
     );
 }
-const api = (o: Record<string, unknown>) => o as unknown as HrApi;
+const asPage = (fn: unknown) => vi.fn(async () => {
+    const items = (await (fn as () => Promise<unknown[]>)()) ?? [];
+    return { items, total: items.length };
+});
+const api = (o: Record<string, unknown>) => ({ ...(o.myLoans ? { myLoansPage: asPage(o.myLoans) } : {}), ...o }) as unknown as HrApi;
 const policy: HrLoanPolicy = { currency: 'NIO', maxAmount: '5000', maxInstallments: 12, maxPaymentPercent: '30', minTenureMonths: 6, eligible: true, ineligibleReason: null, tenureMonths: 10 };
 
 function fill(amount: string, n: string, purpose = 'Reparación') {
