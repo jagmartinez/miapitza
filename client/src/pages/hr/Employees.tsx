@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
     Briefcase,
@@ -20,6 +20,7 @@ import {
 } from '@/ui';
 import HrLoading from '../../components/hr/HrLoading';
 import EmployeeForm from '../../components/hr/EmployeeForm';
+import { EmployeeExpediente } from './EmployeeDetail';
 import HrStatusPill from '../../components/hr/HrStatusPill';
 import { getHrErrorMessage, hrClient } from '../../components/hr/hrClient';
 import { useConfirmDialog } from '../../context/ConfirmContext';
@@ -57,6 +58,10 @@ const STATUS_OPTIONS: Array<Option & { value: HrEmploymentStatus | 'ALL' }> = [
     { value: 'SUSPENDED', label: 'Suspendidos' },
     { value: 'TERMINATED', label: 'Finalizados' },
 ];
+
+function isForbidden(error: unknown): boolean {
+    return (error as { response?: { status?: number } } | null)?.response?.status === 403;
+}
 
 function initials(employee: HrEmployee): string {
     return (employee.legalName || employee.user?.name || 'E')
@@ -121,6 +126,34 @@ export default function Employees() {
     const [editorOpen, setEditorOpen] = useState(false);
     const [editingEmployee, setEditingEmployee] = useState<HrEmployee | null>(null);
     const [saving, setSaving] = useState(false);
+    const [expediente, setExpediente] = useState<HrEmployee | null>(null);
+    const [expedienteLoading, setExpedienteLoading] = useState(false);
+    const [expedienteError, setExpedienteError] = useState<string | null>(null);
+    const [expedienteTick, setExpedienteTick] = useState(0);
+    const [expedienteRestricted, setExpedienteRestricted] = useState(false);
+    const previewId = preview?.id ?? null;
+    const previewRef = useRef<HrEmployee | null>(null);
+    previewRef.current = preview;
+
+    // El detalle muestra el expediente completo: se carga el registro protegido (la lista omite PII).
+    useEffect(() => {
+        if (previewId === null) { setExpediente(null); setExpedienteError(null); setExpedienteRestricted(false); return undefined; }
+        let cancelled = false;
+        setExpediente(null);
+        setExpedienteRestricted(false);
+        setExpedienteLoading(true);
+        setExpedienteError(null);
+        hrClient.getEmployee(previewId)
+            .then((detail) => { if (!cancelled) setExpediente(detail); })
+            .catch((loadError) => {
+                if (cancelled) return;
+                // Sin permiso de datos sensibles (403): se muestra el resumen no sensible de la lista, sin reintento.
+                if (isForbidden(loadError)) { setExpediente(previewRef.current); setExpedienteRestricted(true); return; }
+                setExpedienteError(getHrErrorMessage(loadError, 'No fue posible cargar el expediente.'));
+            })
+            .finally(() => { if (!cancelled) setExpedienteLoading(false); });
+        return () => { cancelled = true; };
+    }, [previewId, expedienteTick]);
 
     const loadLookups = useCallback(async () => {
         try {
@@ -460,28 +493,17 @@ export default function Employees() {
                 breadcrumb={['Recursos humanos', 'Personal']}
                 status={preview ? <HrStatusPill status={preview.status} /> : undefined}
                 subtitle={preview ? `${preview.jobPosition?.name ?? 'Sin puesto'} · ${preview.department?.name ?? 'Sin departamento'}` : undefined}
-                footer={preview ? (
+                footer={preview && !expedienteRestricted ? (
                     <>
-                        <Button variant="secondary" icon={Pencil} onClick={() => { const target = preview; setPreview(null); void openEdit(target); }}>Editar</Button>
-                        <Button variant="primary" icon={Eye} onClick={() => navigate(`/rh/personal/${preview.id}`)}>Abrir expediente completo</Button>
+                        <Button variant="primary" icon={Pencil} onClick={() => { const target = preview; setPreview(null); void openEdit(target); }}>Editar</Button>
                     </>
                 ) : undefined}
             >
-                {preview && (() => {
-                    const compensation = currentCompensation(preview);
-                    return (
-                        <dl className={styles.facts}>
-                            <div><dt>Código</dt><dd>{preview.employeeCode}</dd></div>
-                            <div><dt>Ingreso</dt><dd>{displayDate(preview.hireDate)}</dd></div>
-                            <div><dt>Identificación</dt><dd>{identificationText(preview)}</dd></div>
-                            <div><dt>Sucursal principal</dt><dd>{primaryBranch(preview)?.name ?? 'Sin asignar'}</dd></div>
-                            <div><dt>Usuario</dt><dd>{preview.user ? `@${preview.user.username}` : 'Sin usuario vinculado'}</dd></div>
-                            <div><dt>Compensación vigente</dt><dd>{preview.compensation === undefined ? 'Acceso restringido' : compensation ? formatHrMoney(compensation.currency, compensation.amount) : 'Sin compensación vigente'}</dd></div>
-                            <div><dt>Correo laboral</dt><dd>{preview.workEmail || '—'}</dd></div>
-                            <div><dt>Teléfono</dt><dd>{preview.phone || '—'}</dd></div>
-                        </dl>
-                    );
-                })()}
+                {preview && expedienteLoading && <HrLoading text="Cargando expediente…" />}
+                {preview && !expedienteLoading && expedienteError && (
+                    <LoadErrorState message={expedienteError} onRetry={() => setExpedienteTick((tick) => tick + 1)} />
+                )}
+                {preview && !expedienteLoading && !expedienteError && expediente && <EmployeeExpediente employee={expediente} restricted={expedienteRestricted} />}
             </FullScreenModal>
 
             <EmployeeForm

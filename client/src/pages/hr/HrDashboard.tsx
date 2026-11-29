@@ -10,6 +10,8 @@ import {
     Clock3,
     Landmark,
     MapPin,
+    MapPinOff,
+    ShieldAlert,
     Settings2,
     UserCheck,
     WalletCards,
@@ -138,7 +140,7 @@ export default function HrDashboard() {
 
             {!loading && !error && data && (
                 <>
-                    <section className={styles.kpiRow} aria-label="Resumen de personal">
+                    <section className={styles.kpiRow} aria-label="Indicadores de personal y nómina">
                         <StatCard
                             label="Requieren atención"
                             tone={attentionTotal == null ? 'neutral' : attentionTotal > 0 ? 'warning' : 'success'}
@@ -146,30 +148,27 @@ export default function HrDashboard() {
                             context={attentionTotal == null ? 'Algún pendiente no está disponible; no se suma un total parcial.' : attentionTotal > 0 ? 'Solicitudes e incidencias pendientes de resolver.' : 'Sin pendientes.'}
                             action={attentionTotal ? { label: 'Ver pendientes', onClick: () => navigate('/rh/ausencias') } : undefined}
                         />
-                        {!data.payroll.activeRule && <StatCard
-                            label="Configuración de nómina"
-                            tone={data.payroll.activeRule ? 'success' : 'warning'}
-                            value={data.payroll.activeRule ? 'Lista' : 'Pendiente'}
-                            context={data.payroll.activeRule ? 'Hay una regla legal activa (IR, INSS e INATEC).' : 'Falta activar IR, INSS e INATEC para calcular nómina.'}
-                            action={data.payroll.activeRule ? undefined : { label: 'Configurar', onClick: () => navigate('/rh/nomina/configuracion-legal') }}
-                        />}
                         <StatCard
                             label="Corridas en proceso"
                             value={asNumber(runsInProcess)}
-                            context={runsInProcess == null ? 'El estado de las corridas no está disponible.' : `Borrador, revisión o listas para pago (${asNumber(data.payroll.approvedRuns)} listas para pago).`}
-                            action={runsInProcess ? { label: 'Abrir nómina', onClick: () => navigate('/rh/nomina') } : undefined}
+                            tone={data.payroll.activeRule ? 'neutral' : 'warning'}
+                            context={!data.payroll.activeRule
+                                ? 'Falta activar IR, INSS e INATEC para calcular nómina.'
+                                : runsInProcess == null ? 'El estado de las corridas no está disponible.' : `Borrador, revisión o listas para pago (${asNumber(data.payroll.approvedRuns)} listas para pago).`}
+                            action={!data.payroll.activeRule
+                                ? { label: 'Configurar', onClick: () => navigate('/rh/nomina/configuracion-legal') }
+                                : runsInProcess ? { label: 'Abrir nómina', onClick: () => navigate('/rh/nomina') } : undefined}
                         />
-                        {data.branches.total > 0 && data.branches.attendanceEnabled < data.branches.total && <StatCard
-                            label="Sucursales sin marcaje"
-                            tone={data.branches.total > 0 && data.branches.attendanceEnabled < data.branches.total ? 'warning' : 'success'}
-                            value={`${asNumber(data.branches.attendanceEnabled)} / ${asNumber(data.branches.total)}`}
-                            context="Sucursales con marcaje habilitado: sin marcaje no se registra asistencia ni horas extra."
-                            action={data.branches.total > 0 && data.branches.attendanceEnabled < data.branches.total ? { label: 'Configurar', onClick: () => navigate('/rh/asistencia/configuracion') } : undefined}
-                        />}
-                    </section>
-
-                    {showPayrollKpis && (
-                        <section className={styles.kpiRow} aria-label="Indicadores de nómina">
+                        {data.branches.total > 0 && data.branches.attendanceEnabled < data.branches.total && (
+                            <StatCard
+                                label="Sucursales sin marcaje"
+                                tone="warning"
+                                value={`${asNumber(data.branches.attendanceEnabled)} / ${asNumber(data.branches.total)}`}
+                                context="Sucursales con marcaje habilitado: sin marcaje no se registra asistencia ni horas extra."
+                                action={{ label: 'Configurar', onClick: () => navigate('/rh/asistencia/configuracion') }}
+                            />
+                        )}
+                        {showPayrollKpis && (<>
                             {kpis.latest?.totals && (
                                 <StatCard
                                     tone="primary"
@@ -190,15 +189,6 @@ export default function HrDashboard() {
                                         : `Los aportes patronales de ${kpis.latest.code} no están disponibles; no se estima el costo.`}
                                 />
                             )}
-                            {kpis.blocking.count > 0 && (
-                                <StatCard
-                                    tone="danger"
-                                    label="Incidencias bloqueantes"
-                                    value={formatNumber(kpis.blocking.count, 0)}
-                                    context={`En ${kpis.blocking.runs.length} corrida(s) sin pagar; impiden aprobarlas.`}
-                                    action={{ label: 'Resolver', onClick: () => navigate(runPath(kpis.blocking.runs[0])) }}
-                                />
-                            )}
                             {nextPayment && (
                                 <StatCard
                                     label="Próximo pago"
@@ -207,8 +197,8 @@ export default function HrDashboard() {
                                     action={{ label: 'Abrir corrida', onClick: () => navigate(runPath(nextPayment.run)) }}
                                 />
                             )}
-                        </section>
-                    )}
+                        </>)}
+                    </section>
 
                     <div className={styles.workgrid}>
                         <section className={styles.card} aria-labelledby="hr-attention-title">
@@ -240,6 +230,20 @@ export default function HrDashboard() {
                                     <span><strong>Préstamos</strong><small>Evaluar nuevas solicitudes</small></span>
                                     <b>{asNumber(data.attention.loanRequests)}</b><ArrowRight size={17} />
                                 </Link>
+                                {kpis.blocking.count > 0 && (
+                                    <Link to={runPath(kpis.blocking.runs[0])}>
+                                        <ShieldAlert size={20} />
+                                        <span><strong>Incidencias bloqueantes</strong><small>{`En ${kpis.blocking.runs.length} corrida(s) sin pagar; impiden aprobarlas`}</small></span>
+                                        <b>{formatNumber(kpis.blocking.count, 0)}</b><ArrowRight size={17} />
+                                    </Link>
+                                )}
+                                {data.branches.total > 0 && data.branches.attendanceEnabled < data.branches.total && (
+                                    <Link to="/rh/asistencia/configuracion">
+                                        <MapPinOff size={20} />
+                                        <span><strong>Sucursales sin marcaje</strong><small>Sin marcaje no se registra asistencia ni horas extra</small></span>
+                                        <b>{`${asNumber(data.branches.attendanceEnabled)} / ${asNumber(data.branches.total)}`}</b><ArrowRight size={17} />
+                                    </Link>
+                                )}
                             </div>
                         </section>
 

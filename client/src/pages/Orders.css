@@ -17,7 +17,8 @@
 .order-detail__heading--danger { color: var(--ui-danger); }
 .order-detail__totals {
   display: flex; flex-direction: column; gap: var(--ui-space-2);
-  margin: 0; padding-top: var(--ui-space-4); border-top: 1px solid var(--ui-border);
+  margin: 0 0 0 auto; padding-top: var(--ui-space-4); border-top: 1px solid var(--ui-border);
+  width: min(100%, 22rem);
 }
 .order-detail__totals > div { display: flex; justify-content: space-between; gap: var(--ui-space-3); }
 .order-detail__totals dd { margin: 0; font-variant-numeric: tabular-nums; color: var(--ui-text); }

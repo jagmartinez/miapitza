@@ -1,10 +1,13 @@
 import { Router, Request, Response, NextFunction } from 'express';
-import { WasteReportService } from '../services/waste-report.service';
+import { WasteReportService, type WasteReportFilters } from '../services/waste-report.service';
+import { SettingService } from '../services/setting.service';
+import { sendExcelResponse } from '../utils/excel-export';
 import { AutoPurchaseOrderService } from '../services/auto-purchase-order.service';
 import { DynamicPricingService } from '../services/dynamic-pricing.service';
 import { RecipeScalingService } from '../services/recipe-scaling.service';
 import { TicketPrintingService } from '../services/ticket-printing.service';
 import { BankReconciliationService } from '../services/bank-reconciliation.service';
+import { BankStatementReconciliationService } from '../services/bank-statement-reconciliation.service';
 import { buildPagination, parsePagination, sendPaged } from '../utils/pagination';
 import { authMiddleware, requireRole } from '../middlewares/auth';
 import { ADMINS, CASHIERS, INVENTORY, KITCHEN, OPERATIONS } from '../constants/roles';
@@ -43,30 +46,66 @@ router.post('/waste', requireRole(...INVENTORY), validate(s.recordWaste), async 
     }
 });
 
+/** Filtros del reporte de mermas con alcance: sucursal (admins pueden elegir; el resto queda fijado) y bodega validada. */
+async function parseWasteFilters(req: Request): Promise<WasteReportFilters> {
+    const companyId = req.user!.companyId;
+    const { startDate, endDate, warehouseId, productId, categoryId, reason } = req.query;
+    const toId = (v: unknown) => {
+        const n = v ? parseInt(String(v), 10) : NaN;
+        return Number.isInteger(n) && n > 0 ? n : undefined;
+    };
+    const branchId = resolveBranchScope(req.user!, toId(req.query.branchId));
+    const warehouse = toId(warehouseId);
+    if (warehouse) {
+        const found = await WarehouseService.getById(warehouse, companyId);
+        assertBranchAccess(req.user!, found.branchId, { allowGlobal: true });
+    }
+    return {
+        startDate: parseOptionalQueryDateFrom(startDate as string | undefined, req.user!.timezone),
+        endDate: parseOptionalQueryDateTo(endDate as string | undefined, req.user!.timezone),
+        warehouseId: warehouse,
+        productId: toId(productId),
+        categoryId: toId(categoryId),
+        reason: typeof reason === 'string' && reason.trim() ? reason.trim() : undefined,
+        branchId
+    };
+}
+
 router.get('/waste/report', requireRole(...INVENTORY), async (req: Request, res: Response, next: NextFunction) => {
     try {
         const companyId = req.user!.companyId;
-        const { startDate, endDate, warehouseId, productId } = req.query;
-        const branchId = resolveBranchScope(req.user!);
-        if (warehouseId) {
-            const warehouse = await WarehouseService.getById(parseInt(warehouseId as string), companyId);
-            assertBranchAccess(req.user!, warehouse.branchId, { allowGlobal: true });
-        }
+        const filters = await parseWasteFilters(req);
 
-        const report = await WasteReportService.getWasteReport(companyId, {
-            startDate: parseOptionalQueryDateFrom(startDate as string | undefined, req.user!.timezone),
-            endDate: parseOptionalQueryDateTo(endDate as string | undefined, req.user!.timezone),
-            warehouseId: warehouseId ? parseInt(warehouseId as string) : undefined,
-            productId: productId ? parseInt(productId as string) : undefined,
-            branchId
-        });
-
-        // Paginación opt-in (page/limit/pageSize): data = detalle de la página; summary y byReason
-        // (rango completo) van como hermanos. Sin ellos, la forma de siempre { data: { summary, byReason, details } }.
+        // Paginación opt-in (page/limit/pageSize): data = detalle de la página; summary, byReason, byProduct,
+        // byUser y analytics (rango completo) van como hermanos. Sin ellos, la forma de siempre
+        // { data: { summary, byReason, details, ... } } (app móvil).
         const pg = parsePagination(req.query);
-        if (!pg) return res.json({ success: true, data: report });
+        if (!pg) return res.json({ success: true, data: await WasteReportService.getWasteReport(companyId, filters) });
+        const timeZone = await SettingService.getTimezone(companyId);
+        const report = await WasteReportService.getWasteAnalytics(companyId, filters, timeZone);
         const { details, ...totals } = report;
         return sendPaged(res, details.slice(pg.skip, pg.skip + pg.take), buildPagination(pg.page, pg.limit, details.length), totals);
+    } catch (error: unknown) {
+        if (error instanceof BranchScopeError) return next(error);
+        next({ statusCode: 500, message: getErrorMessage(error) });
+    }
+});
+
+router.get('/waste/report/export', requireRole(...INVENTORY), async (req: Request, res: Response, next: NextFunction) => {
+    try {
+        const filters = await parseWasteFilters(req);
+        const report = await WasteReportService.getWasteReport(req.user!.companyId, filters);
+        const labels: Record<string, string> = {};
+        if (req.query.startDate) labels.Desde = String(req.query.startDate);
+        if (req.query.endDate) labels.Hasta = String(req.query.endDate);
+        if (filters.branchId) labels.Sucursal = `#${filters.branchId}`;
+        if (filters.warehouseId) labels.Bodega = `#${filters.warehouseId}`;
+        if (filters.categoryId) labels['Categoría'] = `#${filters.categoryId}`;
+        if (filters.productId) labels.Producto = `#${filters.productId}`;
+        if (filters.reason) labels.Motivo = filters.reason;
+        const buffer = await WasteReportService.buildWasteWorkbook(report, { filters: labels });
+        const suffix = [req.query.startDate, req.query.endDate].filter(Boolean).join('_') || 'todo';
+        sendExcelResponse(res, buffer, `mermas_${String(suffix).replace(/[^0-9_-]/g, '')}.xlsx`);
     } catch (error: unknown) {
         if (error instanceof BranchScopeError) return next(error);
         next({ statusCode: 500, message: getErrorMessage(error) });
@@ -284,6 +323,7 @@ router.post('/reconciliation/deposit', requireRole(...ADMINS), validate(s.record
     try {
         const companyId = req.user!.companyId;
         const branchId = resolveBranchScope(req.user!, req.body.branchId ? Number(req.body.branchId) : undefined);
+        await BankStatementReconciliationService.assertDepositDateOpen(companyId, req.body.bankAccount, req.body.date);
         const deposit = await BankReconciliationService.recordDeposit(companyId, req.user!.userId, req.body, branchId);
         res.json({ success: true, data: deposit });
     } catch (error: unknown) {
@@ -311,6 +351,7 @@ router.get('/reconciliation/deposits', requireRole(...CASHIERS), async (req: Req
 router.post('/reconciliation/deposit/:id/reverse', requireRole(...ADMINS), validate(s.reverseDeposit), async (req: Request, res: Response, next: NextFunction) => {
     try {
         const branchId = resolveBranchScope(req.user!, req.body.branchId ? Number(req.body.branchId) : undefined);
+        await BankStatementReconciliationService.assertDepositReversible(req.user!.companyId, parseInt(req.params.id));
         const result = await BankReconciliationService.reverseDeposit(req.user!.companyId, parseInt(req.params.id), req.user!.userId, req.body.reason, branchId);
         res.json({ success: true, data: result });
     } catch (error: unknown) {
@@ -330,6 +371,115 @@ router.post('/reconciliation/mark-reconciled', requireRole(...ADMINS), validate(
         if (error instanceof BranchScopeError) return next(error);
         next({ statusCode: 500, message: getErrorMessage(error) });
     }
+});
+
+// ---- Conciliación contra estado de cuenta (por cuenta y mes) ----
+
+const bankScope = (req: Request, source: Record<string, unknown>) =>
+    resolveBranchScope(req.user!, source.branchId ? Number(source.branchId) : undefined);
+const bankFail = (next: NextFunction, error: unknown, statusCode = 400) => {
+    if (error instanceof BranchScopeError) return next(error);
+    next({ statusCode, message: getErrorMessage(error) });
+};
+
+router.get('/reconciliation/bank/accounts', requireRole(...CASHIERS), async (req: Request, res: Response, next: NextFunction) => {
+    try {
+        const data = await BankStatementReconciliationService.listAccounts(req.user!.companyId, bankScope(req, req.query));
+        res.json({ success: true, data });
+    } catch (error: unknown) { bankFail(next, error, 500); }
+});
+
+router.get('/reconciliation/bank/workspace', requireRole(...CASHIERS), async (req: Request, res: Response, next: NextFunction) => {
+    try {
+        const period = BankStatementReconciliationService.parsePeriod(req.query);
+        const data = await BankStatementReconciliationService.getWorkspace(req.user!.companyId, period, bankScope(req, req.query));
+        res.json({ success: true, data });
+    } catch (error: unknown) { bankFail(next, error); }
+});
+
+// Métodos de cobro (tarjeta/transferencia) → cuenta bancaria; sin cuenta en el schema de pagos.
+router.get('/reconciliation/bank/payment-accounts', requireRole(...ADMINS), async (req: Request, res: Response, next: NextFunction) => {
+    try {
+        const data = await BankStatementReconciliationService.getPaymentAccounts(req.user!.companyId);
+        res.json({ success: true, data });
+    } catch (error: unknown) { bankFail(next, error, 500); }
+});
+
+router.put('/reconciliation/bank/payment-accounts', requireRole(...ADMINS), async (req: Request, res: Response, next: NextFunction) => {
+    try {
+        const data = await BankStatementReconciliationService.setPaymentAccounts(req.user!.companyId, req.user!.userId, req.body ?? {}, bankScope(req, req.body ?? {}));
+        res.json({ success: true, data });
+    } catch (error: unknown) { bankFail(next, error); }
+});
+
+router.post('/reconciliation/bank/statement/parse', requireRole(...ADMINS), async (req: Request, res: Response, next: NextFunction) => {
+    try {
+        const data = await BankStatementReconciliationService.parseStatementFile(req.body?.fileName, req.body?.contentBase64);
+        res.json({ success: true, data });
+    } catch (error: unknown) { bankFail(next, error); }
+});
+
+router.post('/reconciliation/bank/suggest', requireRole(...ADMINS), async (req: Request, res: Response, next: NextFunction) => {
+    try {
+        const period = BankStatementReconciliationService.parsePeriod(req.body ?? {});
+        const data = await BankStatementReconciliationService.suggest(
+            req.user!.companyId, period, req.body.lines ?? [], Number(req.body.dateWindowDays ?? 3), bankScope(req, req.body)
+        );
+        res.json({ success: true, data });
+    } catch (error: unknown) { bankFail(next, error); }
+});
+
+router.post('/reconciliation/bank/match', requireRole(...ADMINS), async (req: Request, res: Response, next: NextFunction) => {
+    try {
+        const period = BankStatementReconciliationService.parsePeriod(req.body ?? {});
+        const data = await BankStatementReconciliationService.match(
+            req.user!.companyId, req.user!.userId, period, req.body.matches, bankScope(req, req.body)
+        );
+        res.json({ success: true, data });
+    } catch (error: unknown) { bankFail(next, error); }
+});
+
+router.post('/reconciliation/bank/unmatch', requireRole(...ADMINS), async (req: Request, res: Response, next: NextFunction) => {
+    try {
+        const period = BankStatementReconciliationService.parsePeriod(req.body ?? {});
+        const data = await BankStatementReconciliationService.unmatch(req.user!.companyId, req.user!.userId, period, req.body.group, req.body.reason, bankScope(req, req.body));
+        res.json({ success: true, data });
+    } catch (error: unknown) { bankFail(next, error); }
+});
+
+router.post('/reconciliation/bank/close', requireRole(...ADMINS), async (req: Request, res: Response, next: NextFunction) => {
+    try {
+        const period = BankStatementReconciliationService.parsePeriod(req.body ?? {});
+        const data = await BankStatementReconciliationService.closePeriod(req.user!.companyId, req.user!.userId, period, req.body, bankScope(req, req.body));
+        res.json({ success: true, data });
+    } catch (error: unknown) { bankFail(next, error); }
+});
+
+router.post('/reconciliation/bank/reopen', requireRole(...ADMINS), async (req: Request, res: Response, next: NextFunction) => {
+    try {
+        const period = BankStatementReconciliationService.parsePeriod(req.body ?? {});
+        const data = await BankStatementReconciliationService.reopenPeriod(req.user!.companyId, req.user!.userId, period, req.body.reason, bankScope(req, req.body));
+        res.json({ success: true, data });
+    } catch (error: unknown) { bankFail(next, error); }
+});
+
+router.post('/reconciliation/bank/export', requireRole(...CASHIERS), async (req: Request, res: Response, next: NextFunction) => {
+    try {
+        const period = BankStatementReconciliationService.parsePeriod(req.body ?? {});
+        const format = req.body.format === 'pdf' ? 'pdf' : 'xlsx';
+        const branchId = bankScope(req, req.body);
+        const fileBase = `conciliacion-${BankStatementReconciliationService.periodKey(period)}`;
+        if (format === 'pdf') {
+            const buffer = await BankStatementReconciliationService.exportPdf(req.user!.companyId, period, req.body, branchId);
+            res.setHeader('Content-Type', 'application/pdf');
+            res.setHeader('Content-Disposition', `attachment; filename="${fileBase}.pdf"`);
+            return res.send(buffer);
+        }
+        const buffer = await BankStatementReconciliationService.exportExcel(req.user!.companyId, period, req.body, branchId);
+        res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+        res.setHeader('Content-Disposition', `attachment; filename="${fileBase}.xlsx"`);
+        res.send(buffer);
+    } catch (error: unknown) { bankFail(next, error); }
 });
 
 router.get('/reconciliation/report/:month/:year', requireRole(...CASHIERS), async (req: Request, res: Response, next: NextFunction) => {

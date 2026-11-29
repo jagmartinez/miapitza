@@ -4,12 +4,22 @@
 
 
 
+/* Arqueo: conteo a la izquierda (columna ancha); resumen a la derecha (conciliación + ventas por medio de pago).
+   Billetes y monedas van lado a lado cuando la tarjeta mide >= 34rem, para equilibrar alturas.
+   1280 px con riel abierto (256) y padding del shell (2 x 39): columna izquierda ~572 px, ya en modo dividido.
+   Por debajo de 1280 px el formulario pasa a una columna (nunca dos columnas con el conteo apilado). */
 .arqueo {
-    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: var(--ui-space-4); align-items: start; margin-bottom: var(--ui-space-4);
+    display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(20rem, 1fr);
+    gap: var(--ui-space-4); align-items: start;
 }
-.sideCol { display: flex; flex-direction: column; gap: var(--ui-space-4); min-width: 0; }
-@media (max-width: 1023px) {
+.arqueo[hidden] { display: none; }
+.mainCol, .sideCol { display: flex; flex-direction: column; gap: var(--ui-space-4); min-width: 0; }
+/* Resumen fijo solo cuando cabe en una pantalla alta; la barra superior del shell es sticky (56 px). */
+@media (min-width: 1280px) and (min-height: 860px) {
+    .sideCol { position: sticky; top: calc(56px + var(--ui-space-4)); align-self: start; }
+}
+/* En una columna: conteo, luego resumen (conciliación con validar/cerrar y ventas). */
+@media (max-width: 1279px) {
     .arqueo { grid-template-columns: minmax(0, 1fr); }
 }
 
@@ -66,7 +76,23 @@
 .form { display: flex; flex-direction: column; gap: var(--ui-space-5); min-width: 0; }
 
 
-.denomTable { display: flex; flex-direction: column; min-width: 0; font-size: var(--ui-text-md); }
+.denomTable { display: flex; flex-direction: column; min-width: 0; font-size: var(--ui-text-md); container-type: inline-size; }
+.denomCols { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; }
+.denomCol { display: flex; flex-direction: column; min-width: 0; }
+/* Apilado: un solo encabezado de columnas. */
+.denomCol + .denomCol .denomHead { display: none; }
+@container (min-width: 34rem) {
+    .denomCols { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .denomCol:only-child { grid-column: 1 / -1; }
+    .denomCol + .denomCol { border-left: 1px solid var(--ui-border); }
+    .denomCol + .denomCol .denomHead { display: grid; }
+    /* Filas más compactas para que cada mitad quepa (~248 px). */
+    .denomCol .denomRow {
+        grid-template-columns: minmax(3.5rem, 0.9fr) minmax(4rem, 1fr) minmax(5.5rem, 1.2fr);
+        gap: var(--ui-space-2); padding-inline: var(--ui-space-3);
+    }
+    .denomCol .denomGroup { padding-inline: var(--ui-space-3); }
+}
 .denomRow {
     display: grid; grid-template-columns: minmax(4rem, 1fr) minmax(5rem, 1fr) minmax(6rem, 1.2fr);
     align-items: center; gap: var(--ui-space-3); min-width: 0;

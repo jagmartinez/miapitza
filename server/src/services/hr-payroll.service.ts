@@ -3161,59 +3161,50 @@ export class PayrollReceiptService {
         });
         let cursor = (document as jsPDF & { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 7;
 
-        const paymentTable = (title: string, rows: Array<{ concept: string; reference: string; amount: string }>, empty: string) => {
+        // Ingresos (izquierda) y deducciones (derecha) lado a lado: Concepto + Importe, total al pie de cada columna.
+        const gap = 6;
+        const colWidth = (pageWidth - margin * 2 - gap) / 2;
+        const footStyles = { fillColor: [238, 242, 248] as [number, number, number], textColor: [25, 35, 52] as [number, number, number], fontStyle: 'bold' as const };
+        const sideTable = (title: string, rows: Array<{ concept: string; amount: string }>, empty: string, totalLabel: string, total: string, left: number) => {
             document.setFont('helvetica', 'bold');
             document.setFontSize(11);
-            document.text(title, margin, cursor);
+            document.setTextColor(25, 35, 52);
+            document.text(title, left, cursor);
             autoTable(document, {
                 startY: cursor + 3,
-                margin: { left: margin, right: margin },
+                margin: { left, right: pageWidth - left - colWidth },
+                tableWidth: colWidth,
                 theme: 'grid',
                 styles: tableStyles,
                 headStyles,
-                head: [['Concepto', 'Referencia', 'Importe']],
-                body: rows.length ? rows.map(row => [row.concept, row.reference, row.amount]) : [[empty, '—', '—']],
-                columnStyles: { 2: { halign: 'right', cellWidth: 34 } },
+                footStyles,
+                showFoot: 'lastPage',
+                head: [['Concepto', 'Importe']],
+                body: rows.length ? rows.map(row => [row.concept, row.amount]) : [[empty, '—']],
+                foot: [[totalLabel, total]],
+                columnStyles: { 1: { halign: 'right', cellWidth: 32 } },
+                didParseCell: hook => { if (hook.section === 'foot' && hook.column.index === 1) hook.cell.styles.halign = 'right'; },
             });
-            cursor = (document as jsPDF & { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 7;
+            const last = (document as jsPDF & { lastAutoTable: { finalY: number } }).lastAutoTable;
+            return { finalY: last.finalY, page: document.getNumberOfPages() };
         };
-        paymentTable('Ingresos', model.incomes, 'Sin ingresos registrados');
-        paymentTable('Deducciones', model.deductions, 'Sin deducciones registradas');
-
-        document.setFont('helvetica', 'bold');
-        document.setFontSize(11);
-        document.text('Aportes de la empresa (informativo)', margin, cursor);
-        autoTable(document, {
-            startY: cursor + 3,
-            margin: { left: margin, right: margin },
-            theme: 'grid',
-            styles: tableStyles,
-            headStyles,
-            head: [['Concepto', 'Base', 'Tasa', 'Aporte patronal']],
-            body: model.employerContributions.length
-                ? model.employerContributions.map(row => [row.concept, row.base, row.rate, row.amount])
-                : [['Sin aportes patronales registrados', '—', '—', '—']],
-            columnStyles: { 1: { halign: 'right' }, 2: { halign: 'right' }, 3: { halign: 'right' } },
-        });
-        cursor = (document as jsPDF & { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 7;
+        const startPage = document.getNumberOfPages();
+        const incomesEnd = sideTable('Ingresos', model.incomes, 'Sin ingresos registrados', 'Total ingresos', model.totals.gross, margin);
+        document.setPage(startPage);
+        const deductionsEnd = sideTable('Deducciones', model.deductions, 'Sin deducciones registradas', 'Total deducciones', model.totals.deductions, margin + colWidth + gap);
+        cursor = (deductionsEnd.page > incomesEnd.page ? deductionsEnd.finalY : incomesEnd.page > deductionsEnd.page ? incomesEnd.finalY : Math.max(incomesEnd.finalY, deductionsEnd.finalY)) + 8;
+        document.setPage(document.getNumberOfPages());
 
         autoTable(document, {
             startY: cursor,
-            margin: { left: pageWidth - margin - 88, right: margin },
+            margin: { left: margin, right: margin },
             theme: 'grid',
-            styles: { ...tableStyles, fontSize: 9.5 },
-            body: [
-                ['Total ingresos', model.totals.gross],
-                ['Total deducciones', model.totals.deductions],
-                ['NETO PAGADO', model.totals.net],
-            ],
+            styles: { ...tableStyles, fontSize: 12, cellPadding: 3.2 },
+            body: [['NETO A PAGAR', model.totals.net]],
             columnStyles: { 0: { fontStyle: 'bold' }, 1: { halign: 'right', fontStyle: 'bold' } },
             didParseCell: hook => {
-                if (hook.row.index === 2) {
-                    hook.cell.styles.fillColor = [225, 247, 235];
-                    hook.cell.styles.textColor = [14, 100, 63];
-                    hook.cell.styles.fontSize = 11;
-                }
+                hook.cell.styles.fillColor = [225, 247, 235];
+                hook.cell.styles.textColor = [14, 100, 63];
             },
         });
         cursor = (document as jsPDF & { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 8;

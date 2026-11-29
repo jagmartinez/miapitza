@@ -13,7 +13,7 @@ import {
 } from '@/ui';
 import {
     Send, CheckCircle, XCircle, CreditCard,
-    Printer, Package, Search, Ban,
+    Printer, Package, Search, Ban, Download,
 } from 'lucide-react';
 import type { Order, Warehouse } from '../types';
 import { useCurrency } from '../hooks/useCurrency';
@@ -26,6 +26,7 @@ import { readServerPagination } from '../utils/serverPagination';
 import { preferredSaleWarehouseId } from '../utils/saleWarehouse';
 import './Orders.css';
 import { getApiErrorMessage } from '../utils/apiError';
+import { renderInvoiceHtml, renderInvoiceLoadingHtml } from '../utils/invoicePrint';
 import { notifyError } from '../services/notify';
 
 const ORDERS_PAGE_SIZE = 50;
@@ -292,7 +293,7 @@ export default function Orders() {
         if (result?.fiscalInvoiceError) {
             showWarning(`El pago fue confirmado, pero la factura fiscal debe reintentarse: ${result.fiscalInvoiceError}`);
         } else if (result?.fiscalInvoice && !result.invoicePrinted) {
-            showWarning('Pago y factura fiscal confirmados. Usa Descargar Factura porque el navegador bloqueó la impresión.');
+            showWarning('Pago y factura fiscal confirmados. El navegador bloqueó la impresión: usa «Imprimir ticket» o «Descargar PDF» en el detalle de la orden.');
         } else if (result?.fiscalInvoice) {
             success(`Pago confirmado y factura ${result.fiscalInvoice.invoiceNumber} emitida.`);
         }
@@ -380,6 +381,32 @@ export default function Orders() {
                 ? (error as { response?: { data?: { message?: string } } }).response?.data?.message
                 : undefined;
             showError(message || 'No se pudo generar la factura oficial.');
+        }
+    };
+
+    /** Imprime el ticket (80 mm) desde el snapshot fiscal; la ventana se abre dentro del clic para evitar el bloqueo de emergentes. */
+    const handlePrintTicket = async (order: Order) => {
+        const ticketWindow = window.open('', '_blank');
+        if (!ticketWindow) {
+            showError('No se pudo abrir el ticket. Permite ventanas emergentes e inténtalo de nuevo.');
+            return;
+        }
+        try {
+            ticketWindow.document.write(renderInvoiceLoadingHtml(order.id));
+            ticketWindow.document.close();
+            const res = await invoicesAPI.getData(order.id);
+            const html = renderInvoiceHtml(res.data?.data);
+            if (ticketWindow.closed) return;
+            ticketWindow.document.open();
+            ticketWindow.document.write(html);
+            ticketWindow.document.close();
+            ticketWindow.focus();
+            window.setTimeout(() => {
+                if (!ticketWindow.closed) ticketWindow.print();
+            }, 250);
+        } catch (error) {
+            if (!ticketWindow.closed) ticketWindow.close();
+            showError(getApiErrorMessage(error, 'No se pudo preparar el ticket de la factura.'));
         }
     };
 
@@ -548,10 +575,17 @@ export default function Orders() {
             )
         ) {
             buttons.push(
-                <Button key="reprint" variant="secondary" icon={Printer} onClick={() => void handleReprintInvoice(order)}>
-                    {order.invoiceNumber ? 'Descargar Factura' : 'Emitir Factura Original'}
+                <Button key="reprint" variant="secondary" icon={order.invoiceNumber ? Download : Printer} onClick={() => void handleReprintInvoice(order)}>
+                    {order.invoiceNumber ? 'Descargar PDF' : 'Emitir Factura Original'}
                 </Button>
             );
+            if (order.invoiceNumber) {
+                buttons.push(
+                    <Button key="ticket" variant="secondary" icon={Printer} onClick={() => void handlePrintTicket(order)}>
+                        Imprimir ticket
+                    </Button>
+                );
+            }
         }
         if (order.fiscalCreditNote) {
             buttons.push(
@@ -621,6 +655,13 @@ export default function Orders() {
                     {item.notes && <small>{item.notes}</small>}
                 </span>
             ),
+        },
+        {
+            key: 'unitPrice',
+            header: `P. unitario (${currencySymbol})`,
+            type: 'money',
+            accessor: (item) => (isVoidedOrderLine(item) ? null : Number(item.price)),
+            render: (item) => (isVoidedOrderLine(item) ? null : formatNumber(Number(item.price), 2)),
         },
         {
             key: 'amount',
@@ -718,6 +759,7 @@ export default function Orders() {
                 isOpen={isSidebarOpen}
                 onClose={() => setIsSidebarOpen(false)}
                 title={`Orden #${selectedOrder?.id ?? ''}`}
+                subtitle={selectedOrder ? `${selectedOrder.table ? `Mesa ${selectedOrder.table.number}` : 'Para Llevar'} · ${formatDateTime(selectedOrder.createdAt)}` : undefined}
                 status={selectedOrder ? <Badge tone={getStatusTone(selectedOrder.status)} dot>{getStatusText(selectedOrder.status)}</Badge> : undefined}
                 footerStart={orderFooterStart.length > 0 ? orderFooterStart : undefined}
                 footer={orderFooterEnd.length > 0 ? orderFooterEnd : undefined}
@@ -745,10 +787,6 @@ export default function Orders() {
                             <div>
                                 <dt>Fecha y Hora</dt>
                                 <dd>{formatDateTime(selectedOrder.createdAt)}</dd>
-                            </div>
-                            <div>
-                                <dt>Estado</dt>
-                                <dd><Badge tone={getStatusTone(selectedOrder.status)} dot>{getStatusText(selectedOrder.status)}</Badge></dd>
                             </div>
                             <div>
                                 <dt>Estado financiero</dt>

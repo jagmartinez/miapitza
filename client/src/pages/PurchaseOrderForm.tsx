@@ -21,7 +21,7 @@ import { apiErrorMessage as errorMessage, formatQty, PURCHASE_ORDER_STATUS_LABEL
 import { getApiErrorMessage } from '../utils/apiError';
 import styles from './compras.module.css';
 
-type PoTab = 'data' | 'receive' | 'attachments' | 'history';
+type PoTab = 'general' | 'items' | 'receive' | 'attachments' | 'history';
 
 const STATUS_LABEL = PURCHASE_ORDER_STATUS_LABELS;
 const STATUS_TONE = { DRAFT: 'neutral', ISSUED: 'primary', PARTIALLY_RECEIVED: 'warning', RECEIVED: 'success', CANCELLED: 'danger' } as const;
@@ -70,7 +70,9 @@ export default function PurchaseOrderForm({ sidebarId, onClose, onSaved }: Purch
     // Use sidebarId if provided, otherwise fallback to URL params (for standalone page compatibility)
     const effectiveId = sidebarId || (paramId ? parseInt(paramId) : undefined);
     const isNew = !effectiveId;
-    const [activeTab, setActiveTab] = useState<PoTab>('data');
+    const [activeTab, setActiveTab] = useState<PoTab>('general');
+    // Se activa al intentar guardar: marca las pestañas con errores hasta corregirlos.
+    const [showErrors, setShowErrors] = useState(false);
 
     const [order, setOrder] = useState<PurchaseOrder | null>(null);
     const [suppliers, setSuppliers] = useState<Supplier[]>([]);
@@ -184,7 +186,8 @@ export default function PurchaseOrderForm({ sidebarId, onClose, onSaved }: Purch
             });
             setInvoiceFile(null);
             setNewItems([]);
-            setActiveTab('data');
+            setActiveTab('general');
+            setShowErrors(false);
         }
     }, [effectiveId, loadDependencies, loadOrder]);
 
@@ -370,17 +373,26 @@ export default function PurchaseOrderForm({ sidebarId, onClose, onSaved }: Purch
         }
     };
 
+    // Validación por pestaña: «Datos generales» exige sucursal y proveedor;
+    // «Productos» exige al menos una línea en una orden nueva.
+    const getTabErrors = () => ({
+        general: !formData.branchId || !formData.supplierId,
+        items: isNew && newItems.length === 0,
+    });
+
     const handleSave = async (e: React.FormEvent) => {
         e.preventDefault();
-        if (!formData.branchId || !formData.supplierId) {
-            showWarning('Complete los campos obligatorios');
-            setActiveTab('data');
-            return;
-        }
-
-        if (isNew && newItems.length === 0) {
-            showWarning('Agregue al menos un ítem');
-            setActiveTab('data');
+        const errors = getTabErrors();
+        if (errors.general || errors.items) {
+            setShowErrors(true);
+            // Lleva al usuario a la primera pestaña con errores.
+            if (errors.general) {
+                showWarning('Complete los campos obligatorios en «Datos generales»');
+                setActiveTab('general');
+            } else {
+                showWarning('Agregue al menos un producto en «Productos»');
+                setActiveTab('items');
+            }
             return;
         }
 
@@ -498,7 +510,7 @@ export default function PurchaseOrderForm({ sidebarId, onClose, onSaved }: Purch
             receiveAttemptRef.current = attempt;
             const res = await purchaseOrdersAPI.receive(Number(effectiveId), Number(selectedWarehouseId), attempt.key, lines);
             receiveAttemptRef.current = null;
-            setActiveTab('data');
+            setActiveTab('items');
             loadOrder(Number(effectiveId));
             success(res.data?.data?.status === 'PARTIALLY_RECEIVED'
                 ? 'Recepción parcial registrada e inventario actualizado'
@@ -576,7 +588,7 @@ export default function PurchaseOrderForm({ sidebarId, onClose, onSaved }: Purch
                 )
                 : formatPurchaseUnitCost(r.cost)),
         },
-        { key: 'total', header: `Total (${symbol})`, type: 'money', accessor: (r) => r.quantity * r.cost },
+        { key: 'total', header: `Total (${symbol})`, type: 'money', total: true, accessor: (r) => r.quantity * r.cost },
         ...(isDraft ? [{
             key: 'actions', header: '', width: '100px', type: 'actions' as const,
             render: (r: LineRow) => (
@@ -628,6 +640,12 @@ export default function PurchaseOrderForm({ sidebarId, onClose, onSaved }: Purch
             || formData.invoiceDate !== (order.invoiceDate ? order.invoiceDate.split('T')[0] : '')
         )));
 
+    const currentErrors = getTabErrors();
+    const tabErrors = {
+        general: showErrors && currentErrors.general,
+        items: showErrors && currentErrors.items,
+    };
+
     const title = isNew ? 'Nueva Orden de Compra' : `Orden de Compra #${effectiveId}`;
     const selectedProductId = itemForm.productId ? Number(itemForm.productId) : null;
 
@@ -642,7 +660,8 @@ export default function PurchaseOrderForm({ sidebarId, onClose, onSaved }: Purch
                 <Badge tone={STATUS_TONE[order.status] ?? 'neutral'} dot>{STATUS_LABEL[order.status] ?? order.status}</Badge>
             ) : undefined}
             tabs={[
-                { id: 'data', label: 'Datos y productos' },
+                { id: 'general', label: 'Datos generales', badge: tabErrors.general ? '!' : undefined },
+                { id: 'items', label: `Productos (${lineRows.length})`, badge: tabErrors.items ? '!' : undefined },
                 { id: 'receive', label: 'Recepción' },
                 { id: 'attachments', label: 'Adjuntos' },
                 { id: 'history', label: 'Historial', disabled: isNew },
@@ -659,7 +678,7 @@ export default function PurchaseOrderForm({ sidebarId, onClose, onSaved }: Purch
                     <p className={styles.muted}>La orden no maneja descuento ni IVA; el total es la suma de las líneas.</p>
                 </div>
             )}
-            footerStart={isDraft && activeTab === 'data' ? (
+            footerStart={isDraft && activeTab === 'items' ? (
                 <>
                     <Button icon={Download} onClick={handleDownloadTemplate}>Plantilla</Button>
                     <Button icon={Upload} onClick={() => importInputRef.current?.click()} loading={importing}>
@@ -703,11 +722,10 @@ export default function PurchaseOrderForm({ sidebarId, onClose, onSaved }: Purch
                         />
                     )}
 
-                    {activeTab === 'data' && (
-                        <>
-                            <FormSection step={1} title="Detalles de la orden">
+                    {activeTab === 'general' && (
+                            <FormSection title="Datos generales de la orden">
                                 <FormGrid>
-                                    <Field label="Sucursal" htmlFor="po-branch" required>
+                                    <Field label="Sucursal" htmlFor="po-branch" required error={tabErrors.general && !formData.branchId ? 'Seleccione la sucursal' : undefined}>
                                         <AppSelect
                                             inputId="po-branch"
                                             options={branches.map(b => ({ value: b.id.toString(), label: b.name }))}
@@ -717,7 +735,7 @@ export default function PurchaseOrderForm({ sidebarId, onClose, onSaved }: Purch
                                             placeholder="Seleccione Sucursal"
                                         />
                                     </Field>
-                                    <Field label="Proveedor" htmlFor="po-supplier" required>
+                                    <Field label="Proveedor" htmlFor="po-supplier" required error={tabErrors.general && !formData.supplierId ? 'Seleccione el proveedor' : undefined}>
                                         <AppSelect
                                             inputId="po-supplier"
                                             options={suppliers.map(s => ({ value: s.id.toString(), label: s.name }))}
@@ -800,8 +818,13 @@ export default function PurchaseOrderForm({ sidebarId, onClose, onSaved }: Purch
                                     />
                                 </Field>
                             </FormSection>
+                    )}
 
-                            <FormSection step={2} title="Productos de la orden">
+                    {activeTab === 'items' && (
+                            <FormSection title="Productos de la orden">
+                                {tabErrors.items && (
+                                    <p className={styles.muted} role="alert">Agregue al menos un producto a la orden.</p>
+                                )}
                                 {isDraft && (
                                     <>
                                         <input
@@ -874,7 +897,6 @@ export default function PurchaseOrderForm({ sidebarId, onClose, onSaved }: Purch
                                     empty="No hay ítems agregados aún"
                                 />
                             </FormSection>
-                        </>
                     )}
 
                     {activeTab === 'receive' && (

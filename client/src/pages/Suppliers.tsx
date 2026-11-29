@@ -1,14 +1,13 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { normalizePaged, usePagedQuery } from '../hooks/usePagedQuery';
 import { getApiErrorMessage } from '../utils/apiError';
-import { notifyError } from '../services/notify';
-import api, { suppliersAPI, settingsAPI } from '../services/api';
-import { formatCurrency, type CurrencySettings } from '../utils/currency';
+import api, { suppliersAPI } from '../services/api';
 import { useAuth } from '../hooks/useAuth';
 import { useConfirmDialog } from '../context/ConfirmContext';
 import { useAppToast } from '../context/ToastContext';
 import { hasAnyRole } from '../utils/authz';
-import { Plus, Trash2, Truck, Search, History, Pencil } from 'lucide-react';
+import { Plus, Trash2, Truck, Search, History, Pencil, LineChart } from 'lucide-react';
+import SupplierPriceIntelModal from '../components/suppliers/SupplierPriceIntelModal';
 import type { Supplier } from '../types';
 import styles from './catalog.module.css';
 import {
@@ -16,18 +15,6 @@ import {
     PageContent, PageHeader, TableToolbar, Textarea, type Column,
 } from '@/ui';
 
-
-interface PriceHistoryRow {
-    productName: string;
-    productSku?: string;
-    unitCost: number;
-    unit: string;
-    quantity: number;
-    subtotal: number;
-    date: string;
-    purchaseOrderId: number;
-    branchName?: string;
-}
 
 const FIXED_SUPPLY_TYPES = [
     'Aceites y Especias', 'Carnes y Embutidos', 'Lácteos', 'Frutas y Verduras',
@@ -42,6 +29,8 @@ export default function Suppliers() {
     const canManageSupplier = hasAnyRole(user, ['SUPERADMIN', 'ADMIN', 'BODEGA']);
     /** Backend: DELETE /suppliers — SUPERADMIN only */
     const canDeleteSupplier = hasAnyRole(user, ['SUPERADMIN']);
+    /** Backend: /suppliers/:id/price-history/(summary|export) — mismos roles que lectura de OC */
+    const canViewPrices = hasAnyRole(user, ['SUPERADMIN', 'ADMIN', 'BODEGA', 'CHEF']);
 
     const [isModalOpen, setIsModalOpen] = useState(false);
     const [editingSupplier, setEditingSupplier] = useState<Supplier | null>(null);
@@ -70,35 +59,8 @@ export default function Suppliers() {
     const setSearchTerm = list.setSearch;
     const loadSuppliers = list.reload;
 
-    // Price history
-    const [showPriceHistory, setShowPriceHistory] = useState(false);
-    const [priceHistorySupplier, setPriceHistorySupplier] = useState<Supplier | null>(null);
-    const [priceHistory, setPriceHistory] = useState<PriceHistoryRow[]>([]);
-    const [priceHistoryLoading, setPriceHistoryLoading] = useState(false);
-    const [priceHistoryError, setPriceHistoryError] = useState<string | null>(null);
-    const [settings, setSettings] = useState<CurrencySettings>({});
-
-    const viewPriceHistory = async (supplier: Supplier) => {
-        setPriceHistorySupplier(supplier);
-        setPriceHistoryLoading(true);
-        setPriceHistoryError(null);
-        setShowPriceHistory(true);
-        try {
-            const res = await suppliersAPI.getPriceHistory(supplier.id);
-            setPriceHistory(res.data.data || []);
-        } catch (err) {
-            setPriceHistory([]);
-            setPriceHistoryError(getApiErrorMessage(err, 'No se pudo cargar el historial de precios'));
-        } finally {
-            setPriceHistoryLoading(false);
-        }
-    };
-
-    useEffect(() => {
-        settingsAPI.getAll()
-            .then((res) => setSettings(res.data.data || {}))
-            .catch((err) => notifyError(err, 'No se pudo cargar la configuración; los montos usan el formato predeterminado', { type: 'warning' }));
-    }, []);
+    // Análisis de precios: proveedor elegido o todos (null).
+    const [priceIntel, setPriceIntel] = useState<{ open: boolean; supplier: { id: number; name: string } | null }>({ open: false, supplier: null });
 
     const handleOpenModal = (supplier?: Supplier) => {
         if (!canManageSupplier) return;
@@ -183,41 +145,31 @@ export default function Suppliers() {
             render: (s) => (
                 <div className={styles.rowActions}>
                     {canManageSupplier && <IconButton size="sm" icon={Pencil} tooltip="Editar" label={`Editar ${s.name}`} onClick={() => handleOpenModal(s)} />}
-                    <IconButton size="sm" icon={History} tooltip="Historial" label={`Historial de precios de ${s.name}`} onClick={() => viewPriceHistory(s)} />
+                    {canViewPrices && <IconButton size="sm" icon={History} tooltip="Historial de precios" label={`Historial de precios de ${s.name}`} onClick={() => setPriceIntel({ open: true, supplier: { id: s.id, name: s.name } })} />}
                     {canDeleteSupplier && <IconButton size="sm" icon={Trash2} tone="danger" tooltip="Eliminar" label={`Eliminar ${s.name}`} onClick={() => handleDelete(s.id)} />}
                 </div>
             )
         }
     ] as Column<Supplier>[];
 
-    const priceColumns: Column<PriceHistoryRow>[] = [
-        {
-            key: 'product',
-            header: 'Producto',
-            render: (item) => (
-                <div className={styles.cellStack}>
-                    <span className={styles.cellTitle}>{item.productName}</span>
-                    {item.productSku && <span className={styles.muted}>{item.productSku}</span>}
-                </div>
-            )
-        },
-        { key: 'unitCost', header: 'Precio unit.', type: 'money', render: (item) => `${formatCurrency(item.unitCost, settings)}/${item.unit}` },
-        { key: 'quantity', header: 'Cantidad', type: 'qty', accessor: (item) => item.quantity },
-        { key: 'subtotal', header: 'Subtotal', type: 'money', render: (item) => formatCurrency(item.subtotal, settings) },
-        { key: 'date', header: 'Fecha', type: 'date', accessor: (item) => item.date },
-        { key: 'po', header: 'OC', accessor: (item) => `#${item.purchaseOrderId}` },
-        { key: 'branch', header: 'Sucursal', accessor: (item) => item.branchName || '—' },
-    ];
-
     return (
         <PageContent>
             <PageHeader
                 title="Proveedores"
                 description="Proveedores, contactos e historial de precios de compra."
-                actions={canManageSupplier ? (
-                    <Button variant="primary" icon={Plus} onClick={() => handleOpenModal()}>
-                        Nuevo proveedor
-                    </Button>
+                actions={canManageSupplier || canViewPrices ? (
+                    <>
+                        {canViewPrices && (
+                            <Button icon={LineChart} onClick={() => setPriceIntel({ open: true, supplier: null })}>
+                                Análisis de precios
+                            </Button>
+                        )}
+                        {canManageSupplier && (
+                            <Button variant="primary" icon={Plus} onClick={() => handleOpenModal()}>
+                                Nuevo proveedor
+                            </Button>
+                        )}
+                    </>
                 ) : undefined}
             />
 
@@ -331,23 +283,11 @@ export default function Suppliers() {
                 </form>
             </FullScreenModal>
 
-            <FullScreenModal
-                isOpen={showPriceHistory}
-                onClose={() => setShowPriceHistory(false)}
-                title={`Historial de precios · ${priceHistorySupplier?.name || ''}`}
-                breadcrumb={['Compras', 'Proveedores']}
-            >
-                <DataTable<PriceHistoryRow>
-                    ariaLabel="Historial de precios"
-                    rows={priceHistory}
-                    loading={priceHistoryLoading}
-                    error={priceHistoryError}
-                    onRetry={priceHistorySupplier ? () => { void viewPriceHistory(priceHistorySupplier); } : undefined}
-                    rowKey={(item) => `${item.purchaseOrderId}-${item.productName}-${item.date}`}
-                    columns={priceColumns}
-                    empty="No hay historial de precios para este proveedor"
-                />
-            </FullScreenModal>
+            <SupplierPriceIntelModal
+                isOpen={priceIntel.open}
+                supplier={priceIntel.supplier}
+                onClose={() => setPriceIntel({ open: false, supplier: null })}
+            />
         </PageContent>
     );
 }

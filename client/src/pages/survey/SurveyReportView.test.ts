@@ -2,7 +2,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import SurveyReportView, { type SurveyReportViewProps } from './SurveyReportView';
-import type { SurveyResponseRow } from '../../utils/surveyReport';
+import { delta, previousRange, rangeLabel, type SurveyResponseRow } from '../../utils/surveyReport';
 
 const resp = (id: number, nps: number, extra: Partial<SurveyResponseRow> = {}): SurveyResponseRow => ({
     id, createdAt: '2026-11-12T12:00:00Z', branchName: 'Centro', waiterName: 'Ana', orderId: id, nps,
@@ -91,5 +91,36 @@ describe('SurveyReportView', () => {
         p.alerts = [];
         p.responses = { items: [], total: 0, page: 1, pageSize: 20 };
         expect(html(p)).toContain('Sin respuestas en el período');
+    });
+
+    it('separa las calificaciones en columnas legibles y muestra la distribución', () => {
+        const out = html(base());
+        for (const h of ['Atención', 'Comida', 'Espera', 'Ambiente']) expect(out).toContain(`>${h}<`);
+        expect(out).not.toContain('Aten./Comida');
+        expect(out).toContain('Distribución de puntajes');
+        expect(out).toContain('70%');
+    });
+
+    it('muestra la variación contra el periodo anterior y el estado vacío explica cómo empezar', () => {
+        const prev = { ...base().summary, nps: 40, promoters: 8, responses: 20 };
+        expect(html({ ...base(), previous: prev })).toContain('+15 pts vs periodo anterior');
+        const p = base();
+        p.summary = { ...p.summary, responses: 0, nps: null };
+        expect(html(p)).toContain('Para empezar a recolectar encuestas');
+    });
+
+    it('calcula delta y el periodo anterior de igual duración', () => {
+        expect(delta(55, 40)).toBe(15);
+        expect(delta(null, 40)).toBeNull();
+        const dec = new Date(2026, 11, 15);
+        // meses calendario completos: mes anterior completo (no 30 días atrás)
+        expect(previousRange({ dateFrom: '2026-11-01', dateTo: '2026-11-30' }, dec)).toEqual({ dateFrom: '2026-10-01', dateTo: '2026-10-31' });
+        expect(previousRange({ dateFrom: '2026-10-01', dateTo: '2026-12-31' }, new Date(2027, 0, 5))).toEqual({ dateFrom: '2026-07-01', dateTo: '2026-09-30' });
+        // rango libre: misma duración
+        expect(previousRange({ dateFrom: '2026-11-10', dateTo: '2026-11-19' }, dec)).toEqual({ dateFrom: '2026-10-31', dateTo: '2026-11-09' });
+        // mes en curso: ambos periodos recortados a los días transcurridos (29 de 30)
+        expect(previousRange({ dateFrom: '2026-11-01', dateTo: '2026-11-30' }, new Date(2026, 10, 29))).toEqual({ dateFrom: '2026-10-01', dateTo: '2026-10-29' });
+        expect(rangeLabel({ dateFrom: '2026-10-01', dateTo: '2026-10-31' })).toBe('1–31 oct');
+        expect(rangeLabel({ dateFrom: '2026-09-28', dateTo: '2026-10-04' })).toBe('28 sep–4 oct');
     });
 });

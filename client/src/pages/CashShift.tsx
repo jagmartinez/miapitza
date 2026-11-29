@@ -43,6 +43,7 @@ interface ArqueoDetailsState {
     counts?: {
         bills?: DenomCountRow[];
         coins?: DenomCountRow[];
+        usdBills?: DenomCountRow[];
     };
     [key: string]: unknown;
 }
@@ -103,6 +104,9 @@ export default function CashShiftPage() {
     const [arqueoDetails, setArqueoDetails] = useState<ArqueoDetailsState | null>(null);
     const [loading, setLoading] = useState(true);
     const [loadError, setLoadError] = useState<string | null>(null);
+
+    // Vista: arqueo (conteo + conciliación) o movimientos del turno
+    const [view, setView] = useState<'arqueo' | 'movements'>('arqueo');
 
     // Movement Table State
     const [searchQuery, setSearchQuery] = useState('');
@@ -349,6 +353,7 @@ export default function CashShiftPage() {
         try {
             // Enter en un campo del conteo envía el formulario: sin validación previa solo se valida, nunca se cierra.
             if (!closePreview) {
+                setView('arqueo');
                 const validated = (await cashArqueoAPI.previewClose(Number(id), buildClosePayload())).data.data;
                 setClosePreview(validated);
                 return;
@@ -402,7 +407,11 @@ export default function CashShiftPage() {
 
             printWindow.document.write(buildCashShiftReportHtml({
                 shift, amounts, movements, counts, symbol,
-                salesCash: Number(summary?.totalSalesCash || 0)
+                salesCash: Number(summary?.totalSalesCash || 0),
+                header: data.header ?? null,
+                salesByMethod: data.salesByMethod ?? summary?.salesByMethod ?? null,
+                discounts: typeof data.discounts === 'number' ? data.discounts : null,
+                tips: typeof data.tips === 'number' ? data.tips : null,
             }));
             printWindow.document.close();
         } catch (error) {
@@ -504,6 +513,7 @@ export default function CashShiftPage() {
     const registerName = shift.register?.name || `Caja #${shift.cashRegisterId || shift.id}`;
     const arqueoBills = arqueoDetails?.counts?.bills ?? [];
     const arqueoCoins = arqueoDetails?.counts?.coins ?? [];
+    const arqueoUsd = (arqueoDetails?.counts?.usdBills ?? []).filter((row) => Number(row.count) > 0);
     const billsTotal = Object.entries(billsCount).reduce((sum, [den, count]) => sum + (Number(den) * (count || 0)), 0);
     const coinsTotal = Object.entries(coinsCount).reduce((sum, [den, count]) => sum + (Number(den) * (count || 0)), 0);
     const closeSubmitLabel = closePreview?.exceedsTolerance && canForceClose ? 'Forzar cierre' : 'Cerrar turno';
@@ -576,11 +586,11 @@ export default function CashShiftPage() {
         </div>
     ));
 
-    const recordedRows = (rows: DenomCountRow[], kind: string) => rows.map((row) => (
+    const recordedRows = (rows: DenomCountRow[], kind: string, prefix = symbol, format: (v: number) => string = formatMoney) => rows.map((row) => (
         <div key={`${kind}-${row.denomination}`} role="row" className={styles.denomRow}>
-            <span role="cell" className={styles.denomValue}>{symbol} {formatNumber(row.denomination, row.denomination % 1 === 0 ? 0 : 2)}</span>
+            <span role="cell" className={styles.denomValue}>{prefix} {formatNumber(row.denomination, row.denomination % 1 === 0 ? 0 : 2)}</span>
             <span role="cell" className={styles.denomCount}>{formatNumber(row.count, 0)}</span>
-            <span role="cell" className={`${styles.denomSubtotal} ${styles.hasValue}`}>{formatMoney(row.denomination * row.count)}</span>
+            <span role="cell" className={`${styles.denomSubtotal} ${styles.hasValue}`}>{format(row.denomination * row.count)}</span>
         </div>
     ));
 
@@ -632,220 +642,251 @@ export default function CashShiftPage() {
                 />
             )}
 
-            <form id="cash-close-form" onSubmit={handleCloseShift} className={styles.arqueo} aria-label="Arqueo de caja">
-                <section className={styles.card} aria-labelledby="cash-count-title">
-                    <div className={styles.cardHead}>
-                        <h2 id="cash-count-title" className={styles.cardTitle}>Conteo de efectivo</h2>
-                        {isOpen ? (
-                            <SegmentedControl<'NIO' | 'USD'>
-                                ariaLabel="Moneda del conteo"
-                                size="sm"
-                                value={arqueoTab}
-                                onChange={setArqueoTab}
-                                options={[{ value: 'NIO', label: 'Córdobas' }, { value: 'USD', label: 'Dólares' }]}
-                            />
-                        ) : (
-                            <span className={styles.muted}>Conteo registrado al cierre</span>
-                        )}
-                    </div>
+            <Tabs
+                ariaLabel="Secciones del turno"
+                active={view}
+                onChange={(next) => setView(next as 'arqueo' | 'movements')}
+                tabs={[
+                    { id: 'arqueo', label: 'Arqueo' },
+                    { id: 'movements', label: 'Movimientos', badge: movementCount },
+                ]}
+            />
 
-                    {isOpen && arqueoTab === 'NIO' && (
-                        <div role="table" aria-label="Denominaciones" className={styles.denomTable}>
-                            {countHeader}
-                            <div role="row" className={styles.denomGroup}><span role="cell">Billetes · {formatMoney(billsTotal)}</span></div>
-                            {renderDenominations('bill', BILL_DENOMINATIONS, billsCount, setBillsCount, symbol, formatMoney, (den) => `Cantidad de billetes de ${symbol} ${den}`)}
-                            <div role="row" className={styles.denomGroup}><span role="cell">Monedas · {formatMoney(coinsTotal)}</span></div>
-                            {renderDenominations('coin', COIN_DENOMINATIONS, coinsCount, setCoinsCount, symbol, formatMoney, (den) => `Cantidad de monedas de ${symbol} ${den}`)}
-                            <div role="row" className={`${styles.denomRow} ${styles.denomTotal}`}>
-                                <span role="cell" className={styles.denomTotalLabel}>Total contado</span>
-                                <span role="cell" className={styles.denomSubtotal}>{formatMoney(totalCounted)}</span>
-                            </div>
+            {/* El formulario sigue montado en el tab Movimientos: el botón «Cerrar turno» del encabezado lo envía con form=. */}
+            <form id="cash-close-form" onSubmit={handleCloseShift} className={styles.arqueo} aria-label="Arqueo de caja" hidden={view !== 'arqueo'}>
+                <div className={styles.mainCol}>
+                    <section className={styles.card} aria-labelledby="cash-count-title">
+                        <div className={styles.cardHead}>
+                            <h2 id="cash-count-title" className={styles.cardTitle}>Conteo de efectivo</h2>
+                            {isOpen ? (
+                                <SegmentedControl<'NIO' | 'USD'>
+                                    ariaLabel="Moneda del conteo"
+                                    size="sm"
+                                    value={arqueoTab}
+                                    onChange={setArqueoTab}
+                                    options={[{ value: 'NIO', label: 'Córdobas' }, { value: 'USD', label: 'Dólares' }]}
+                                />
+                            ) : (
+                                <span className={styles.muted}>Conteo registrado al cierre</span>
+                            )}
                         </div>
-                    )}
 
-                    {isOpen && arqueoTab === 'USD' && (
-                        <>
-                            <div className={styles.exchange}>
-                                <Field label="1 USD equivale a (NIO)" htmlFor="arqueo-exchange-rate">
-                                    <Input
-                                        id="arqueo-exchange-rate"
-                                        type="number"
-                                        inputMode="decimal"
-                                        value={exchangeRate}
-                                        onChange={(e) => setExchangeRate(parseFloat(e.target.value) || DEFAULT_EXCHANGE_RATE)}
-                                        step="0.01"
-                                        min="1"
-                                    />
-                                </Field>
-                            </div>
-                            <div role="table" aria-label="Denominaciones USD" className={styles.denomTable}>
-                                {countHeader}
-                                <div role="row" className={styles.denomGroup}><span role="cell">Billetes USD · $ {formatCurrency(totalUSD)}</span></div>
-                                {renderDenominations('usd', USD_BILL_DENOMINATIONS, usdBillsCount, setUsdBillsCount, '$', (v) => `$ ${formatCurrency(v)}`, (den) => `Cantidad de billetes USD de ${den}`)}
-                                <div role="row" className={`${styles.denomRow} ${styles.denomTotal}`}>
-                                    <span role="cell" className={styles.denomTotalLabel}>Equivalente en {symbol}</span>
-                                    <span role="cell" className={styles.denomSubtotal}>{formatMoney(totalUSDinCordobas)}</span>
+                        {isOpen && arqueoTab === 'NIO' && (
+                            <div role="table" aria-label="Denominaciones" className={styles.denomTable}>
+                                <div role="none" className={styles.denomCols}>
+                                    <div role="rowgroup" aria-label="Billetes" className={styles.denomCol}>
+                                        {countHeader}
+                                        <div role="row" className={styles.denomGroup}><span role="cell">Billetes · {formatMoney(billsTotal)}</span></div>
+                                        {renderDenominations('bill', BILL_DENOMINATIONS, billsCount, setBillsCount, symbol, formatMoney, (den) => `Cantidad de billetes de ${symbol} ${den}`)}
+                                    </div>
+                                    <div role="rowgroup" aria-label="Monedas" className={styles.denomCol}>
+                                        {countHeader}
+                                        <div role="row" className={styles.denomGroup}><span role="cell">Monedas · {formatMoney(coinsTotal)}</span></div>
+                                        {renderDenominations('coin', COIN_DENOMINATIONS, coinsCount, setCoinsCount, symbol, formatMoney, (den) => `Cantidad de monedas de ${symbol} ${den}`)}
+                                    </div>
                                 </div>
                                 <div role="row" className={`${styles.denomRow} ${styles.denomTotal}`}>
-                                    <span role="cell" className={styles.denomTotalLabel}>Total contado (córdobas + dólares)</span>
+                                    <span role="cell" className={styles.denomTotalLabel}>Total contado{totalUSD > 0 ? ' (incluye dólares)' : ''}</span>
                                     <span role="cell" className={styles.denomSubtotal}>{formatMoney(totalCounted)}</span>
                                 </div>
                             </div>
-                        </>
-                    )}
+                        )}
 
-                    {!isOpen && (arqueoBills.length > 0 || arqueoCoins.length > 0 ? (
-                        <div role="table" aria-label="Denominaciones" className={styles.denomTable}>
-                            {countHeader}
-                            {arqueoBills.length > 0 && <div role="row" className={styles.denomGroup}><span role="cell">Billetes</span></div>}
-                            {recordedRows(arqueoBills, 'view-bill')}
-                            {arqueoCoins.length > 0 && <div role="row" className={styles.denomGroup}><span role="cell">Monedas</span></div>}
-                            {recordedRows(arqueoCoins, 'view-coin')}
-                            <div role="row" className={`${styles.denomRow} ${styles.denomTotal}`}>
-                                <span role="cell" className={styles.denomTotalLabel}>Total contado</span>
-                                <span role="cell" className={styles.denomSubtotal}>{money(shift.endAmount)}</span>
+                        {isOpen && arqueoTab === 'USD' && (
+                            <>
+                                <div className={styles.exchange}>
+                                    <Field label="1 USD equivale a (NIO)" htmlFor="arqueo-exchange-rate">
+                                        <Input
+                                            id="arqueo-exchange-rate"
+                                            type="number"
+                                            inputMode="decimal"
+                                            value={exchangeRate}
+                                            onChange={(e) => setExchangeRate(parseFloat(e.target.value) || DEFAULT_EXCHANGE_RATE)}
+                                            step="0.01"
+                                            min="1"
+                                        />
+                                    </Field>
+                                </div>
+                                <div role="table" aria-label="Denominaciones USD" className={styles.denomTable}>
+                                    {countHeader}
+                                    <div role="row" className={styles.denomGroup}><span role="cell">Billetes USD · $ {formatCurrency(totalUSD)}</span></div>
+                                    {renderDenominations('usd', USD_BILL_DENOMINATIONS, usdBillsCount, setUsdBillsCount, '$', (v) => `$ ${formatCurrency(v)}`, (den) => `Cantidad de billetes USD de ${den}`)}
+                                    <div role="row" className={`${styles.denomRow} ${styles.denomTotal}`}>
+                                        <span role="cell" className={styles.denomTotalLabel}>Equivalente en {symbol}</span>
+                                        <span role="cell" className={styles.denomSubtotal}>{formatMoney(totalUSDinCordobas)}</span>
+                                    </div>
+                                    <div role="row" className={`${styles.denomRow} ${styles.denomTotal}`}>
+                                        <span role="cell" className={styles.denomTotalLabel}>Total contado (córdobas + dólares)</span>
+                                        <span role="cell" className={styles.denomSubtotal}>{formatMoney(totalCounted)}</span>
+                                    </div>
+                                </div>
+                            </>
+                        )}
+
+                        {!isOpen && (arqueoBills.length > 0 || arqueoCoins.length > 0 || arqueoUsd.length > 0 ? (
+                            <div role="table" aria-label="Denominaciones" className={styles.denomTable}>
+                                <div role="none" className={styles.denomCols}>
+                                    {arqueoBills.length > 0 && (
+                                        <div role="rowgroup" aria-label="Billetes" className={styles.denomCol}>
+                                            {countHeader}
+                                            <div role="row" className={styles.denomGroup}><span role="cell">Billetes</span></div>
+                                            {recordedRows(arqueoBills, 'view-bill')}
+                                        </div>
+                                    )}
+                                    {(arqueoCoins.length > 0 || arqueoUsd.length > 0) && (
+                                        <div role="rowgroup" aria-label="Monedas y dólares" className={styles.denomCol}>
+                                            {countHeader}
+                                            {arqueoCoins.length > 0 && <div role="row" className={styles.denomGroup}><span role="cell">Monedas</span></div>}
+                                            {recordedRows(arqueoCoins, 'view-coin')}
+                                            {arqueoUsd.length > 0 && <div role="row" className={styles.denomGroup}><span role="cell">Billetes USD</span></div>}
+                                            {recordedRows(arqueoUsd, 'view-usd', '$', (v) => `$ ${formatCurrency(v)}`)}
+                                        </div>
+                                    )}
+                                </div>
+                                <div role="row" className={`${styles.denomRow} ${styles.denomTotal}`}>
+                                    <span role="cell" className={styles.denomTotalLabel}>Total contado</span>
+                                    <span role="cell" className={styles.denomSubtotal}>{money(shift.endAmount)}</span>
+                                </div>
                             </div>
-                        </div>
-                    ) : (
-                        <p className={styles.cardEmpty}>El cierre no registró conteo por denominación. Contado: {money(shift.endAmount)}.</p>
-                    ))}
-                </section>
+                        ) : (
+                            <p className={styles.cardEmpty}>El cierre no registró conteo por denominación. Contado: {money(shift.endAmount)}.</p>
+                        ))}
+                    </section>
+                </div>
 
                 <div className={styles.sideCol}>
-                    <section className={`${styles.card} ${styles.cardPad}`} aria-labelledby="cash-recon-title">
-                        <h2 id="cash-recon-title" className={styles.cardTitle}>Conciliación de efectivo ({symbol})</h2>
-                        <dl className={styles.dl}>
-                            <div><dt>Fondo inicial</dt><dd>{formatMoney(Number(shift.startAmount))}</dd></div>
-                            <div>
-                                <dt title={hasBreakdown ? `Bruto ${formatMoney(grossSales)} menos reembolsos ${formatMoney(refunds)}` : 'Neto de reembolsos en efectivo'}>+ Ventas netas efectivo</dt>
-                                <dd>{money(summary?.totalSalesCash)}</dd>
-                            </div>
-                            <div><dt title="Entradas manuales o no asociadas a ventas; no incluyen cobros POS ni Catering">+ Otros ingresos</dt><dd>{money(otherIn)}</dd></div>
-                            <div><dt title="Gastos y retiros; los reembolsos ya descuentan de ventas netas">− Gastos y retiros</dt><dd>{money(otherOut)}</dd></div>
-                        </dl>
-                        <dl className={`${styles.dl} ${styles.dlStrong}`}>
-                            <div>
-                                <dt>Esperado en caja</dt>
-                                <dd>{isOpen && isBlindCashier ? 'Oculto (arqueo ciego)' : money(isOpen ? (closePreview?.expectedAmount ?? summary?.expectedAmount) : summary?.expectedAmount)}</dd>
-                            </div>
-                            <div><dt>Contado</dt><dd>{isOpen ? formatMoney(totalCounted) : money(shift.endAmount)}</dd></div>
-                        </dl>
+                        <section className={`${styles.card} ${styles.cardPad}`} aria-labelledby="cash-recon-title">
+                            <h2 id="cash-recon-title" className={styles.cardTitle}>Conciliación de efectivo ({symbol})</h2>
+                            <dl className={styles.dl}>
+                                <div><dt>Fondo inicial</dt><dd>{formatMoney(Number(shift.startAmount))}</dd></div>
+                                <div>
+                                    <dt title={hasBreakdown ? `Bruto ${formatMoney(grossSales)} menos reembolsos ${formatMoney(refunds)}` : 'Neto de reembolsos en efectivo'}>+ Ventas netas efectivo</dt>
+                                    <dd>{money(summary?.totalSalesCash)}</dd>
+                                </div>
+                                <div><dt title="Entradas manuales o no asociadas a ventas; no incluyen cobros POS ni Catering">+ Otros ingresos</dt><dd>{money(otherIn)}</dd></div>
+                                <div><dt title="Gastos y retiros; los reembolsos ya descuentan de ventas netas">− Gastos y retiros</dt><dd>{money(otherOut)}</dd></div>
+                            </dl>
+                            <dl className={`${styles.dl} ${styles.dlStrong}`}>
+                                <div>
+                                    <dt>Esperado en caja</dt>
+                                    <dd>{isOpen && isBlindCashier ? 'Oculto (arqueo ciego)' : money(isOpen ? (closePreview?.expectedAmount ?? summary?.expectedAmount) : summary?.expectedAmount)}</dd>
+                                </div>
+                                <div><dt>Contado</dt><dd>{isOpen ? formatMoney(totalCounted) : money(shift.endAmount)}</dd></div>
+                            </dl>
 
-                        {diffStatus ? (
-                            <div className={styles.diffBox} data-tone={diffTone} role="status">
-                                <span className={styles.diffText}>
-                                    <strong>{isOpen && isBlindCashier ? closeStatusLabel : diffTitle}</strong>
-                                    <span>{diffHint}</span>
-                                </span>
-                                {diffAmount !== null && (
-                                    <strong className={styles.diffAmount}>{diffAmount > 0 ? '+' : ''}{formatMoney(diffAmount)}</strong>
-                                )}
-                            </div>
-                        ) : isOpen ? (
-                            <p className={styles.message}>Cuenta el efectivo y valida el arqueo para revisar la diferencia y habilitar el cierre.</p>
-                        ) : null}
-
-                        {isOpen && (
-                            <>
-                                <div className={styles.messages}>
-                                    {closePreview?.requiresNote && (
-                                        <p className={styles.message} role="alert">
-                                            Debes registrar una observación para cerrar con diferencia dentro de tolerancia.
-                                        </p>
-                                    )}
-                                    {closePreview?.exceedsTolerance && !canForceClose && (
-                                        <p className={styles.message} role="alert">
-                                            La diferencia excede la tolerancia oficial de {formatMoney(closeTolerance)}. Un supervisor (administrador) debe autorizar el cierre.
-                                        </p>
-                                    )}
-                                    {closePreview?.exceedsTolerance && canForceClose && (
-                                        <p className={styles.message} role="alert">
-                                            Puedes forzar el cierre como administrador si agregas una observación.
-                                        </p>
+                            {diffStatus ? (
+                                <div className={styles.diffBox} data-tone={diffTone} role="status">
+                                    <span className={styles.diffText}>
+                                        <strong>{isOpen && isBlindCashier ? closeStatusLabel : diffTitle}</strong>
+                                        <span>{diffHint}</span>
+                                    </span>
+                                    {diffAmount !== null && (
+                                        <strong className={styles.diffAmount}>{diffAmount > 0 ? '+' : ''}{formatMoney(diffAmount)}</strong>
                                     )}
                                 </div>
-                                <Field label="Observaciones" htmlFor="arqueo-notes">
-                                    <Textarea
-                                        id="arqueo-notes"
-                                        rows={2}
-                                        value={closeNotes}
-                                        onChange={(e) => setCloseNotes(e.target.value)}
-                                        placeholder="Notas del cierre..."
-                                    />
-                                </Field>
-                                <div className={styles.closeActions}>
-                                    <Button onClick={handlePreviewClose} loading={previewLoading}>
-                                        {previewLoading ? 'Validando...' : 'Validar arqueo'}
-                                    </Button>
-                                </div>
-                            </>
-                        )}
-                    </section>
+                            ) : isOpen ? (
+                                <p className={styles.message}>Cuenta el efectivo y valida el arqueo para revisar la diferencia y habilitar el cierre.</p>
+                            ) : null}
 
-                    <section className={`${styles.card} ${styles.cardPad}`} aria-labelledby="cash-sales-title">
-                        <div className={styles.cardHeadInline}>
-                            <h2 id="cash-sales-title" className={styles.cardTitle}>Ventas del turno por medio de pago</h2>
-                            <strong className={styles.num}>{salesByMethod ? formatMoney(salesTotal) : 'N/D'}</strong>
-                        </div>
-                        {salesByMethod ? (
-                            <>
-                                <ul className={styles.payList}>
-                                    {paymentRows.map((row) => (
-                                        <li key={row.label} className={styles.payRow}>
-                                            <span className={styles.muted}>{row.label}</span>
-                                            <span className={styles.payBar} aria-hidden="true">
-                                                <span style={{ width: `${salesTotal > 0 ? Math.max(0, (row.value / salesTotal) * 100) : 0}%` }} />
-                                            </span>
-                                            <span className={styles.num}>{formatMoney(row.value)}</span>
-                                        </li>
-                                    ))}
-                                </ul>
-                                <p className={styles.footnote}>
-                                    {formatNumber(Number(salesByMethod.paymentCount) || 0, 0)} órdenes cobradas. Tarjeta y transferencia se concilian contra el voucher del banco, no entran al arqueo.
-                                </p>
-                            </>
-                        ) : (
-                            <p className={styles.message}>No disponible: el resumen del turno no incluyó el desglose por medio de pago.</p>
-                        )}
-                    </section>
+                            {isOpen && (
+                                <>
+                                    <div className={styles.messages}>
+                                        {closePreview?.requiresNote && (
+                                            <p className={styles.message} role="alert">
+                                                Debes registrar una observación para cerrar con diferencia dentro de tolerancia.
+                                            </p>
+                                        )}
+                                        {closePreview?.exceedsTolerance && !canForceClose && (
+                                            <p className={styles.message} role="alert">
+                                                La diferencia excede la tolerancia oficial de {formatMoney(closeTolerance)}. Un supervisor (administrador) debe autorizar el cierre.
+                                            </p>
+                                        )}
+                                        {closePreview?.exceedsTolerance && canForceClose && (
+                                            <p className={styles.message} role="alert">
+                                                Puedes forzar el cierre como administrador si agregas una observación.
+                                            </p>
+                                        )}
+                                    </div>
+                                    <Field label="Observaciones" htmlFor="arqueo-notes">
+                                        <Textarea
+                                            id="arqueo-notes"
+                                            rows={2}
+                                            value={closeNotes}
+                                            onChange={(e) => setCloseNotes(e.target.value)}
+                                            placeholder="Notas del cierre..."
+                                        />
+                                    </Field>
+                                    <div className={styles.closeActions}>
+                                        <Button onClick={handlePreviewClose} loading={previewLoading}>
+                                            {previewLoading ? 'Validando...' : 'Validar arqueo'}
+                                        </Button>
+                                    </div>
+                                </>
+                            )}
+                        </section>
+                        <section className={`${styles.card} ${styles.cardPad}`} aria-labelledby="cash-sales-title">
+                            <div className={styles.cardHeadInline}>
+                                <h2 id="cash-sales-title" className={styles.cardTitle}>Ventas del turno por medio de pago</h2>
+                                <strong className={styles.num}>{salesByMethod ? formatMoney(salesTotal) : 'N/D'}</strong>
+                            </div>
+                            {salesByMethod ? (
+                                <>
+                                    <ul className={styles.payList}>
+                                        {paymentRows.map((row) => (
+                                            <li key={row.label} className={styles.payRow}>
+                                                <span className={styles.muted}>{row.label}</span>
+                                                <span className={styles.payBar} aria-hidden="true">
+                                                    <span style={{ width: `${salesTotal > 0 ? Math.max(0, (row.value / salesTotal) * 100) : 0}%` }} />
+                                                </span>
+                                                <span className={styles.num}>{formatMoney(row.value)}</span>
+                                            </li>
+                                        ))}
+                                    </ul>
+                                    <p className={styles.footnote}>
+                                        {formatNumber(Number(salesByMethod.paymentCount) || 0, 0)} órdenes cobradas. Tarjeta y transferencia se concilian contra el voucher del banco, no entran al arqueo.
+                                    </p>
+                                </>
+                            ) : (
+                                <p className={styles.message}>No disponible: el resumen del turno no incluyó el desglose por medio de pago.</p>
+                            )}
+                        </section>
                 </div>
             </form>
 
-            <section className={styles.movements} aria-labelledby="cash-moves-title">
-                <div className={styles.cardHeadInline}>
-                    <h2 id="cash-moves-title" className={styles.cardTitle}>Movimientos del turno</h2>
-                    <span className={styles.muted}>Ventas, ingresos y egresos registrados en la caja</span>
-                </div>
-                <Tabs
-                    ariaLabel="Tipo de movimiento"
-                    active={filterType}
-                    onChange={(id) => setFilterType(id as 'all' | 'IN' | 'OUT')}
-                    tabs={[
-                        { id: 'all', label: 'Todos', badge: movementCount },
-                        { id: 'IN', label: 'Ingresos', badge: inCount },
-                        { id: 'OUT', label: 'Egresos', badge: outCount },
-                    ]}
-                />
-                <TableToolbar>
-                    <Input
-                        type="search"
-                        aria-label="Buscar"
-                        placeholder="Buscar..."
-                        value={searchQuery}
-                        onChange={(e) => setSearchQuery(e.target.value)}
+            {view === 'movements' && (
+                <section className={styles.movements} aria-label="Movimientos del turno">
+                    {/* El tab ya nombra la sección: solo filtros (búsqueda + tipo) alineados en la barra estándar. */}
+                    <TableToolbar>
+                        <Input
+                            type="search"
+                            aria-label="Buscar movimientos"
+                            placeholder="Buscar por descripción, documento o proveedor..."
+                            value={searchQuery}
+                            onChange={(e) => setSearchQuery(e.target.value)}
+                        />
+                        <SegmentedControl<'all' | 'IN' | 'OUT'>
+                            ariaLabel="Tipo de movimiento"
+                            value={filterType}
+                            onChange={setFilterType}
+                            options={[
+                                { value: 'all', label: `Todos (${movementCount})` },
+                                { value: 'IN', label: `Ingresos (${inCount})` },
+                                { value: 'OUT', label: `Egresos (${outCount})` },
+                            ]}
+                        />
+                    </TableToolbar>
+                    <DataTable
+                        ariaLabel="Movimientos del turno"
+                        columns={movementColumns}
+                        rows={filteredMovements}
+                        rowKey={m => m.id}
+                        resetKey={`${filterType}|${searchQuery}`}
+                        empty={searchQuery || filterType !== 'all'
+                            ? 'No hay movimientos que coincidan con los filtros'
+                            : 'No hay movimientos registrados'}
                     />
-                </TableToolbar>
-                <DataTable
-                    ariaLabel="Movimientos del turno"
-                    columns={movementColumns}
-                    rows={filteredMovements}
-                    rowKey={m => m.id}
-                    resetKey={`${filterType}|${searchQuery}`}
-                    empty={searchQuery || filterType !== 'all'
-                        ? 'No hay movimientos que coincidan con los filtros'
-                        : 'No hay movimientos registrados'}
-                />
-            </section>
+                </section>
+            )}
 
             {/* Registrar ingreso / retiro */}
             <FullScreenModal

@@ -61,7 +61,7 @@ describe('RH migrado al design system (@/ui)', () => {
     const payroll = read(pagesDir, 'PayrollManagement.tsx');
     const dashboard = read(pagesDir, 'HrDashboard.tsx');
     expect(dashboard).toContain('<StatCard');
-    expect(dashboard).toContain("label: 'Resolver'");
+    expect(dashboard).toContain("label: 'Ver pendientes'");
     expect(dashboard).toContain("'N/D'");
     expect(dashboard).toContain("hasPermission(user, 'hr.payroll.read'");
     expect(payroll).not.toContain('<StatCard');

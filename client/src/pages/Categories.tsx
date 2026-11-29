@@ -349,8 +349,8 @@ export default function Categories() {
                                 <p className={styles.muted}>Si se desactiva, la categoría no aparecerá en ningún lugar del sistema.</p>
                             </div>
                         </div>
-                        <FormGrid>
-                            <Field label="Orden de visualización" htmlFor="category-sort-order">
+                        <div style={{ maxWidth: '12rem' }}>
+                            <Field label="Orden de visualización" htmlFor="category-sort-order" hint="Menor número aparece primero">
                                 <NumberInput
                                     id="category-sort-order"
                                     decimals={0}
@@ -359,7 +359,7 @@ export default function Categories() {
                                     onChange={(v) => setFormData({ ...formData, sortOrder: v ?? 0 })}
                                 />
                             </Field>
-                        </FormGrid>
+                        </div>
                     </FormSection>
                 </form>
             </FullScreenModal>

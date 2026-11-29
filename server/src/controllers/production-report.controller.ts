@@ -115,7 +115,7 @@ export class ProductionReportController {
     }
 
     static getDashboard(req: Request, res: Response, next: NextFunction) {
-        const f = ProductionReportController.parseFilters(req);
-        ProductionReportController.handle(res, next, () => ProductionReportService.getDashboard(req.user!.companyId, f));
+        ProductionReportController.withFilters(req, next, (f) =>
+            ProductionReportController.handle(res, next, () => ProductionReportService.getDashboard(req.user!.companyId, f)));
     }
 }

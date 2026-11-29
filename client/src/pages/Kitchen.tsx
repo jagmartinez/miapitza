@@ -1,7 +1,7 @@
-import { useState, useEffect, useRef, useCallback, useContext } from 'react';
+import { useState, useEffect, useRef, useCallback, useContext, type ReactNode } from 'react';
 import { useAuth } from '../hooks/useAuth';
 import { ordersAPI } from '../services/api';
-import { Ban, ChefHat, CheckCircle, CheckCheck, AlertCircle, Volume2, VolumeX, AlertTriangle, Play, Check, ListOrdered, Maximize2, Minimize2, MonitorUp, ArrowLeft, Search } from 'lucide-react';
+import { Ban, ChefHat, CheckCircle, CheckCheck, AlertCircle, Volume2, VolumeX, AlertTriangle, Play, Check, ListOrdered, ChevronDown, Maximize2, Minimize2, MonitorUp, ArrowLeft, Search } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { initializeSound, playNotificationSound } from '../utils/sound';
 import { escapeHtml } from '../utils/escapeHtml';
@@ -16,7 +16,7 @@ import { getOrderStatusLabel, getOrderTimeline } from '../utils/orderStatus';
 import { useConfirmDialog } from '../context/ConfirmContext';
 import {
     AppSelect, Badge, Button, EmptyState, Field, FullScreenModal, IconButton, Input, LoadErrorState, PageHeader, Spinner,
-    TableToolbar, Tabs, Textarea, formatNumber,
+    DateInput, Pagination, TableToolbar, Tabs, Textarea, formatNumber, useTablePagination,
 } from '@/ui';
 import ThemeToggle from '../components/ThemeToggle';
 import { orderWhereLabel } from '../utils/orderWhere';
@@ -25,6 +25,8 @@ import type { Order, OrderItem } from '../types';
 import { getKdsTimeClass, getKdsWaitMinutes, getKitchenReceivedAt, summarizeKds } from '../utils/kdsTiming';
 import { getApiErrorMessage } from '../utils/apiError';
 import { notifyError } from '../services/notify';
+
+const KITCHEN_HISTORY_LIMIT = 500;
 
 function axiosMsg(err: unknown, fallback: string): string {
     if (typeof err === 'object' && err !== null && 'response' in err) {
@@ -48,6 +50,122 @@ const kitchenItemStatusLabel: Record<OrderItem['status'], string> = {
 };
 
 const kitchenOrderKey = (order: Order) => `${order.id}:${order.kitchenBatchId ?? 'legacy'}`;
+
+const formatHistoryClock = (value?: string | null) => (value
+    ? new Date(value).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' })
+    : '--:--');
+
+const formatHistoryDay = (value: string) => new Date(value).toLocaleDateString('es-ES', { day: '2-digit', month: 'short', year: 'numeric' });
+
+/** Minutos entre la recepción en cocina y la hora en que la comanda quedó lista (o fue liberada). */
+function prepMinutes(order: Order): number | null {
+    const received = new Date(getKitchenReceivedAt(order)).getTime();
+    const finished = getOrderTimeline(order).readyAt ?? order.kitchenReleasedAt ?? null;
+    if (!finished) return null;
+    const diff = new Date(finished).getTime() - received;
+    return Number.isFinite(diff) ? Math.max(0, Math.round(diff / 60_000)) : null;
+}
+
+/** Historial de comandas liberadas: filtros, filas plegables y paginación en cliente. */
+function KitchenHistory({ orders, renderCard }: { orders: Order[]; renderCard: (order: Order) => ReactNode }) {
+    const [search, setSearch] = useState('');
+    const [from, setFrom] = useState('');
+    const [to, setTo] = useState('');
+    const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
+    const term = search.trim().toLowerCase().replace(/^#/, '');
+
+    const filtered = orders
+        .filter((order) => {
+            const received = new Date(getKitchenReceivedAt(order)).getTime();
+            if (from && received < new Date(`${from}T00:00:00`).getTime()) return false;
+            if (to && received > new Date(`${to}T23:59:59.999`).getTime()) return false;
+            if (!term) return true;
+            return String(order.id) === term
+                || String(order.table?.number ?? '') === term
+                || orderWhereLabel(order).toLowerCase().includes(term);
+        })
+        .sort((a, b) => new Date(getKitchenReceivedAt(b)).getTime() - new Date(getKitchenReceivedAt(a)).getTime());
+
+    const pager = useTablePagination(filtered.length, { defaultPageSize: 25, resetKey: `${term}|${from}|${to}` });
+    const pageRows = filtered.slice(pager.range[0], pager.range[1]);
+
+    const toggle = (key: string) => setExpanded((prev) => {
+        const next = new Set(prev);
+        if (next.has(key)) next.delete(key); else next.add(key);
+        return next;
+    });
+
+    return (
+        <section className="kitchen-history" aria-label="Historial de comandas liberadas">
+            <TableToolbar>
+                <Input
+                    id="history-search"
+                    type="search"
+                    prefix={<Search size={16} aria-hidden="true" />}
+                    aria-label="Buscar por número de orden o mesa"
+                    placeholder="Orden # o mesa"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                />
+                <DateInput id="history-from" aria-label="Desde" max={to || undefined} value={from} onChange={(e) => setFrom(e.target.value)} />
+                <DateInput id="history-to" aria-label="Hasta" min={from || undefined} value={to} onChange={(e) => setTo(e.target.value)} />
+                {(search || from || to) && (
+                    <Button variant="ghost" onClick={() => { setSearch(''); setFrom(''); setTo(''); }}>Limpiar filtros</Button>
+                )}
+            </TableToolbar>
+            {orders.length >= KITCHEN_HISTORY_LIMIT && (
+                <p className="kitchen-history__notice" role="status">
+                    Se muestran las últimas {KITCHEN_HISTORY_LIMIT} comandas; los rangos más antiguos pueden no aparecer.
+                </p>
+            )}
+
+            {filtered.length === 0 ? (
+                <EmptyState
+                    icon={ChefHat}
+                    title={orders.length === 0 ? 'Sin comandas en el historial' : 'Ninguna comanda coincide con los filtros'}
+                    description={orders.length === 0 ? 'Las comandas liberadas aparecerán aquí' : 'Prueba otro número, mesa o rango de fechas'}
+                />
+            ) : (
+                <>
+                    <ul className="kitchen-history__list">
+                        {pageRows.map((order) => {
+                            const key = kitchenOrderKey(order);
+                            const open = expanded.has(key);
+                            const mins = prepMinutes(order);
+                            const itemCount = (order.items ?? []).filter((item) => !isVoidedOrderLine(item)).reduce((sum, item) => sum + item.quantity, 0);
+                            return (
+                                <li key={key} className="kitchen-history__row" data-open={open || undefined}>
+                                    <button
+                                        type="button"
+                                        className="kitchen-history__summary"
+                                        aria-expanded={open}
+                                        aria-controls={`history-${key}`}
+                                        onClick={() => toggle(key)}
+                                    >
+                                        <strong className="kitchen-history__id">#{order.id}</strong>
+                                        <span className="kitchen-history__where">{orderWhereLabel(order)}</span>
+                                        <span className="kitchen-history__meta">{formatHistoryDay(getKitchenReceivedAt(order))} · {formatHistoryClock(getKitchenReceivedAt(order))}</span>
+                                        <span className="kitchen-history__meta">{formatNumber(itemCount, 0)} {itemCount === 1 ? 'ítem' : 'ítems'}</span>
+                                        <span className="kitchen-history__meta">{mins === null ? 'Prep. N/D' : `Prep. ${formatNumber(mins, 0)} min`}</span>
+                                        <ChevronDown size={16} className="kitchen-history__chevron" aria-hidden="true" />
+                                    </button>
+                                    {open && <div id={`history-${key}`} className="kitchen-history__detail">{renderCard(order)}</div>}
+                                </li>
+                            );
+                        })}
+                    </ul>
+                    <Pagination
+                        page={pager.page}
+                        pageSize={pager.pageSize}
+                        total={filtered.length}
+                        onChange={(page, size) => { if (size !== pager.pageSize) pager.setPageSize(size); else pager.setPage(page); }}
+                        label="Paginación del historial"
+                    />
+                </>
+            )}
+        </section>
+    );
+}
 
 export default function Kitchen({ displayMode = false }: { displayMode?: boolean }) {
     const { user } = useAuth();
@@ -116,11 +234,15 @@ export default function Kitchen({ displayMode = false }: { displayMode?: boolean
         }
     };
 
+    const showHistoryRef = useRef(showHistory);
+    showHistoryRef.current = showHistory;
+    const historyReloadTimerRef = useRef<number | null>(null);
+
     const loadOrders = useCallback(async () => {
         const requestId = ++loadOrdersRequestRef.current;
         try {
             const response = showHistory
-                ? await ordersAPI.getKitchenHistory({ limit: 200 })
+                ? await ordersAPI.getKitchenHistory({ limit: KITCHEN_HISTORY_LIMIT })
                 : await ordersAPI.getKitchenQueue();
             // Ignore late responses (e.g. queue vs history toggle) superseded by a newer load.
             if (requestId !== loadOrdersRequestRef.current) return;
@@ -176,6 +298,16 @@ export default function Kitchen({ displayMode = false }: { displayMode?: boolean
                 message.type === WS_EVENTS.ORDER_UPDATE ||
                 message.type === WS_EVENTS.CONNECTED
             ) {
+                if (showHistoryRef.current && message.type !== WS_EVENTS.CONNECTED) {
+                    // En historial se espacian las recargas para no traer 500 tandas por cada evento.
+                    if (historyReloadTimerRef.current === null) {
+                        historyReloadTimerRef.current = window.setTimeout(() => {
+                            historyReloadTimerRef.current = null;
+                            loadOrders();
+                        }, 15_000);
+                    }
+                    return;
+                }
                 loadOrders();
             }
         });
@@ -185,6 +317,10 @@ export default function Kitchen({ displayMode = false }: { displayMode?: boolean
         return () => {
             unsubscribe();
             window.clearInterval(clockInterval);
+            if (historyReloadTimerRef.current !== null) {
+                window.clearTimeout(historyReloadTimerRef.current);
+                historyReloadTimerRef.current = null;
+            }
         };
     }, [loadOrders]);
 
@@ -585,7 +721,7 @@ export default function Kitchen({ displayMode = false }: { displayMode?: boolean
                 }
             />
 
-            <Tabs
+            {!showHistory && <Tabs
                 ariaLabel="Filtrar por estado"
                 active={statusFilter}
                 onChange={setStatusFilter}
@@ -595,9 +731,9 @@ export default function Kitchen({ displayMode = false }: { displayMode?: boolean
                     { id: 'IN_PREPARATION', label: 'En preparación', badge: statusCount('IN_PREPARATION') },
                     { id: 'READY', label: 'Listas', badge: statusCount('READY') },
                 ]}
-            />
+            />}
 
-            {!displayMode && (
+            {!displayMode && !showHistory && (
                 <TableToolbar>
                     <Input
                         id="table-filter"
@@ -622,7 +758,9 @@ export default function Kitchen({ displayMode = false }: { displayMode?: boolean
 
             {loadError && <LoadErrorState message={loadError} onRetry={() => void loadOrders()} />}
 
-            {sortedOrders.length === 0 ? (
+            {showHistory ? (
+                <KitchenHistory orders={orders} renderCard={renderCard} />
+            ) : sortedOrders.length === 0 ? (
                 <EmptyState
                     icon={ChefHat}
                     title={orders.length === 0 ? 'No hay órdenes pendientes' : 'Ninguna orden coincide con los filtros'}

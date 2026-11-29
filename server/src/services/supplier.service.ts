@@ -131,6 +131,7 @@ export class SupplierService {
 
     static async getPriceHistory(id: number, companyId: number, filters?: {
         productId?: number;
+        branchId?: number;
         dateFrom?: Date;
         dateTo?: Date;
     }) {
@@ -140,6 +141,7 @@ export class SupplierService {
                 companyId,
                 // Unit prices of every order that already received goods.
                 status: { in: ['RECEIVED', 'PARTIALLY_RECEIVED'] },
+                ...(filters?.branchId ? { branchId: filters.branchId } : {}),
                 ...(filters?.dateFrom || filters?.dateTo
                     ? {
                           date: {

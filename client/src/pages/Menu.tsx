@@ -7,8 +7,8 @@ import { useConfirmDialog } from '../context/ConfirmContext';
 import { useAppToast } from '../context/ToastContext';
 import { hasAnyRole } from '../utils/authz';
 import {
-  AppSelect, Badge, Button, Checkbox, DataTable, EmptyState, Field, FormGrid, FormSection, FullScreenModal, IconButton, Input,
-  LoadErrorState, PageContent, PageHeader, SegmentedControl, Skeleton, TableToolbar, Tabs, Textarea, formatNumber, formatPercent,
+  AppSelect, Badge, Button, DataTable, EmptyState, Field, FormGrid, FormSection, FullScreenModal, IconButton, Input,
+  LoadErrorState, PageContent, PageHeader, SegmentedControl, Skeleton, Switch, TableToolbar, Tabs, Textarea, formatNumber, formatPercent,
   type Column, type Opt, type Tone, formatQty} from '@/ui';
 import {
   Plus, Utensils, Trash2,
@@ -1579,12 +1579,6 @@ export default function Menu() {
                   disabled={!canMutateMenu}
                 />
               </Field>
-              <Checkbox
-                label="Activo (visible en POS y menú)"
-                checked={formData.active}
-                onChange={(e) => setFormData({ ...formData, active: e.target.checked })}
-                disabled={!canMutateMenu}
-              />
               <Field label="Categoría" htmlFor="menu-item-category">
                 <AppSelect<string>
                   inputId="menu-item-category"
@@ -1622,6 +1616,16 @@ export default function Menu() {
                 />
               </Field>
             </FormGrid>
+            <div>
+              <Switch
+                id="menu-item-active"
+                label={formData.active ? 'Activo (visible en POS y menú)' : 'Inactivo (oculto en POS y menú)'}
+                checked={formData.active}
+                onChange={(active) => setFormData({ ...formData, active })}
+                disabled={!canMutateMenu}
+              />
+              <p className={s.nd}>Si se desactiva, el plato no aparece en el POS ni en el menú.</p>
+            </div>
             <Field label="Descripción" htmlFor="menu-item-description">
               <Textarea
                 id="menu-item-description"

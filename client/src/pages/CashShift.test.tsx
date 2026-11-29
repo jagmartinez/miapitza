@@ -51,7 +51,7 @@ function makeMovements(n: number) {
     }));
 }
 
-function setup({ open = true, movements = makeMovements(30) } = {}) {
+function setup({ open = true, movements = makeMovements(30), counts = { bills: [], coins: [] } as Record<string, unknown> } = {}) {
     mocks.getById.mockResolvedValue({
         data: {
             data: {
@@ -72,7 +72,7 @@ function setup({ open = true, movements = makeMovements(30) } = {}) {
     mocks.getSummary.mockResolvedValue({
         data: { data: { summary: { expectedAmount: 5000, totalIn: 4000, totalOut: 0, totalSalesCash: 3500, grossSalesCash: 3500, cashRefunds: 0, salesByMethod: { cash: 3500, card: 1200.5, transfer: 300, paymentCount: 9 } } } },
     });
-    mocks.getDetails.mockResolvedValue({ data: { data: { counts: { bills: [], coins: [] } } } });
+    mocks.getDetails.mockResolvedValue({ data: { data: { counts } } });
     return render(
         <MemoryRouter initialEntries={['/cash-shifts/7']}>
             <Routes>
@@ -88,14 +88,22 @@ describe('CashShift (migrado al design system)', () => {
         mocks.roles = ['CAJERO'];
     });
 
-    it('usa PageHeader, arqueo en la página y DataTable paginada de 25 filas', async () => {
+    it('usa PageHeader, arqueo en la página y movimientos en su propio tab con DataTable de 25 filas', async () => {
         setup();
         expect(await screen.findByRole('heading', { level: 1, name: 'Arqueo y cierre de turno' })).toHaveClass('ui-pageheader__title');
         expect(screen.getByText('Caja / Turno #7')).toBeInTheDocument();
         // El conteo por denominación vive en la página (no en un modal) y no hay tarjetas KPI triviales.
         expect(screen.getByRole('table', { name: 'Denominaciones' })).toBeInTheDocument();
+        expect(screen.getByRole('rowgroup', { name: 'Billetes' })).toBeInTheDocument();
+        expect(screen.getByRole('rowgroup', { name: 'Monedas' })).toBeInTheDocument();
         expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
         expect(document.querySelector('.ui-statcard')).toBeNull();
+        // Los movimientos no se muestran hasta abrir su tab.
+        expect(screen.queryByRole('table', { name: 'Movimientos del turno' })).not.toBeInTheDocument();
+        const movesTab = screen.getByRole('tab', { name: /^Movimientos/ });
+        expect(movesTab).toHaveTextContent('30');
+        await userEvent.click(movesTab);
+        expect(screen.queryByRole('table', { name: 'Denominaciones' })).not.toBeInTheDocument();
         const table = screen.getByRole('table', { name: 'Movimientos del turno' });
         // 1 encabezado + 25 filas
         expect(within(table).getAllByRole('row')).toHaveLength(26);
@@ -116,11 +124,11 @@ describe('CashShift (migrado al design system)', () => {
 
     it('filtra por tipo y busca sin salir de la tabla', async () => {
         setup({ movements: makeMovements(4) });
-        await screen.findByRole('table', { name: 'Movimientos del turno' });
-        await userEvent.click(screen.getByRole('tab', { name: /Egresos/ }));
+        await userEvent.click(await screen.findByRole('tab', { name: /^Movimientos/ }));
+        await userEvent.click(screen.getByRole('button', { name: /Egresos \(2\)/ }));
         const table = screen.getByRole('table', { name: 'Movimientos del turno' });
         expect(within(table).getAllByRole('row')).toHaveLength(3);
-        await userEvent.type(screen.getByRole('searchbox', { name: 'Buscar' }), 'Movimiento 2');
+        await userEvent.type(screen.getByRole('searchbox', { name: 'Buscar movimientos' }), 'Movimiento 2');
         expect(within(table).getAllByRole('row')).toHaveLength(2);
     });
 
@@ -182,6 +190,32 @@ describe('CashShift (migrado al design system)', () => {
         await userEvent.click(within(dlg).getByRole('button', { name: 'Validar arqueo' }));
         await waitFor(() => expect(mocks.previewClose).toHaveBeenCalledTimes(1));
         expect(mocks.previewClose.mock.calls[0][1]).toMatchObject({ endAmount: 2001.5 });
+    });
+
+    it('el botón Cerrar turno del encabezado funciona desde el tab Movimientos', async () => {
+        mocks.previewClose.mockResolvedValue({ data: { data: { difference: 0, tolerance: 50, requiresNote: false, exceedsTolerance: false, expectedAmount: 5000 } } });
+        mocks.closeShift.mockResolvedValue({});
+        setup({ movements: makeMovements(2) });
+        const dlg = await screen.findByRole('region', { name: /Conciliación de efectivo/ });
+        await userEvent.click(within(dlg).getByRole('button', { name: 'Validar arqueo' }));
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Cerrar turno' })).toBeEnabled());
+        await userEvent.click(screen.getByRole('tab', { name: /^Movimientos/ }));
+        await userEvent.click(screen.getByRole('button', { name: 'Cerrar turno' }));
+        await waitFor(() => expect(mocks.closeShift).toHaveBeenCalledTimes(1));
+    });
+
+    it('arqueo cerrado: muestra el conteo registrado incluyendo dólares', async () => {
+        setup({
+            open: false,
+            movements: makeMovements(2),
+            counts: { bills: [{ denomination: 1000, count: 4 }], coins: [{ denomination: 5, count: 2 }], usdBills: [{ denomination: 20, count: 1 }, { denomination: 50, count: 0 }] },
+        });
+        const table = await screen.findByRole('table', { name: 'Denominaciones' });
+        expect(within(table).getByRole('rowgroup', { name: 'Billetes' })).toHaveTextContent('C$ 4,000.00');
+        const rest = within(table).getByRole('rowgroup', { name: 'Monedas y dólares' });
+        expect(rest).toHaveTextContent('$ 20.00');
+        expect(rest).not.toHaveTextContent('$ 50');
+        expect(screen.getByRole('heading', { level: 1, name: 'Turno #7' })).toBeInTheDocument();
     });
 
     it('si falla la carga muestra aviso con reintento en lugar de datos en cero', async () => {

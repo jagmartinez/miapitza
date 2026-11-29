@@ -8,7 +8,7 @@ const overlaysCss = readFileSync(new URL('../ui/overlays/overlays.css', import.m
 
 describe('CashShift responsive arqueo contract', () => {
     it('keeps denomination rows fluid instead of requiring desktop-only fixed columns', () => {
-        const denominationRule = cashShiftCss.match(/\.denomRow\s*\{[\s\S]*?\}/)?.[0] ?? '';
+        const denominationRule = cashShiftCss.match(/^\.denomRow\s*\{[\s\S]*?\}/m)?.[0] ?? '';
 
         expect(denominationRule).toContain('minmax(');
         expect(denominationRule).toContain('min-width: 0');
@@ -26,7 +26,8 @@ describe('CashShift responsive arqueo contract', () => {
     it('stacks the arqueo summary below the count across tablet widths (769-1024 px)', () => {
         // El resumen del arqueo solo va a columna lateral desde 1024 px; en tableta queda debajo del conteo.
         expect(overlaysCss).toMatch(/@media \(min-width: 1024px\)\s*\{\s*\.ui-fsm__body\.has-aside/);
-        expect(cashShiftCss).toContain('@media (max-width: 1023px)');
+        // La grilla conteo | conciliación pasa a una sola columna por debajo de 1280 px.
+        expect(cashShiftCss).toContain('@media (max-width: 1279px)');
     });
 
     it('keeps denomination inputs identifiable and mobile-keyboard friendly', () => {

@@ -9,6 +9,7 @@ import { ProductionOrderService } from '../../services/production-order.service'
 import { ProductionRecipeService } from '../../services/production-recipe.service';
 import { ProductionReportService } from '../../services/production-report.service';
 import { WasteReportService } from '../../services/waste-report.service';
+import { SettingService } from '../../services/setting.service';
 
 afterEach(() => {
     jest.restoreAllMocks();
@@ -209,15 +210,19 @@ describe('GET /advanced/waste/report (paginación opt-in)', () => {
         expect(res.json).toHaveBeenCalledWith({ success: true, data: report });
     });
 
-    it('paginado: data = detalle de la página; summary y byReason como hermanos', async () => {
-        jest.spyOn(WasteReportService, 'getWasteReport').mockResolvedValue(report as never);
-        const res = await callWaste({ page: '2', limit: '2' });
+    it('paginado: data = detalle de la página; summary, byReason y analytics como hermanos', async () => {
+        const analytics = { wastePct: 5 };
+        jest.spyOn(SettingService, 'getTimezone').mockResolvedValue('America/Managua');
+        const spy = jest.spyOn(WasteReportService, 'getWasteAnalytics').mockResolvedValue({ ...report, analytics } as never);
+        const res = await callWaste({ page: '2', limit: '2', categoryId: '4', reason: 'Deterioro' });
+        expect(spy).toHaveBeenCalledWith(1, expect.objectContaining({ categoryId: 4, reason: 'Deterioro' }), 'America/Managua');
         expect(res.json).toHaveBeenCalledWith({
             success: true,
             data: [{ id: 1 }],
             pagination: { page: 2, limit: 2, pageSize: 2, total: 3, totalPages: 2 },
             summary: report.summary,
-            byReason: report.byReason
+            byReason: report.byReason,
+            analytics
         });
     });
 });

@@ -129,4 +129,6 @@
 }
 
 /* tarjetas KPI de @/ui/StatCard: se reparten el ancho y bajan de línea */
-.kpiRow { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 18rem), 1fr)); gap: var(--ui-space-3); min-width: 0; }
+/* Todas las tarjetas en una fila que ocupa el ancho completo; se envuelven solo si no caben. */
+.kpiRow { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: var(--ui-space-3); min-width: 0; }
+@media (max-width: 480px) { .kpiRow { grid-template-columns: 1fr; } }

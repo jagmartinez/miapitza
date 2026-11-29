@@ -136,3 +136,28 @@
     .kitchen-detail__item { grid-template-columns: 2.5rem minmax(0, 1fr); }
     .kitchen-detail__actions { grid-column: 2; justify-content: flex-start; }
 }
+
+/* Historial de comandas liberadas: filas plegables */
+.kitchen-history { display: flex; flex-direction: column; gap: var(--ui-space-3); }
+.kitchen-history__list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--ui-border); border-radius: var(--ui-radius-md, 8px); overflow: hidden; }
+.kitchen-history__row + .kitchen-history__row { border-top: 1px solid var(--ui-border); }
+.kitchen-history__summary {
+    display: grid; grid-template-columns: 4.5rem minmax(6rem, 1fr) 10rem 6rem 8rem 1.5rem; align-items: center; gap: var(--ui-space-3);
+    width: 100%; padding: var(--ui-space-3) var(--ui-space-4); background: transparent; border: 0; color: var(--ui-text); text-align: left; cursor: pointer; font: inherit;
+}
+.kitchen-history__summary:hover { background: var(--ui-surface-2, rgba(127,127,127,.08)); }
+.kitchen-history__id { font-variant-numeric: tabular-nums; }
+.kitchen-history__meta { color: var(--ui-text-muted); font-size: var(--ui-text-sm); font-variant-numeric: tabular-nums; }
+.kitchen-history__chevron { color: var(--ui-text-muted); transition: transform .15s; }
+.kitchen-history__row[data-open] .kitchen-history__chevron { transform: rotate(180deg); }
+.kitchen-history__detail { padding: 0 var(--ui-space-4) var(--ui-space-4); max-width: 28rem; }
+@media (max-width: 720px) {
+    .kitchen-history__summary { grid-template-columns: 3.5rem 1fr 1.5rem; }
+    .kitchen-history__meta { grid-column: 2 / 3; }
+}
+
+.kitchen-history__notice {
+  margin: 0 0 var(--ui-space-3, 12px);
+  color: var(--ui-text-muted);
+  font-size: var(--ui-text-xs);
+}
