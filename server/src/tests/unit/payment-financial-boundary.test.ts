@@ -63,6 +63,49 @@ describe('PaymentService financial/physical boundary and domain replay', () => {
         expect(autoDeliver).toHaveBeenCalledTimes(1);
     });
 
+    it('an order already invoiced per diner only accepts the pending diner share under their name', async () => {
+        // Ana's invoice was annulled and her payment reversed; Luis stays paid and invoiced.
+        const makeTx = () => ({
+            $queryRaw: jest.fn(async () => []),
+            order: {
+                findFirst: jest.fn(async () => ({
+                    id: 9, companyId: 1, branchId: 2, tableId: null, total: 30,
+                    financialStatus: 'PARTIAL', status: 'DELIVERED', cashRegisterId: null, discountCode: null,
+                    preInvoicedAt: new Date(), invoiceNumber: null, invoiceFiscalStatus: 'SPLIT',
+                    payments: [{ id: 1, amount: 20, payerName: 'Luis' }],
+                    splitPlan: { strategy: 'by-amount', payers: [{ payerName: 'Ana', amount: 10 }, { payerName: 'Luis', amount: 20 }] },
+                    splitInvoices: [{ id: 31 }]
+                })),
+                update: jest.fn(async (_args: unknown) => ({}))
+            },
+            user: { findFirst: jest.fn(async () => ({ id: 7 })) },
+            paymentMethod: { findFirst: jest.fn(async () => ({ id: 3, type: 'CARD' })) },
+            payment: { create: jest.fn(async () => ({ id: 45, orderId: 9, amount: 10, methodType: 'CARD' })) },
+            orderSplitPlan: { deleteMany: jest.fn() },
+            cashMovement: { create: jest.fn() },
+            promotion: { findFirst: jest.fn(), updateMany: jest.fn() }
+        });
+        let tx = makeTx();
+        jest.spyOn(prisma, '$transaction').mockImplementation(
+            (async (callback: (db: ReturnType<typeof makeTx>) => unknown) => callback(tx)) as never
+        );
+        const pay = (data: { amount: number; payerName?: string }) =>
+            PaymentService.create(1, { orderId: 9, paymentMethodId: 3, ...data }, 7);
+
+        await expect(pay({ amount: 10 })).rejects.toThrow(/se factura por comensal/);
+        await expect(pay({ amount: 10, payerName: 'Pedro' })).rejects.toThrow(/se factura por comensal/);
+        await expect(pay({ amount: 10, payerName: 'Luis' })).rejects.toThrow(/se factura por comensal/);
+        await expect(pay({ amount: 10.01, payerName: 'Ana' })).rejects.toThrow();
+        expect(tx.payment.create).not.toHaveBeenCalled();
+        expect(tx.orderSplitPlan.deleteMany).not.toHaveBeenCalled();
+
+        tx = makeTx();
+        await expect(pay({ amount: 10, payerName: ' ana ' })).resolves.toEqual(expect.objectContaining({ id: 45 }));
+        expect(tx.order.update).toHaveBeenCalledWith(expect.objectContaining({
+            data: expect.objectContaining({ financialStatus: 'PAID' })
+        }));
+    });
+
     it('does not retry or hide a non-retryable payment-domain failure', async () => {
         const transaction = jest.spyOn(prisma, '$transaction')
             .mockRejectedValue(new Error('Order not found') as never);

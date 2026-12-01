@@ -1,6 +1,8 @@
 import { Router } from 'express';
 import { InvoiceController } from '../controllers/invoice.controller';
 import { auth as authenticate, requirePermission } from '../middlewares/auth';
+import { validate } from '../middlewares/validate';
+import * as sch from '../middlewares/validate-schemas';
 
 const router = Router();
 
@@ -19,7 +21,7 @@ router.post('/:id/preinvoice/reverse', canIssueInvoice, InvoiceController.revers
 // Issuance is intentionally a POST: it consumes a fiscal sequence and captures
 // an immutable rendering snapshot after full payment. Idempotent retries return
 // that same snapshot.
-router.post('/:id/issue', canIssueInvoice, InvoiceController.issueInvoice);
+router.post('/:id/issue', canIssueInvoice, InvoiceController.issueInvoiceWithSplit);
 
 // Static report path must precede the parameterized invoice reads.
 router.get('/', canViewInvoice, InvoiceController.listInvoices);
@@ -27,6 +29,15 @@ router.get('/credit-notes', canViewInvoice, InvoiceController.listCreditNotes);
 router.get('/credit-notes/:creditNoteId', canViewInvoice, InvoiceController.getCreditNoteById);
 router.get('/credit-notes/:creditNoteId/pdf', canViewInvoice, InvoiceController.getCreditNotePDFById);
 router.get('/cancellations', canViewInvoice, InvoiceController.listInvoiceCancellations);
+
+// Per-diner (split) invoices. Static `/split/...` paths precede `/:id`.
+router.get('/split/:splitInvoiceId', canViewInvoice, validate(sch.splitInvoiceParam), InvoiceController.getSplitInvoice);
+router.get('/split/:splitInvoiceId/pdf', canViewInvoice, validate(sch.splitInvoiceParam), InvoiceController.getSplitInvoicePDF);
+router.patch('/split/:splitInvoiceId/details', canIssueInvoice, validate(sch.amendSplitInvoiceDetails), InvoiceController.amendSplitInvoiceDetails);
+router.post('/split/:splitInvoiceId/cancel', canCancelInvoice, validate(sch.cancelSplitInvoice), InvoiceController.cancelSplitInvoice);
+
+// Header-only amendment (customer name, RUC, display mode) of an issued invoice.
+router.patch('/:id/details', canIssueInvoice, validate(sch.amendInvoiceDetails), InvoiceController.amendInvoiceDetails);
 
 // Fiscal mutation and its immutable reads are intentionally separate. GET never
 // consumes a sequence, reverses money or touches stock.

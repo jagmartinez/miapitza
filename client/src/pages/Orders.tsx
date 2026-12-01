@@ -13,9 +13,10 @@ import {
 } from '@/ui';
 import {
     Send, CheckCircle, XCircle, CreditCard,
-    Printer, Package, Search, Ban, Download,
+    Printer, Package, Search, Ban, Download, Pencil,
 } from 'lucide-react';
-import type { Order, Warehouse } from '../types';
+import type { Order, SplitInvoice, Warehouse } from '../types';
+import InvoiceDetailsModal, { type InvoiceDetailsTarget } from '../components/InvoiceDetailsModal';
 import { useCurrency } from '../hooks/useCurrency';
 import { hasUsableCashShift } from '../utils/paymentAccess';
 import { getOrderStatusLabel } from '../utils/orderStatus';
@@ -26,7 +27,9 @@ import { readServerPagination } from '../utils/serverPagination';
 import { preferredSaleWarehouseId } from '../utils/saleWarehouse';
 import './Orders.css';
 import { getApiErrorMessage } from '../utils/apiError';
-import { renderInvoiceHtml, renderInvoiceLoadingHtml } from '../utils/invoicePrint';
+import {
+    renderInvoiceHtml, renderInvoiceLoadingHtml, renderInvoicesHtml, snapshotFromResponse, writeAndPrint,
+} from '../utils/invoicePrint';
 import { notifyError } from '../services/notify';
 
 const ORDERS_PAGE_SIZE = 50;
@@ -49,6 +52,7 @@ export default function Orders() {
     const canPayOrder = canCreatePayment(user);
     const canDeliver = canDeliverOrder(user);
     const canIssueInvoice = hasPermission(user, 'invoices.issue', ['SUPERADMIN', 'ADMIN', 'CAJERO']);
+    const canViewInvoice = hasPermission(user, 'invoices.view', ['SUPERADMIN', 'ADMIN', 'CAJERO']);
     const canVoidLines = canVoidKitchenLine(user);
     const userRoleNames = getUserRoleNames(user);
     const isWaiterWithoutAdministrativeRole = userRoleNames.includes('MESERO')
@@ -64,6 +68,8 @@ export default function Orders() {
     const [statusCounts, setStatusCounts] = useState<Record<string, number>>({});
     const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
     const [voidLineItemId, setVoidLineItemId] = useState<number | null>(null);
+    const [detailsTarget, setDetailsTarget] = useState<InvoiceDetailsTarget | null>(null);
+    const [splitInvoices, setSplitInvoices] = useState<SplitInvoice[]>([]);
     const [isSidebarOpen, setIsSidebarOpen] = useState(false);
     const [searchQuery, setSearchQuery] = useState('');
     const debouncedSearch = useDebounce(searchQuery, 300);
@@ -395,20 +401,70 @@ export default function Orders() {
             ticketWindow.document.write(renderInvoiceLoadingHtml(order.id));
             ticketWindow.document.close();
             const res = await invoicesAPI.getData(order.id);
-            const html = renderInvoiceHtml(res.data?.data);
-            if (ticketWindow.closed) return;
-            ticketWindow.document.open();
-            ticketWindow.document.write(html);
-            ticketWindow.document.close();
-            ticketWindow.focus();
-            window.setTimeout(() => {
-                if (!ticketWindow.closed) ticketWindow.print();
-            }, 250);
+            writeAndPrint(ticketWindow, renderInvoiceHtml(res.data?.data));
         } catch (error) {
             if (!ticketWindow.closed) ticketWindow.close();
             showError(getApiErrorMessage(error, 'No se pudo preparar el ticket de la factura.'));
         }
     };
+
+    /**
+     * Orden dividida: imprime todas las facturas vigentes de sus comensales en UNA ventana
+     * (una página por factura). Las anuladas no se reimprimen.
+     */
+    const handlePrintSplitInvoices = async (order: Order) => {
+        const ticketWindow = window.open('', '_blank');
+        if (!ticketWindow) {
+            showError('No se pudo abrir el ticket. Permite ventanas emergentes e inténtalo de nuevo.');
+            return;
+        }
+        try {
+            ticketWindow.document.write(renderInvoiceLoadingHtml(order.id));
+            ticketWindow.document.close();
+            const res = await ordersAPI.listSplitInvoices(order.id);
+            const rows: SplitInvoice[] = Array.isArray(res.data?.data) ? res.data.data : [];
+            const issued = rows.filter((row) => row.fiscalStatus !== 'CANCELLED');
+            if (issued.length === 0) throw new Error('La orden no tiene facturas de comensal vigentes para imprimir.');
+            const snapshots = await Promise.all(issued.map(async (row) => {
+                if (row.data && typeof row.data === 'object') return row.data;
+                const detail = await invoicesAPI.getSplit(row.id);
+                return snapshotFromResponse(detail.data?.data);
+            }));
+            writeAndPrint(ticketWindow, renderInvoicesHtml(snapshots));
+        } catch (error) {
+            if (!ticketWindow.closed) ticketWindow.close();
+            showError(getApiErrorMessage(error, 'No se pudieron preparar las facturas de los comensales.'));
+        }
+    };
+
+    // showError puede cambiar de identidad entre renders: se lee por ref para no re-disparar la carga.
+    const showErrorRef = useRef(showError);
+    showErrorRef.current = showError;
+    const splitInvoicesRequestRef = useRef(0);
+    const loadSplitInvoices = useCallback(async (orderId: number) => {
+        const requestId = ++splitInvoicesRequestRef.current;
+        try {
+            const res = await ordersAPI.listSplitInvoices(orderId);
+            if (requestId !== splitInvoicesRequestRef.current) return;
+            setSplitInvoices(Array.isArray(res.data?.data) ? res.data.data : []);
+        } catch (error) {
+            if (requestId !== splitInvoicesRequestRef.current) return;
+            setSplitInvoices((current) => (current.length ? [] : current));
+            showErrorRef.current(getApiErrorMessage(error, 'No se pudieron cargar las facturas de los comensales.'));
+        }
+    }, []);
+
+    const selectedOrderId = selectedOrder?.id;
+    const selectedOrderIsSplit = selectedOrder?.invoiceFiscalStatus === 'SPLIT';
+    useEffect(() => {
+        // GET /orders/:id/split-invoices exige invoices.view: sin él (p. ej. mesero) no se consulta.
+        if (!isSidebarOpen || !selectedOrderId || !selectedOrderIsSplit || !canViewInvoice) {
+            splitInvoicesRequestRef.current += 1;
+            setSplitInvoices((current) => (current.length ? [] : current));
+            return;
+        }
+        void loadSplitInvoices(selectedOrderId);
+    }, [canViewInvoice, isSidebarOpen, selectedOrderId, selectedOrderIsSplit, loadSplitInvoices]);
 
     const downloadFiscalCounterDocument = async (order: Order, kind: 'CREDIT_NOTE' | 'CANCELLATION') => {
         try {
@@ -566,7 +622,15 @@ export default function Orders() {
             );
         }
 
-        if (
+        const isSplitInvoiced = order.invoiceFiscalStatus === 'SPLIT';
+        if (isSplitInvoiced) {
+            // Orden dividida: no hay factura de orden; cada comensal tiene la suya.
+            if (canViewInvoice) buttons.push(
+                <Button key="split-print" variant="secondary" icon={Printer} onClick={() => void handlePrintSplitInvoices(order)}>
+                    Imprimir facturas de comensal
+                </Button>
+            );
+        } else if (
             order.invoiceNumber
             || (
                 canIssueInvoice
@@ -585,6 +649,18 @@ export default function Orders() {
                         Imprimir ticket
                     </Button>
                 );
+                if (canIssueInvoice && (order.invoiceFiscalStatus ?? 'ISSUED') === 'ISSUED') {
+                    buttons.push(
+                        <Button
+                            key="invoice-details"
+                            variant="secondary"
+                            icon={Pencil}
+                            onClick={() => setDetailsTarget({ kind: 'ORDER', orderId: order.id, invoiceNumber: order.invoiceNumber! })}
+                        >
+                            Editar datos de factura
+                        </Button>
+                    );
+                }
             }
         }
         if (order.fiscalCreditNote) {
@@ -625,6 +701,53 @@ export default function Orders() {
         { value: 'custom', label: 'Rango personalizado' },
     ];
     const rangeLabel = dateOptions.find((o) => o.value === dateRange)?.label ?? '';
+
+    const printSplitInvoice = async (row: SplitInvoice) => {
+        const ticketWindow = window.open('', '_blank');
+        if (!ticketWindow) {
+            showError('No se pudo abrir el ticket. Permite ventanas emergentes e inténtalo de nuevo.');
+            return;
+        }
+        try {
+            ticketWindow.document.write(renderInvoiceLoadingHtml(row.orderId));
+            ticketWindow.document.close();
+            const res = await invoicesAPI.getSplit(row.id);
+            writeAndPrint(ticketWindow, renderInvoiceHtml(snapshotFromResponse(res.data?.data)));
+        } catch (error) {
+            if (!ticketWindow.closed) ticketWindow.close();
+            showError(getApiErrorMessage(error, 'No se pudo preparar el ticket de la factura.'));
+        }
+    };
+
+    const splitInvoiceColumns: Column<SplitInvoice>[] = [
+        { key: 'invoiceNumber', header: 'Número' },
+        { key: 'payerName', header: 'Comensal' },
+        {
+            key: 'fiscalStatus', header: 'Estado', type: 'status',
+            render: (row) => (
+                <Badge tone={row.fiscalStatus === 'CANCELLED' ? 'neutral' : 'success'} dot>
+                    {row.fiscalStatus === 'CANCELLED' ? 'Anulada' : 'Emitida'}
+                </Badge>
+            ),
+        },
+        {
+            key: 'actions', header: '', width: '88px', type: 'actions',
+            render: (row) => (
+                <span className="order-detail__row-actions">
+                    <IconButton size="sm" icon={Printer} tooltip="Imprimir ticket" label={`Imprimir ticket de ${row.invoiceNumber}`} onClick={() => void printSplitInvoice(row)} />
+                    {canIssueInvoice && row.fiscalStatus !== 'CANCELLED' && (
+                        <IconButton
+                            size="sm"
+                            icon={Pencil}
+                            tooltip="Editar datos de factura"
+                            label={`Editar datos de factura ${row.invoiceNumber}`}
+                            onClick={() => setDetailsTarget({ kind: 'SPLIT', splitInvoiceId: row.id, invoiceNumber: row.invoiceNumber, payerName: row.payerName })}
+                        />
+                    )}
+                </span>
+            ),
+        },
+    ];
 
     const columns: Column<Order>[] = [
         { key: 'id', header: '#', render: (o) => `#${o.id}` },
@@ -798,6 +921,12 @@ export default function Orders() {
                                     <dd>{selectedOrder.customerName}</dd>
                                 </div>
                             )}
+                            {selectedOrder.invoiceFiscalStatus === 'SPLIT' && (
+                                <div>
+                                    <dt>Estado fiscal</dt>
+                                    <dd>Facturada por comensal</dd>
+                                </div>
+                            )}
                             {selectedOrder.invoiceNumber && (
                                 <div>
                                     <dt>Estado fiscal</dt>
@@ -835,6 +964,21 @@ export default function Orders() {
                                         </div>
                                     )}
                                 </dl>
+                            </section>
+                        )}
+
+                        {selectedOrder.invoiceFiscalStatus === 'SPLIT' && canViewInvoice && (
+                            <section className="order-detail__section" aria-label="Facturas de comensal">
+                                <h3 className="order-detail__heading">Facturas de comensal ({splitInvoices.length})</h3>
+                                <DataTable<SplitInvoice>
+                                    ariaLabel="Facturas de comensal"
+                                    variant="flat"
+                                    columns={splitInvoiceColumns}
+                                    rows={splitInvoices}
+                                    rowKey={(row) => row.id}
+                                    hidePaginationIfSinglePage
+                                    empty="Sin facturas de comensal registradas."
+                                />
                             </section>
                         )}
 
@@ -883,6 +1027,27 @@ export default function Orders() {
                 )}
             </FullScreenModal>
 
+
+            <InvoiceDetailsModal
+                target={detailsTarget}
+                onClose={() => setDetailsTarget(null)}
+                onSaved={() => {
+                    void loadOrders();
+                    if (!selectedOrder) return;
+                    if (selectedOrder.invoiceFiscalStatus === 'SPLIT') {
+                        void loadSplitInvoices(selectedOrder.id);
+                        return;
+                    }
+                    // El detalle abierto muestra el cliente de la orden: se refresca con lo guardado.
+                    const orderId = selectedOrder.id;
+                    void ordersAPI.getById(orderId)
+                        .then((res) => {
+                            const updated = res.data?.data as Order | undefined;
+                            if (updated) setSelectedOrder((current) => (current && current.id === orderId ? { ...current, ...updated } : current));
+                        })
+                        .catch(() => undefined);
+                }}
+            />
 
             <KitchenLineVoidModal
                 isOpen={voidLineItemId !== null}

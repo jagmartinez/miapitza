@@ -2830,7 +2830,8 @@ export class OrderService {
                     },
                     fiscalCreditNotes: {
                         select: { id: true, number: true, status: true, issuedAt: true }
-                    }
+                    },
+                    splitInvoices: { where: { fiscalStatus: 'ISSUED' }, select: { id: true }, take: 1 }
                 }
             });
 
@@ -2838,6 +2839,11 @@ export class OrderService {
             if (order.status === 'CANCELLED') throw new Error(ORDER_ALREADY_CANCELLED_MESSAGE);
             if (order.invoiceNumber && !options?.fiscalCreditNoteId && !options?.fiscalInvoiceCancellationId) {
                 throw new Error('No se puede cancelar una orden facturada; emita una nota de crédito');
+            }
+            // Per-diner invoices live outside Order.invoiceNumber: the order
+            // can only be cancelled once every one of them was annulled.
+            if (order.splitInvoices?.length) {
+                throw new Error('No se puede cancelar una orden con facturas de comensal vigentes; anule primero cada factura');
             }
 
             const totalPaid = order.payments.reduce((sum, p) => sum + Number(p.amount), 0);

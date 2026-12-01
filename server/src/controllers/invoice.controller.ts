@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
-import { InvoiceService } from '../services/invoice.service';
+import { InvoiceDetailsError, InvoiceService, SPLIT_ORDER_BLOCK_MESSAGE } from '../services/invoice.service';
+import { SplitPlanError, SplitPlanService } from '../services/split-bill.service';
 import { OrderService } from '../services/order.service';
 import { getErrorMessage } from '../utils/error';
 import { assertBranchAccess, BranchScopeError } from '../utils/branch-scope';
@@ -65,6 +66,14 @@ function forwardInvoiceError(error: unknown, next: NextFunction) {
     if (message.includes('cambió durante la reversión')) {
         return next({ statusCode: 409, message });
     }
+    if (
+        message === SPLIT_ORDER_BLOCK_MESSAGE
+        || message.startsWith('Los pagos no corresponden a los comensales')
+        || message.startsWith('La orden no tiene un plan de división')
+    ) {
+        return next({ statusCode: 409, message });
+    }
+    if (error instanceof SplitPlanError) return next(error);
 
     // Preserve infrastructure failures as 500s. Mapping every exception to a
     // 404 hid schema/database incidents and made valid orders look missing.
@@ -74,6 +83,7 @@ function forwardInvoiceError(error: unknown, next: NextFunction) {
 function forwardCreditNoteError(error: unknown, next: NextFunction) {
     if (error instanceof BranchScopeError) return next(error);
     const message = getErrorMessage(error);
+    if (message === SPLIT_ORDER_BLOCK_MESSAGE) return next({ statusCode: 409, message });
     if (INVOICE_NOT_FOUND_ERRORS.has(message)) return next({ statusCode: 404, message: 'Orden no encontrada' });
     if (message === 'Credit note not issued' || message === 'La nota de crédito no ha sido emitida') return next({ statusCode: 409, message: 'La factura no tiene nota de crédito emitida' });
     if (message === 'Invoice cancellation not issued') return next({ statusCode: 409, message: 'La factura no tiene anulación registrada' });
@@ -87,6 +97,22 @@ function forwardCreditNoteError(error: unknown, next: NextFunction) {
         /idempotencia|motivo|mercadería|bodega|reembolso|pago|RUC|orden no entregada|factura ya tiene|cantidad|línea|excede|saldo fiscal/i.test(message)
     ) return next({ statusCode: 400, message });
     return next(error);
+}
+
+function forwardSplitInvoiceError(error: unknown, next: NextFunction) {
+    if (error instanceof BranchScopeError || error instanceof SplitPlanError || error instanceof InvoiceDetailsError) {
+        return next(error);
+    }
+    const message = getErrorMessage(error);
+    if (message === 'Split invoice not found') return next({ statusCode: 404, message: 'Factura de comensal no encontrada' });
+    if (
+        message === 'La factura del comensal ya fue anulada'
+        || message.startsWith('La anulación de la factura del comensal requiere')
+        || message === SPLIT_ORDER_BLOCK_MESSAGE
+    ) return next({ statusCode: 409, message });
+    if (message.startsWith('El motivo de anulación')) return next({ statusCode: 400, message });
+    if (message === 'Orden no encontrada') return next({ statusCode: 404, message });
+    return forwardInvoiceError(error, next);
 }
 
 export class InvoiceController {
@@ -337,6 +363,142 @@ export class InvoiceController {
             res.send(pdfBuffer);
         } catch (error: unknown) {
             forwardInvoiceError(error, next);
+        }
+    }
+
+    // ── Per-diner (split) invoices and header amendments ────────────────
+
+    static async amendInvoiceDetails(req: Request, res: Response, next: NextFunction) {
+        try {
+            const id = Number(req.params.id);
+            const companyId = req.user!.companyId;
+            const order = await OrderService.getById(id, companyId);
+            assertBranchAccess(req.user!, order.branchId);
+            const data = await InvoiceService.amendInvoiceDetails(id, companyId, req.user!.userId, req.body ?? {});
+            res.json({ success: true, data });
+        } catch (error) {
+            forwardSplitInvoiceError(error, next);
+        }
+    }
+
+    static async issueInvoiceWithSplit(req: Request, res: Response, next: NextFunction) {
+        try {
+            const id = parseInt(req.params.id);
+            const companyId = req.user!.companyId;
+            const order = await OrderService.getById(id, companyId);
+            assertBranchAccess(req.user!, order.branchId);
+            const issued = await InvoiceService.issueForPaidOrder(id, companyId, req.user!.userId);
+            // `data` keeps the legacy single-invoice shape; split orders also
+            // (and primarily) expose every per-diner invoice in fiscalInvoices.
+            res.status(201).json({
+                success: true,
+                data: issued.fiscalInvoice ?? issued.fiscalInvoices[0] ?? null,
+                fiscalInvoice: issued.fiscalInvoice,
+                fiscalInvoices: issued.fiscalInvoices,
+            });
+        } catch (error: unknown) {
+            forwardInvoiceError(error, next);
+        }
+    }
+
+    static async getSplitInvoice(req: Request, res: Response, next: NextFunction) {
+        try {
+            const record = await InvoiceService.getSplitInvoice(Number(req.params.splitInvoiceId), req.user!.companyId);
+            assertBranchAccess(req.user!, record.branchId);
+            res.json({ success: true, data: record.data, invoice: record });
+        } catch (error) {
+            forwardSplitInvoiceError(error, next);
+        }
+    }
+
+    static async getSplitInvoicePDF(req: Request, res: Response, next: NextFunction) {
+        try {
+            const id = Number(req.params.splitInvoiceId);
+            const { branchId, pdf } = await InvoiceService.generateSplitInvoicePDF(id, req.user!.companyId);
+            assertBranchAccess(req.user!, branchId);
+            res.setHeader('Content-Type', 'application/pdf');
+            res.setHeader('Content-Disposition', `attachment; filename=invoice-split-${id}.pdf`);
+            res.send(pdf);
+        } catch (error) {
+            forwardSplitInvoiceError(error, next);
+        }
+    }
+
+    static async amendSplitInvoiceDetails(req: Request, res: Response, next: NextFunction) {
+        try {
+            const id = Number(req.params.splitInvoiceId);
+            const companyId = req.user!.companyId;
+            const record = await InvoiceService.getSplitInvoice(id, companyId);
+            assertBranchAccess(req.user!, record.branchId);
+            const data = await InvoiceService.amendSplitInvoiceDetails(id, companyId, req.user!.userId, req.body ?? {});
+            res.json({ success: true, data });
+        } catch (error) {
+            forwardSplitInvoiceError(error, next);
+        }
+    }
+
+    static async cancelSplitInvoice(req: Request, res: Response, next: NextFunction) {
+        try {
+            const id = Number(req.params.splitInvoiceId);
+            const companyId = req.user!.companyId;
+            const record = await InvoiceService.getSplitInvoice(id, companyId);
+            assertBranchAccess(req.user!, record.branchId);
+            const data = await InvoiceCancellationService.cancelSplitInvoice(id, companyId, req.user!.userId, req.body ?? {});
+            res.status(201).json({ success: true, data });
+        } catch (error) {
+            forwardSplitInvoiceError(error, next);
+        }
+    }
+
+    static async listOrderSplitInvoices(req: Request, res: Response, next: NextFunction) {
+        try {
+            const id = Number(req.params.id);
+            const companyId = req.user!.companyId;
+            const order = await OrderService.getById(id, companyId);
+            assertBranchAccess(req.user!, order.branchId);
+            const data = await InvoiceService.listSplitInvoices(id, companyId);
+            res.json({ success: true, data });
+        } catch (error) {
+            forwardSplitInvoiceError(error, next);
+        }
+    }
+
+    static async getSplitPlan(req: Request, res: Response, next: NextFunction) {
+        try {
+            const id = Number(req.params.id);
+            const companyId = req.user!.companyId;
+            const order = await OrderService.getById(id, companyId);
+            assertBranchAccess(req.user!, order.branchId);
+            const data = await SplitPlanService.get(id, companyId);
+            res.json({ success: true, data });
+        } catch (error) {
+            forwardSplitInvoiceError(error, next);
+        }
+    }
+
+    static async saveSplitPlan(req: Request, res: Response, next: NextFunction) {
+        try {
+            const id = Number(req.params.id);
+            const companyId = req.user!.companyId;
+            const order = await OrderService.getById(id, companyId);
+            assertBranchAccess(req.user!, order.branchId);
+            const data = await SplitPlanService.save(id, companyId, req.user!.userId, req.body);
+            res.json({ success: true, data });
+        } catch (error) {
+            forwardSplitInvoiceError(error, next);
+        }
+    }
+
+    static async deleteSplitPlan(req: Request, res: Response, next: NextFunction) {
+        try {
+            const id = Number(req.params.id);
+            const companyId = req.user!.companyId;
+            const order = await OrderService.getById(id, companyId);
+            assertBranchAccess(req.user!, order.branchId);
+            const data = await SplitPlanService.remove(id, companyId, req.user!.userId);
+            res.json({ success: true, data });
+        } catch (error) {
+            forwardSplitInvoiceError(error, next);
         }
     }
 }

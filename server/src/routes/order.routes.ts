@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { OrderController } from '../controllers/order.controller';
+import { InvoiceController } from '../controllers/invoice.controller';
 import { authMiddleware, requirePermission } from '../middlewares/auth';
 import { validate } from '../middlewares/validate';
 import { createDeviceAuthLimiter } from '../middlewares/device-rate-limit';
@@ -50,6 +51,11 @@ router.post('/:id/send-to-kitchen', requirePermission('orders.edit', 'SUPERADMIN
 router.patch('/:id/status', requirePermission('orders.edit', 'SUPERADMIN', 'ADMIN', 'MESERO', 'CAJERO'), validate(s.updateOrderStatus), OrderController.updateStatus);
 router.post('/:id/discount/authorize', deviceLimiter, requirePermission('orders.edit', 'SUPERADMIN', 'ADMIN', 'MESERO', 'CAJERO'), validate(s.idParam), OrderController.authorizeDiscount);
 router.patch('/:id/pricing', requirePermission('orders.edit', 'SUPERADMIN', 'ADMIN', 'MESERO', 'CAJERO'), validate(s.idParam), OrderController.updatePricing);
+// Per-diner invoicing plan (saved before charging the legs) and its invoices.
+router.get('/:id/split-plan', requirePermission('bills.split', 'SUPERADMIN', 'ADMIN', 'CAJERO', 'MESERO'), validate(s.idParam), InvoiceController.getSplitPlan);
+router.put('/:id/split-plan', requirePermission('bills.split', 'SUPERADMIN', 'ADMIN', 'CAJERO', 'MESERO'), validate(s.saveSplitPlan), InvoiceController.saveSplitPlan);
+router.delete('/:id/split-plan', requirePermission('bills.split', 'SUPERADMIN', 'ADMIN', 'CAJERO', 'MESERO'), validate(s.idParam), InvoiceController.deleteSplitPlan);
+router.get('/:id/split-invoices', requirePermission('invoices.view', 'SUPERADMIN', 'ADMIN', 'CAJERO'), validate(s.idParam), InvoiceController.listOrderSplitInvoices);
 router.patch('/:id/fiscal-customer', requirePermission('invoices.issue', 'SUPERADMIN', 'ADMIN', 'CAJERO'), validate(s.updateFiscalCustomer), OrderController.updateFiscalCustomer);
 router.post('/:id/complete', requirePermission('orders.deliver', 'SUPERADMIN', 'ADMIN', 'MESERO', 'CAJERO'), validate(s.idParam), OrderController.complete);
 router.post('/:id/cancel', requirePermission('orders.cancel', 'SUPERADMIN', 'ADMIN', 'MESERO'), validate(s.idParam), OrderController.cancel);

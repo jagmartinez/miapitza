@@ -30,3 +30,4 @@
 .order-line__name { font-weight: 600; color: var(--ui-text); overflow-wrap: anywhere; }
 .order-line small { font-size: var(--ui-text-sm); color: var(--ui-text-muted); }
 .order-line.is-voided .order-line__name { text-decoration: line-through; color: var(--ui-text-muted); }
+.order-detail__row-actions { display: flex; flex-wrap: nowrap; justify-content: flex-end; gap: var(--ui-space-1); }

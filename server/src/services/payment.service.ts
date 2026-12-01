@@ -5,6 +5,23 @@ import { isValidTimeZone, zonedDateKey } from '../utils/timezone';
 import { OrderService } from './order.service';
 import { SETTLEMENT_TRANSACTION_OPTIONS, transactionWithP2034Retry } from '../utils/transaction-retry';
 import { claimPromotionUsageAtSettlement, getActivePromotionReservation } from './promotion.service';
+import { SettingService, validateConfiguredFiscalTaxId } from './setting.service';
+import { normalizePayerIdentity, parseStoredSplitPlan, splitPlanPaymentStatus } from './split-bill.service';
+
+export interface PaymentInvoiceOptions {
+    customerName?: unknown;
+    customerTaxId?: unknown;
+    customerTaxIdType?: unknown;
+    displayMode?: unknown;
+}
+
+/** Normalized invoice header captured with the payment (undefined = unchanged). */
+interface NormalizedInvoiceOptions {
+    customerName?: string | null;
+    customerTaxId?: string | null;
+    customerTaxIdType?: string | null;
+    displayMode?: 'DETAILED' | 'SUMMARY';
+}
 
 export class PaymentService {
     private static normalizeMoney(value: unknown): { amount: number; cents: number } {
@@ -124,6 +141,38 @@ export class PaymentService {
         }
     }
 
+    private static async normalizeInvoiceOptions(
+        companyId: number,
+        input: PaymentInvoiceOptions | undefined
+    ): Promise<NormalizedInvoiceOptions | null> {
+        if (input === undefined || input === null) return null;
+        if (typeof input !== 'object' || Array.isArray(input)) throw new Error('invoiceOptions inválido');
+        const text = (value: unknown, field: string, max: number): string | null | undefined => {
+            if (value === undefined) return undefined;
+            if (value === null) return null;
+            if (typeof value !== 'string') throw new Error(`${field} debe ser texto`);
+            const trimmed = value.trim();
+            if (trimmed.length > max) throw new Error(`${field} es demasiado largo`);
+            return trimmed || null;
+        };
+        const result: NormalizedInvoiceOptions = {
+            customerName: text(input.customerName, 'El nombre del cliente', 191),
+            customerTaxId: text(input.customerTaxId, 'El RUC del cliente', 100),
+            customerTaxIdType: text(input.customerTaxIdType, 'El tipo de identificación', 50)
+        };
+        if (input.displayMode !== undefined && input.displayMode !== null && input.displayMode !== '') {
+            if (input.displayMode !== 'DETAILED' && input.displayMode !== 'SUMMARY') {
+                throw new Error('displayMode debe ser DETAILED o SUMMARY');
+            }
+            result.displayMode = input.displayMode;
+        }
+        if (result.customerTaxId) {
+            const settings = await SettingService.getAll(companyId);
+            validateConfiguredFiscalTaxId(result.customerTaxId, settings, 'La identificación tributaria del cliente');
+        }
+        return result;
+    }
+
     static async getByOrderId(orderId: number, companyId: number) {
         return await prisma.payment.findMany({
             where: { orderId, order: { companyId } },
@@ -150,6 +199,7 @@ export class PaymentService {
         payerName?: string;
         idempotencyKey?: string;
         warehouseId?: number;
+        invoiceOptions?: PaymentInvoiceOptions;
     }, userId: number) {
         const { amount, cents: amountCents } = this.normalizeMoney(data.amount);
         if (!Number.isInteger(data.orderId) || data.orderId <= 0) throw new Error('Invalid order id');
@@ -166,6 +216,7 @@ export class PaymentService {
         const reference = this.normalizeOptionalText(data.reference, 'Reference');
         const payerName = this.normalizeOptionalText(data.payerName, 'Payer name');
         const idempotencyKey = this.normalizeOptionalText(data.idempotencyKey, 'Idempotency key');
+        const invoiceOptions = await this.normalizeInvoiceOptions(companyId, data.invoiceOptions);
 
         const candidate = await prisma.order.findFirst({
             where: { id: data.orderId, companyId },
@@ -184,7 +235,11 @@ export class PaymentService {
 
             const order = await tx.order.findFirst({
                 where: { id: data.orderId, companyId },
-                include: { payments: { where: { status: 'ACTIVE' } } }
+                include: {
+                    payments: { where: { status: 'ACTIVE' } },
+                    splitPlan: { select: { strategy: true, payers: true } },
+                    splitInvoices: { select: { id: true }, take: 1 }
+                }
             });
 
             if (!order) {
@@ -271,6 +326,38 @@ export class PaymentService {
             if (amountCents > remainingCents) {
                 throw new Error(`Amount exceeds remaining balance. Remaining: ${(remainingCents / 100).toFixed(2)}`);
             }
+            if (invoiceOptions && !order.invoiceNumber) {
+                // Header of the invoice that this settlement will issue.
+                await tx.order.update({
+                    where: { id: order.id },
+                    data: {
+                        ...(invoiceOptions.customerName !== undefined ? { customerName: invoiceOptions.customerName } : {}),
+                        ...(invoiceOptions.customerTaxId !== undefined ? {
+                            customerTaxId: invoiceOptions.customerTaxId,
+                            customerTaxIdType: invoiceOptions.customerTaxId ? (invoiceOptions.customerTaxIdType ?? null) : null
+                        } : {}),
+                        ...(invoiceOptions.displayMode ? { invoiceDisplayMode: invoiceOptions.displayMode } : {})
+                    }
+                });
+            }
+            if (order.splitInvoices?.length) {
+                // Already invoiced per diner (one invoice was annulled and its
+                // payment reversed): only that diner's share can be collected,
+                // under their name, so the replacement invoice matches.
+                const plan = order.splitPlan ? parseStoredSplitPlan(order.splitPlan) : null;
+                const payerIndex = plan
+                    ? plan.payers.findIndex((payer) => normalizePayerIdentity(payer.payerName) === normalizePayerIdentity(payerName))
+                    : -1;
+                if (!plan || !payerName || payerIndex < 0
+                    || amountCents > splitPlanPaymentStatus(plan, order.payments).pendingCents[payerIndex]) {
+                    throw new Error('La orden se factura por comensal: cobre desde «Dividir cuenta» al comensal pendiente, con su nombre y monto');
+                }
+            } else if (!payerName && order.splitPlan) {
+                // A leg without a diner means the bill is not being split:
+                // the stored per-diner plan no longer applies.
+                await tx.orderSplitPlan.deleteMany({ where: { orderId: order.id } });
+            }
+
             const payment = await tx.payment.create({
                 data: {
                     orderId: data.orderId,

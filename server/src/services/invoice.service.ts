@@ -6,6 +6,16 @@ import { DEFAULT_COMPANY_SETTINGS, SettingService, validateConfiguredFiscalTaxId
 import { reconcileTableGroupForTable } from './table-group.service';
 import { transactionWithP2034Retry } from '../utils/transaction-retry';
 import { releasePromotionReservationForOrder, reservePromotionUsageForOrder } from './promotion.service';
+import {
+    allocateSplitInvoices,
+    normalizeDisplayMode,
+    normalizePayerIdentity,
+    parseStoredSplitPlan,
+    splitPlanMatchesPayments,
+    SUMMARY_LINE_LABEL,
+    type InvoiceDisplayMode,
+    type SplitPlanInput,
+} from './split-bill.service';
 
 export interface InvoiceListFilters {
     branchId?: number;
@@ -46,7 +56,41 @@ export interface InvoiceData {
     invoiceNumber: string;
     taxRatePercent: number;
     currencySymbol: string;
+    /** Absent = DETAILED. SUMMARY renders one "Consumo de restaurante" line for grossSubtotal; `items` keeps the real lines. */
+    displayMode?: InvoiceDisplayMode;
+    summaryLabel?: string;
+    /** ACTIVE payments applied to this invoice (cash = applied amount, not tendered). */
+    payments?: InvoicePaymentLine[];
+    /** Per-diner invoices only. */
+    splitInvoiceId?: number;
+    payerName?: string;
+    splitIndex?: number;
+    splitCount?: number;
 }
+
+export interface InvoicePaymentLine {
+    methodName: string;
+    methodType: string;
+    amount: number;
+    payerName?: string;
+}
+
+export interface InvoiceDetailsInput {
+    customerName?: unknown;
+    customerTaxId?: unknown;
+    customerTaxIdType?: unknown;
+    displayMode?: unknown;
+}
+
+export class InvoiceDetailsError extends Error {
+    readonly statusCode: number;
+    constructor(message: string, statusCode = 400) {
+        super(message);
+        this.statusCode = statusCode;
+    }
+}
+
+export const SPLIT_ORDER_BLOCK_MESSAGE = 'La orden tiene facturas por comensal; anule la factura del comensal';
 
 const invoiceOrderInclude = {
     branch: { include: { company: true } },
@@ -176,6 +220,35 @@ export function deserializeInvoiceSnapshot(snapshot: Prisma.JsonValue): InvoiceD
         taxRatePercent: finiteNumber(raw.taxRatePercent, 'taxRatePercent'),
         currencySymbol: requiredString(raw.currencySymbol, 'currencySymbol'),
     };
+    if (raw.displayMode != null) {
+        if (raw.displayMode !== 'DETAILED' && raw.displayMode !== 'SUMMARY') {
+            throw new Error('Invoice snapshot is invalid: displayMode');
+        }
+        data.displayMode = raw.displayMode;
+    }
+    const summaryLabel = optionalString(raw.summaryLabel);
+    if (summaryLabel) data.summaryLabel = summaryLabel;
+    if (raw.payments != null) {
+        if (!Array.isArray(raw.payments)) throw new Error('Invoice snapshot is invalid: payments');
+        data.payments = raw.payments.map((entry, index) => {
+            if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+                throw new Error(`Invoice snapshot is invalid: payments[${index}]`);
+            }
+            const payment = entry as Record<string, Prisma.JsonValue>;
+            const payerName = optionalString(payment.payerName);
+            return {
+                methodName: requiredString(payment.methodName, `payments[${index}].methodName`),
+                methodType: requiredString(payment.methodType, `payments[${index}].methodType`),
+                amount: finiteNumber(payment.amount, `payments[${index}].amount`),
+                ...(payerName ? { payerName } : {}),
+            };
+        });
+    }
+    if (raw.splitInvoiceId != null) data.splitInvoiceId = finiteNumber(raw.splitInvoiceId, 'splitInvoiceId');
+    const payerName = optionalString(raw.payerName);
+    if (payerName) data.payerName = payerName;
+    if (raw.splitIndex != null) data.splitIndex = finiteNumber(raw.splitIndex, 'splitIndex');
+    if (raw.splitCount != null) data.splitCount = finiteNumber(raw.splitCount, 'splitCount');
     assertInvoiceReconciles(data, 'Invoice snapshot');
     return data;
 }
@@ -192,6 +265,7 @@ function buildInvoiceData(
     invoiceNumber: string,
     issuedAt: Date,
     settings: Record<string, string>,
+    options: { displayMode?: string | null; payments?: InvoicePaymentLine[] } = {},
 ): InvoiceData {
     if (order.customerTaxId) {
         validateConfiguredFiscalTaxId(order.customerTaxId, settings, 'La identificación tributaria del cliente');
@@ -251,9 +325,199 @@ function buildInvoiceData(
                 : defaultTaxRate),
         currencySymbol: settings.currency_symbol?.trim() || DEFAULT_COMPANY_SETTINGS.currency_symbol,
     };
+    if (options.displayMode === 'SUMMARY') {
+        data.displayMode = 'SUMMARY';
+        data.summaryLabel = SUMMARY_LINE_LABEL;
+    }
+    if (options.payments) data.payments = options.payments;
     assertInvoiceReconciles(data, 'Order fiscal');
     return data;
 }
+
+type PaymentForInvoice = {
+    amount: unknown;
+    methodType: string;
+    payerName: string | null;
+    paymentMethod?: { name: string } | null;
+};
+
+function toInvoicePayments(payments: PaymentForInvoice[] | undefined): InvoicePaymentLine[] {
+    return (payments || []).map((payment) => ({
+        methodName: payment.paymentMethod?.name || payment.methodType,
+        methodType: payment.methodType,
+        amount: Math.round(Number(payment.amount) * 100) / 100,
+        ...(payment.payerName?.trim() ? { payerName: payment.payerName.trim() } : {}),
+    }));
+}
+
+const issueOrderInclude = {
+    ...invoiceOrderInclude,
+    payments: {
+        where: { status: 'ACTIVE' },
+        orderBy: { id: 'asc' },
+        include: { paymentMethod: { select: { name: true } } },
+    },
+    splitPlan: { select: { id: true, strategy: true, payers: true } },
+} satisfies Prisma.OrderInclude;
+
+type IssueOrder = Prisma.OrderGetPayload<{ include: typeof issueOrderInclude }>;
+
+/** Per-diner invoice payload built from an allocation slice of the order. */
+export function buildSplitInvoiceData(
+    order: IssueOrder,
+    plan: SplitPlanInput,
+    index: number,
+    invoiceNumber: string,
+    issuedAt: Date,
+    settings: Record<string, string>,
+    splitInvoiceId?: number,
+): InvoiceData {
+    // The order-level payload validates the order and supplies the issuer
+    // header and nominal tax/tip rates; it is never persisted for split orders.
+    const orderInvoice = buildInvoiceData({ ...order, customerTaxId: null }, invoiceNumber, issuedAt, settings);
+    const allocation = allocateSplitInvoices({
+        total: Number(order.total),
+        discount: Number(order.discount),
+        tax: Number(order.tax),
+        tipAmount: Number(order.tipAmount),
+        items: order.items.filter((item) => item.quantity > 0).map((item) => ({
+            id: item.id,
+            name: item.menuItem.name,
+            quantity: item.quantity,
+            price: Number(item.price),
+            subtotal: Number(item.subtotal),
+            promotionDiscount: Number(item.promotionDiscount ?? 0),
+        })),
+    }, plan)[index];
+    const payer = plan.payers[index];
+    if (payer.customerTaxId) {
+        validateConfiguredFiscalTaxId(payer.customerTaxId, settings, 'La identificación tributaria del comensal');
+    }
+    const identity = normalizePayerIdentity(payer.payerName);
+    const displayMode: InvoiceDisplayMode = allocation.synthetic ? 'SUMMARY' : (payer.displayMode || 'DETAILED');
+    const data: InvoiceData = {
+        orderId: order.id,
+        customerName: payer.customerName || payer.payerName,
+        customerRuc: payer.customerTaxId || undefined,
+        customerTaxIdType: payer.customerTaxId ? payer.customerTaxIdType || undefined : undefined,
+        items: allocation.items,
+        grossSubtotal: allocation.grossSubtotal,
+        discount: allocation.discount,
+        subtotal: allocation.subtotal,
+        tax: allocation.tax,
+        tipAmount: allocation.tipAmount,
+        // Nominal rates are the order's; per-diner amounts are allocations.
+        tipRatePercent: orderInvoice.tipRatePercent,
+        total: allocation.total,
+        branchName: orderInvoice.branchName,
+        branchAddress: orderInvoice.branchAddress,
+        branchPhone: orderInvoice.branchPhone,
+        companyName: orderInvoice.companyName,
+        companyRuc: orderInvoice.companyRuc,
+        date: issuedAt,
+        invoiceNumber,
+        taxRatePercent: orderInvoice.taxRatePercent,
+        currencySymbol: orderInvoice.currencySymbol,
+        ...(displayMode === 'SUMMARY' ? { displayMode, summaryLabel: SUMMARY_LINE_LABEL } : { displayMode }),
+        payments: toInvoicePayments(order.payments.filter((payment) => normalizePayerIdentity(payment.payerName) === identity)),
+        ...(splitInvoiceId !== undefined ? { splitInvoiceId } : {}),
+        payerName: payer.payerName,
+        splitIndex: index + 1,
+        splitCount: plan.payers.length,
+    };
+    assertInvoiceReconciles(data, 'Split invoice');
+    return data;
+}
+
+async function nextInvoiceNumber(tx: Prisma.TransactionClient, companyId: number, branchId: number): Promise<string> {
+    await tx.invoiceSequence.upsert({
+        where: { companyId_branchId: { companyId, branchId } },
+        update: {},
+        create: { companyId, branchId, lastNumber: 0 },
+    });
+    const sequence = await tx.invoiceSequence.update({
+        where: { companyId_branchId: { companyId, branchId } },
+        data: { lastNumber: { increment: 1 } },
+    });
+    return `FAC-${branchId}-${sequence.lastNumber.toString().padStart(6, '0')}`;
+}
+
+/** Normalizes the editable invoice header fields. `undefined` = unchanged. */
+export function normalizeInvoiceDetails(input: InvoiceDetailsInput, settings: Record<string, string>) {
+    const text = (value: unknown, field: string, max: number): string | null | undefined => {
+        if (value === undefined) return undefined;
+        if (value === null) return null;
+        if (typeof value !== 'string') throw new InvoiceDetailsError(`${field} debe ser texto`);
+        const trimmed = value.trim();
+        if (trimmed.length > max) throw new InvoiceDetailsError(`${field} es demasiado largo`);
+        return trimmed || null;
+    };
+    const source = input && typeof input === 'object' ? input : {};
+    const customerName = text(source.customerName, 'El nombre del cliente', 191);
+    const customerTaxId = text(source.customerTaxId, 'El RUC del cliente', 100);
+    const customerTaxIdType = text(source.customerTaxIdType, 'El tipo de identificación', 50);
+    let displayMode: InvoiceDisplayMode | undefined;
+    try {
+        displayMode = normalizeDisplayMode(source.displayMode);
+    } catch (error) {
+        throw new InvoiceDetailsError(error instanceof Error ? error.message : 'displayMode inválido');
+    }
+    if (customerTaxId) {
+        try {
+            validateConfiguredFiscalTaxId(customerTaxId, settings, 'La identificación tributaria del cliente');
+        } catch (error) {
+            throw new InvoiceDetailsError(error instanceof Error ? error.message : 'RUC inválido');
+        }
+    }
+    if (customerName === undefined && customerTaxId === undefined && customerTaxIdType === undefined && displayMode === undefined) {
+        throw new InvoiceDetailsError('No hay datos de factura para modificar');
+    }
+    return { customerName, customerTaxId, customerTaxIdType, displayMode };
+}
+
+type NormalizedInvoiceDetails = ReturnType<typeof normalizeInvoiceDetails>;
+
+/** Applies only the header fields; amounts, lines and number never change. */
+export function amendInvoiceSnapshot(current: InvoiceData, details: NormalizedInvoiceDetails): InvoiceData {
+    const next: InvoiceData = { ...current };
+    if (details.customerName !== undefined) {
+        // A per-diner invoice without a fiscal name goes back to the diner's name.
+        next.customerName = details.customerName || current.payerName || 'Consumidor Final';
+    }
+    if (details.customerTaxId !== undefined) {
+        next.customerRuc = details.customerTaxId || undefined;
+    }
+    if (details.customerTaxIdType !== undefined) {
+        next.customerTaxIdType = details.customerTaxIdType || undefined;
+    }
+    if (!next.customerRuc) next.customerTaxIdType = undefined;
+    if (details.displayMode !== undefined) {
+        // Synthetic per-diner lines (evenly/by-amount: no orderItemId) are
+        // always summarized. Only split invoices: legacy order snapshots may
+        // also lack orderItemId and must stay printable in detail.
+        const synthetic = current.splitIndex !== undefined
+            && current.items.every((item) => item.orderItemId === undefined);
+        if (synthetic || details.displayMode === 'SUMMARY') {
+            next.displayMode = 'SUMMARY';
+            next.summaryLabel = current.summaryLabel || SUMMARY_LINE_LABEL;
+        } else {
+            delete next.displayMode;
+            delete next.summaryLabel;
+        }
+    }
+    assertInvoiceReconciles(next, 'Invoice snapshot');
+    return next;
+}
+
+function invoiceHeaderAudit(data: InvoiceData) {
+    return {
+        customerName: data.customerName ?? null,
+        customerRuc: data.customerRuc ?? null,
+        customerTaxIdType: data.customerTaxIdType ?? null,
+        displayMode: data.displayMode ?? 'DETAILED',
+    };
+}
+
 
 export class InvoiceService {
     /**
@@ -447,10 +711,13 @@ export class InvoiceService {
                     invoiceNumber: true,
                     invoicedAt: true,
                     invoiceSnapshot: true,
+                    invoiceFiscalStatus: true,
                     payments: {
                         where: { status: 'ACTIVE' },
                         select: { id: true },
                     },
+                    splitPlan: { select: { id: true } },
+                    splitInvoices: { select: { id: true }, take: 1 },
                 },
             });
             if (!order || order.companyId !== companyId) {
@@ -478,8 +745,17 @@ export class InvoiceService {
                 throw new Error('La prefactura solo puede revertirse antes de registrar cualquier pago');
             }
 
+            if ((order.splitInvoices?.length ?? 0) > 0 || order.invoiceFiscalStatus === 'SPLIT') {
+                throw new Error('La factura fiscal ya fue emitida por comensal y la prefactura no puede revertirse');
+            }
+
             const previous = deserializeInvoiceSnapshot(order.preInvoiceSnapshot);
             const reversedAt = new Date();
+            if (order.splitPlan) {
+                // The plan was validated against the frozen account; a reopened
+                // account must be split again.
+                await tx.orderSplitPlan.deleteMany({ where: { orderId: order.id } });
+            }
             await tx.order.update({
                 where: { id: order.id },
                 data: {
@@ -570,7 +846,7 @@ export class InvoiceService {
 
             const order = await tx.order.findUnique({
                 where: { id: orderId },
-                include: invoiceOrderInclude,
+                include: issueOrderInclude,
             });
             if (!order || order.companyId !== companyId) {
                 throw new Error('Order not found or unauthorized');
@@ -583,6 +859,11 @@ export class InvoiceService {
                 select: { id: true },
             });
             if (!actor) throw new Error('Invalid invoice actor for this company');
+
+            if (order.invoiceSnapshot === null && order.invoiceFiscalStatus === 'SPLIT') {
+                // Per-diner invoicing replaces the order invoice entirely.
+                throw new Error(SPLIT_ORDER_BLOCK_MESSAGE);
+            }
 
             if (order.invoiceSnapshot !== null) {
                 if (!order.invoiceNumber) throw new Error('Invoice snapshot exists without an invoice number');
@@ -614,23 +895,35 @@ export class InvoiceService {
             if (order.financialStatus !== 'PAID') {
                 throw new Error('La factura fiscal original solo se emite después del pago total');
             }
+            if (order.splitPlan && !order.invoiceNumber) {
+                const splitIssued = await tx.splitInvoice.count({ where: { orderId: order.id } });
+                if (splitIssued > 0 || splitPlanMatchesPayments(parseStoredSplitPlan(order.splitPlan), order.payments)) {
+                    throw new Error(SPLIT_ORDER_BLOCK_MESSAGE);
+                }
+                // Orphan plan: the order was settled without per-diner legs.
+                await tx.orderSplitPlan.deleteMany({ where: { orderId: order.id } });
+                await tx.auditLog.create({
+                    data: {
+                        companyId,
+                        entityType: 'Order',
+                        entityId: order.id,
+                        action: 'SPLIT_PLAN_DISCARDED',
+                        userId: actor.id,
+                        details: { reason: 'Pagos sin comensal del plan; se emite la factura de la orden' },
+                    },
+                });
+            }
 
             let invoiceNumber = order.invoiceNumber;
             const issuedAt = order.invoicedAt ?? new Date();
             if (!invoiceNumber) {
-                await tx.invoiceSequence.upsert({
-                    where: { companyId_branchId: { companyId, branchId: order.branchId } },
-                    update: {},
-                    create: { companyId, branchId: order.branchId, lastNumber: 0 },
-                });
-                const sequence = await tx.invoiceSequence.update({
-                    where: { companyId_branchId: { companyId, branchId: order.branchId } },
-                    data: { lastNumber: { increment: 1 } },
-                });
-                invoiceNumber = `FAC-${order.branchId}-${sequence.lastNumber.toString().padStart(6, '0')}`;
+                invoiceNumber = await nextInvoiceNumber(tx, companyId, order.branchId);
             }
 
-            const invoiceData = buildInvoiceData(order, invoiceNumber, issuedAt, settings);
+            const invoiceData = buildInvoiceData(order, invoiceNumber, issuedAt, settings, {
+                displayMode: order.invoiceDisplayMode,
+                payments: order.payments ? toInvoicePayments(order.payments) : undefined,
+            });
             await tx.order.update({
                 where: { id: order.id },
                 data: {
@@ -669,19 +962,26 @@ export class InvoiceService {
     }
 
     /**
-     * Paginated fiscal invoice history. `search` matches invoice number,
-     * customer name or customer tax id (NIT/RUC). Totals cover both the
-     * returned page and the whole filtered set so the UI never extrapolates
-     * revenue from a single page.
+     * Paginated fiscal invoice history: order invoices (`kind: 'ORDER'`) and
+     * per-diner invoices (`kind: 'SPLIT'`) merged by issue date. `search`
+     * matches invoice number, customer name or customer tax id (NIT/RUC), and
+     * the diner name for SPLIT rows. Totals cover both the returned page and
+     * the whole filtered set so the UI never extrapolates revenue from a page.
      */
     static async listInvoices(companyId: number, filters: InvoiceListFilters = {}) {
         const where: Prisma.OrderWhereInput = { companyId, invoiceNumber: { not: null } };
-        if (filters.branchId) where.branchId = filters.branchId;
+        const splitWhere: Prisma.SplitInvoiceWhereInput = { companyId };
+        if (filters.branchId) {
+            where.branchId = filters.branchId;
+            splitWhere.branchId = filters.branchId;
+        }
         if (filters.startDate || filters.endDate) {
-            where.invoicedAt = {
+            const range = {
                 ...(filters.startDate ? { gte: filters.startDate } : {}),
                 ...(filters.endDate ? { lte: filters.endDate } : {}),
             };
+            where.invoicedAt = range;
+            splitWhere.invoicedAt = range;
         }
         const search = filters.search?.trim().slice(0, 100);
         if (search) {
@@ -690,18 +990,70 @@ export class InvoiceService {
                 { customerName: { contains: search } },
                 { customerTaxId: { contains: search } },
             ];
+            splitWhere.OR = [
+                { invoiceNumber: { contains: search } },
+                { customerName: { contains: search } },
+                { customerTaxId: { contains: search } },
+                { payerName: { contains: search } },
+            ];
         }
 
         const page = Number.isInteger(filters.page) && filters.page! > 0 ? filters.page! : 1;
         const limit = Math.min(Number.isInteger(filters.limit) && filters.limit! > 0 ? filters.limit! : 20, 200);
+        const offset = (page - 1) * limit;
 
-        const [rows, total, aggregate, cancelledAggregate] = await Promise.all([
-            prisma.order.findMany({
-                where,
+        // Page keys over both tables, same order the UI shows.
+        const like = search ? `%${search.replace(/[\\%_]/g, (c) => `\\${c}`)}%` : null;
+        const orderConditions: Prisma.Sql[] = [Prisma.sql`o.\`companyId\` = ${companyId}`, Prisma.sql`o.\`invoiceNumber\` IS NOT NULL`];
+        const splitConditions: Prisma.Sql[] = [Prisma.sql`s.\`companyId\` = ${companyId}`];
+        if (filters.branchId) {
+            orderConditions.push(Prisma.sql`o.\`branchId\` = ${filters.branchId}`);
+            splitConditions.push(Prisma.sql`s.\`branchId\` = ${filters.branchId}`);
+        }
+        if (filters.startDate) {
+            orderConditions.push(Prisma.sql`o.\`invoicedAt\` >= ${filters.startDate}`);
+            splitConditions.push(Prisma.sql`s.\`invoicedAt\` >= ${filters.startDate}`);
+        }
+        if (filters.endDate) {
+            orderConditions.push(Prisma.sql`o.\`invoicedAt\` <= ${filters.endDate}`);
+            splitConditions.push(Prisma.sql`s.\`invoicedAt\` <= ${filters.endDate}`);
+        }
+        if (like) {
+            orderConditions.push(Prisma.sql`(o.\`invoiceNumber\` LIKE ${like} OR o.\`customerName\` LIKE ${like} OR o.\`customerTaxId\` LIKE ${like})`);
+            splitConditions.push(Prisma.sql`(s.\`invoiceNumber\` LIKE ${like} OR s.\`customerName\` LIKE ${like} OR s.\`customerTaxId\` LIKE ${like} OR s.\`payerName\` LIKE ${like})`);
+        }
+
+        const [keys, orderCount, splitCount, aggregate, cancelledAggregate, splitAggregate, splitCancelledAggregate] = await Promise.all([
+            prisma.$queryRaw<Array<{ kind: string; id: number | bigint }>>`
+                SELECT u.kind, u.id FROM (
+                    SELECT 'ORDER' AS kind, o.\`id\` AS id, o.\`invoicedAt\` AS invoicedAt
+                    FROM \`Order\` o WHERE ${Prisma.join(orderConditions, ' AND ')}
+                    UNION ALL
+                    SELECT 'SPLIT' AS kind, s.\`id\` AS id, s.\`invoicedAt\` AS invoicedAt
+                    FROM \`SplitInvoice\` s WHERE ${Prisma.join(splitConditions, ' AND ')}
+                ) u
+                ORDER BY u.invoicedAt DESC, u.id DESC
+                LIMIT ${limit} OFFSET ${offset}`,
+            prisma.order.count({ where }),
+            prisma.splitInvoice.count({ where: splitWhere }),
+            prisma.order.aggregate({ where, _sum: { total: true } }),
+            prisma.order.aggregate({ where: { AND: [where, { invoiceFiscalStatus: 'CANCELLED' }] }, _sum: { total: true } }),
+            prisma.splitInvoice.aggregate({ where: splitWhere, _sum: { total: true } }),
+            prisma.splitInvoice.aggregate({ where: { AND: [splitWhere, { fiscalStatus: 'CANCELLED' }] }, _sum: { total: true } }),
+        ]);
+
+        const orderIds = keys.filter((key) => key.kind === 'ORDER').map((key) => Number(key.id));
+        const splitIds = keys.filter((key) => key.kind === 'SPLIT').map((key) => Number(key.id));
+        const listOrderInclude = {
+            branch: { select: { id: true, name: true, code: true } },
+            user: { select: { id: true, name: true } },
+            payments: { include: { paymentMethod: { select: { id: true, name: true } } } },
+        } satisfies Prisma.OrderInclude;
+        const [orderRows, splitRows] = await Promise.all([
+            orderIds.length === 0 ? [] : prisma.order.findMany({
+                where: { id: { in: orderIds }, companyId },
                 include: {
-                    branch: { select: { id: true, name: true, code: true } },
-                    user: { select: { id: true, name: true } },
-                    payments: { include: { paymentMethod: { select: { id: true, name: true } } } },
+                    ...listOrderInclude,
                     fiscalCreditNotes: {
                         select: { id: true, number: true, status: true, issuedAt: true },
                         orderBy: [{ issuedAt: 'desc' }, { id: 'desc' }],
@@ -709,22 +1061,70 @@ export class InvoiceService {
                     },
                     fiscalInvoiceCancellation: { select: { id: true, cancelledAt: true, reason: true } }
                 },
-                orderBy: [{ invoicedAt: 'desc' }, { id: 'desc' }],
-                skip: (page - 1) * limit,
-                take: limit
             }),
-            prisma.order.count({ where }),
-            prisma.order.aggregate({ where, _sum: { total: true } }),
-            prisma.order.aggregate({ where: { AND: [where, { invoiceFiscalStatus: 'CANCELLED' }] }, _sum: { total: true } }),
+            splitIds.length === 0 ? [] : prisma.splitInvoice.findMany({
+                where: { id: { in: splitIds }, companyId },
+                include: {
+                    order: { include: listOrderInclude },
+                    cancelledBy: { select: { id: true, name: true } },
+                },
+            }),
         ]);
+        const splitCountByOrder = new Map<number, number>();
+        if (splitRows.length > 0) {
+            const plans = await prisma.orderSplitPlan.findMany({
+                where: { orderId: { in: Array.from(new Set(splitRows.map((row) => row.orderId))) }, companyId },
+                select: { orderId: true, payers: true },
+            });
+            for (const plan of plans) {
+                splitCountByOrder.set(plan.orderId, Array.isArray(plan.payers) ? plan.payers.length : 0);
+            }
+        }
 
-        const data = rows.map(({ fiscalCreditNotes, ...order }) => ({
+        const orderById = new Map(orderRows.map(({ fiscalCreditNotes, ...order }) => [order.id, {
             ...order,
-            fiscalCreditNote: fiscalCreditNotes[0] || null
+            kind: 'ORDER' as const,
+            orderId: order.id,
+            splitInvoiceId: null,
+            payerName: null,
+            fiscalStatus: order.invoiceFiscalStatus,
+            fiscalCreditNote: fiscalCreditNotes[0] || null,
+        }]));
+        const splitById = new Map(splitRows.map((row) => {
+            const identity = normalizePayerIdentity(row.payerName);
+            const { order } = row;
+            return [row.id, {
+                ...order,
+                kind: 'SPLIT' as const,
+                id: order.id,
+                orderId: order.id,
+                splitInvoiceId: row.id,
+                payerName: row.payerName,
+                splitIndex: row.splitIndex,
+                splitCount: splitCountByOrder.get(order.id) ?? null,
+                fiscalStatus: row.fiscalStatus,
+                invoiceFiscalStatus: row.fiscalStatus,
+                invoiceNumber: row.invoiceNumber,
+                invoicedAt: row.invoicedAt,
+                total: row.total,
+                customerName: row.customerName,
+                customerTaxId: row.customerTaxId,
+                payments: order.payments.filter((payment) => normalizePayerIdentity(payment.payerName) === identity),
+                fiscalCreditNote: null,
+                fiscalInvoiceCancellation: row.fiscalStatus === 'CANCELLED'
+                    ? { id: null, cancelledAt: row.cancelledAt, reason: row.cancellationReason, cancelledBy: row.cancelledBy }
+                    : null,
+            }];
         }));
-        const pageTotal = data.reduce((sum, order) => sum.add(new Prisma.Decimal(order.total)), new Prisma.Decimal(0));
-        const aggregateTotal = new Prisma.Decimal(aggregate._sum.total ?? 0);
-        const cancelledTotal = new Prisma.Decimal(cancelledAggregate._sum.total ?? 0);
+        const data = keys
+            .map((key) => key.kind === 'ORDER' ? orderById.get(Number(key.id)) : splitById.get(Number(key.id)))
+            .filter((row): row is NonNullable<typeof row> => row !== undefined);
+
+        const total = orderCount + splitCount;
+        const pageTotal = data.reduce((sum, row) => sum.add(new Prisma.Decimal(row.total)), new Prisma.Decimal(0));
+        const aggregateTotal = new Prisma.Decimal(aggregate._sum.total ?? 0).add(new Prisma.Decimal(splitAggregate._sum.total ?? 0));
+        const cancelledTotal = new Prisma.Decimal(cancelledAggregate._sum.total ?? 0)
+            .add(new Prisma.Decimal(splitCancelledAggregate._sum.total ?? 0));
 
         return {
             data,
@@ -759,6 +1159,375 @@ export class InvoiceService {
         const data = await this.getInvoice(orderId, companyId);
         return renderInvoicePdf(data);
     }
+
+    // ── Per-diner (split) invoices ────────────────────────────────────────
+
+    /**
+     * True when the order is invoiced per diner: it already has per-diner
+     * invoices, or it has a split plan and every ACTIVE payment names one of
+     * the plan's diners. Orphan plans fall back to the order invoice (which
+     * discards the plan under the order lock).
+     */
+    static async shouldIssueSplit(orderId: number, companyId: number): Promise<boolean> {
+        const [plan, invoice, payments] = await Promise.all([
+            prisma.orderSplitPlan.findFirst({ where: { orderId, companyId }, select: { strategy: true, payers: true } }),
+            prisma.splitInvoice.findFirst({ where: { orderId, companyId }, select: { id: true } }),
+            prisma.payment.findMany({ where: { orderId, status: 'ACTIVE', order: { companyId } }, select: { payerName: true, amount: true } }),
+        ]);
+        if (invoice) return true;
+        if (!plan) return false;
+        return splitPlanMatchesPayments(parseStoredSplitPlan(plan), payments);
+    }
+
+    /**
+     * Fiscal issuance after full payment: one order invoice, or N per-diner
+     * invoices when the order has a split plan. Idempotent.
+     */
+    static async issueForPaidOrder(orderId: number, companyId: number, actorUserId: number): Promise<{
+        fiscalInvoice: InvoiceData | null;
+        fiscalInvoices: InvoiceData[];
+    }> {
+        if (await this.shouldIssueSplit(orderId, companyId)) {
+            return { fiscalInvoice: null, fiscalInvoices: await this.issueSplitInvoices(orderId, companyId, actorUserId) };
+        }
+        return { fiscalInvoice: await this.generateInvoice(orderId, companyId, actorUserId), fiscalInvoices: [] };
+    }
+
+    /** Table -> Order locks (shared order), returning the order's table id candidate check. */
+    private static async lockTableThenOrder(
+        tx: Prisma.TransactionClient,
+        companyId: number,
+        orderId: number,
+        candidateTableId: number | null,
+    ) {
+        if (candidateTableId !== null) {
+            const lockedTable = await tx.$queryRaw<Array<{ id: number }>>`
+                SELECT \`id\` FROM \`Table\`
+                WHERE \`id\` = ${candidateTableId} AND \`companyId\` = ${companyId}
+                FOR UPDATE`;
+            if (lockedTable.length === 0) {
+                throw new Error('La mesa asociada a la orden ya no está disponible');
+            }
+        }
+        const lockedOrder = await tx.$queryRaw<Array<{ id: number }>>`
+            SELECT \`id\` FROM \`Order\`
+            WHERE \`id\` = ${orderId} AND \`companyId\` = ${companyId}
+            FOR UPDATE`;
+        if (lockedOrder.length === 0) throw new Error('Order not found or unauthorized');
+    }
+
+    /**
+     * Issues one fiscal invoice per diner of the stored split plan, each with
+     * its own number from the branch InvoiceSequence. Replays return the
+     * ISSUED invoices; a diner whose invoice was cancelled gets a new one only
+     * when the order is fully paid again.
+     */
+    static async issueSplitInvoices(orderId: number, companyId: number, actorUserId: number): Promise<InvoiceData[]> {
+        if (!Number.isInteger(actorUserId) || actorUserId <= 0) {
+            throw new Error('Invalid invoice actor');
+        }
+        const candidate = await prisma.order.findFirst({
+            where: { id: orderId, companyId },
+            select: { id: true, tableId: true },
+        });
+        if (!candidate) throw new Error('Order not found or unauthorized');
+        const candidateTableId = candidate.tableId ?? null;
+        const settings = await SettingService.getAll(companyId);
+
+        return transactionWithP2034Retry(async (tx) => {
+            await this.lockTableThenOrder(tx, companyId, orderId, candidateTableId);
+            const order = await tx.order.findUnique({
+                where: { id: orderId },
+                include: issueOrderInclude,
+            });
+            if (!order || order.companyId !== companyId) {
+                throw new Error('Order not found or unauthorized');
+            }
+            if ((order.tableId ?? null) !== candidateTableId) {
+                throw new Error('La mesa asociada a la orden cambió durante la emisión; vuelva a intentarlo');
+            }
+            const actor = await tx.user.findFirst({
+                where: { id: actorUserId, companyId, status: 'ACTIVE' },
+                select: { id: true },
+            });
+            if (!actor) throw new Error('Invalid invoice actor for this company');
+            if (order.invoiceNumber || order.invoiceSnapshot !== null) {
+                throw new Error('La factura fiscal ya fue emitida para la orden completa; no puede facturarse por comensal');
+            }
+            if (!order.splitPlan) throw new Error('La orden no tiene un plan de división por comensal');
+            const plan = parseStoredSplitPlan(order.splitPlan);
+
+            const existing = await tx.splitInvoice.findMany({
+                where: { orderId: order.id },
+                orderBy: [{ splitIndex: 'asc' }, { id: 'asc' }],
+                select: { splitIndex: true, fiscalStatus: true },
+            });
+            const issuedIndexes = new Set(existing.filter((row) => row.fiscalStatus === 'ISSUED').map((row) => row.splitIndex));
+            const missing = plan.payers.map((_, index) => index + 1).filter((splitIndex) => !issuedIndexes.has(splitIndex));
+
+            if (missing.length > 0) {
+                const totalCents = Math.round(finiteNumber(order.total, 'total') * 100);
+                if (order.status === 'CANCELLED' || totalCents <= 0 || !order.items.some((item) => Number(item.quantity) !== 0)) {
+                    throw new Error('Solo se puede emitir una factura para una orden activa, con productos y total mayor a cero');
+                }
+                if (order.financialStatus !== 'PAID') {
+                    if (existing.length === 0) {
+                        throw new Error('La factura fiscal original solo se emite después del pago total');
+                    }
+                } else {
+                    // Every diner must have paid exactly their share under their
+                    // own name. This also guards the re-issue after a diner's
+                    // invoice was cancelled: a new number is consumed only when
+                    // that diner's payment was collected again.
+                    if (!splitPlanMatchesPayments(plan, order.payments)) {
+                        throw new Error(existing.length === 0
+                            ? 'Los pagos no corresponden a los comensales del plan; emita la factura de la orden'
+                            : 'Los pagos no corresponden a los comensales del plan; cobre al comensal pendiente con su nombre y monto exacto');
+                    }
+                    const issuedAt = new Date();
+                    for (const splitIndex of missing) {
+                        const invoiceNumber = await nextInvoiceNumber(tx, companyId, order.branchId);
+                        const draft = buildSplitInvoiceData(order, plan, splitIndex - 1, invoiceNumber, issuedAt, settings);
+                        const row = await tx.splitInvoice.create({
+                            data: {
+                                companyId,
+                                branchId: order.branchId,
+                                orderId: order.id,
+                                splitIndex,
+                                payerName: plan.payers[splitIndex - 1].payerName,
+                                invoiceNumber,
+                                invoicedAt: issuedAt,
+                                total: draft.total,
+                                customerName: draft.customerName ?? null,
+                                customerTaxId: draft.customerRuc ?? null,
+                                snapshot: serializeInvoiceSnapshot(draft),
+                            },
+                            select: { id: true },
+                        });
+                        await tx.splitInvoice.update({
+                            where: { id: row.id },
+                            data: { snapshot: serializeInvoiceSnapshot({ ...draft, splitInvoiceId: row.id }) },
+                        });
+                        await tx.auditLog.create({
+                            data: {
+                                companyId,
+                                entityType: 'SplitInvoice',
+                                entityId: row.id,
+                                action: 'INVOICE_ISSUED',
+                                userId: actor.id,
+                                details: {
+                                    invoiceNumber,
+                                    orderId: order.id,
+                                    payerName: draft.payerName ?? null,
+                                    splitIndex,
+                                    splitCount: plan.payers.length,
+                                    total: draft.total,
+                                },
+                            },
+                        });
+                    }
+                    await tx.order.update({
+                        where: { id: order.id },
+                        data: { invoiceFiscalStatus: 'SPLIT' },
+                    });
+                    if (order.tableId) {
+                        await reconcileTableGroupForTable(
+                            tx,
+                            companyId,
+                            order.tableId,
+                            actor.id,
+                            `Facturas por comensal de la orden ${order.id} emitidas`,
+                        );
+                    }
+                }
+            }
+
+            const issued = await tx.splitInvoice.findMany({
+                where: { orderId: order.id, fiscalStatus: 'ISSUED' },
+                orderBy: [{ splitIndex: 'asc' }, { id: 'asc' }],
+                select: { snapshot: true },
+            });
+            return issued.map((row) => deserializeInvoiceSnapshot(row.snapshot));
+        });
+    }
+
+    private static toSplitInvoiceRecord(row: {
+        id: number;
+        orderId: number;
+        branchId: number;
+        splitIndex: number;
+        payerName: string;
+        invoiceNumber: string;
+        invoicedAt: Date;
+        total: Prisma.Decimal;
+        fiscalStatus: string;
+        cancelledAt: Date | null;
+        cancellationReason: string | null;
+        snapshot: Prisma.JsonValue;
+    }) {
+        const data = deserializeInvoiceSnapshot(row.snapshot);
+        if (data.orderId !== row.orderId || data.invoiceNumber !== row.invoiceNumber) {
+            throw new Error('Invoice snapshot does not match its split invoice');
+        }
+        return {
+            id: row.id,
+            splitInvoiceId: row.id,
+            orderId: row.orderId,
+            branchId: row.branchId,
+            splitIndex: row.splitIndex,
+            payerName: row.payerName,
+            invoiceNumber: row.invoiceNumber,
+            invoicedAt: row.invoicedAt,
+            total: Number(row.total),
+            fiscalStatus: row.fiscalStatus,
+            cancelledAt: row.cancelledAt,
+            cancellationReason: row.cancellationReason,
+            data,
+        };
+    }
+
+    static async listSplitInvoices(orderId: number, companyId: number) {
+        const rows = await prisma.splitInvoice.findMany({
+            where: { orderId, companyId },
+            orderBy: [{ splitIndex: 'asc' }, { id: 'asc' }],
+        });
+        return rows.map((row) => this.toSplitInvoiceRecord(row));
+    }
+
+    static async getSplitInvoice(splitInvoiceId: number, companyId: number) {
+        if (!Number.isInteger(splitInvoiceId) || splitInvoiceId <= 0) throw new Error('Split invoice not found');
+        const row = await prisma.splitInvoice.findFirst({ where: { id: splitInvoiceId, companyId } });
+        if (!row) throw new Error('Split invoice not found');
+        return this.toSplitInvoiceRecord(row);
+    }
+
+    static async generateSplitInvoicePDF(splitInvoiceId: number, companyId: number) {
+        const record = await this.getSplitInvoice(splitInvoiceId, companyId);
+        return { branchId: record.branchId, pdf: renderInvoicePdf(record.data, { cancelled: record.fiscalStatus === 'CANCELLED' }) };
+    }
+
+    /**
+     * Amends only the invoice header (customer name, RUC, type, display mode)
+     * of an issued order invoice. Amounts, lines and number never change.
+     */
+    static async amendInvoiceDetails(orderId: number, companyId: number, actorUserId: number, input: InvoiceDetailsInput): Promise<InvoiceData> {
+        const settings = await SettingService.getAll(companyId);
+        const details = normalizeInvoiceDetails(input, settings);
+        const candidate = await prisma.order.findFirst({ where: { id: orderId, companyId }, select: { tableId: true } });
+        if (!candidate) throw new Error('Order not found or unauthorized');
+        const candidateTableId = candidate.tableId ?? null;
+
+        return transactionWithP2034Retry(async (tx) => {
+            await this.lockTableThenOrder(tx, companyId, orderId, candidateTableId);
+            const order = await tx.order.findFirst({
+                where: { id: orderId, companyId },
+                select: {
+                    id: true,
+                    invoiceNumber: true,
+                    invoiceSnapshot: true,
+                    invoiceFiscalStatus: true,
+                    fiscalCreditNotes: { select: { id: true }, take: 1 },
+                    fiscalInvoiceCancellation: { select: { id: true } },
+                },
+            });
+            if (!order) throw new Error('Order not found or unauthorized');
+            const actor = await tx.user.findFirst({ where: { id: actorUserId, companyId, status: 'ACTIVE' }, select: { id: true } });
+            if (!actor) throw new Error('Invalid invoice actor for this company');
+            if (order.invoiceFiscalStatus === 'SPLIT') {
+                throw new InvoiceDetailsError('La orden se facturó por comensal; edite la factura de cada comensal', 409);
+            }
+            if (!order.invoiceNumber || order.invoiceSnapshot === null) {
+                throw new InvoiceDetailsError('La orden todavía no tiene una factura emitida', 409);
+            }
+            if (order.invoiceFiscalStatus !== 'ISSUED' || order.fiscalCreditNotes.length > 0 || order.fiscalInvoiceCancellation) {
+                throw new InvoiceDetailsError('Una factura anulada o con nota de crédito no puede modificarse', 409);
+            }
+            const current = deserializeInvoiceSnapshot(order.invoiceSnapshot);
+            if (current.orderId !== order.id || current.invoiceNumber !== order.invoiceNumber) {
+                throw new Error('Invoice snapshot does not match its order');
+            }
+            const next = amendInvoiceSnapshot(current, details);
+            await tx.order.update({
+                where: { id: order.id },
+                data: {
+                    invoiceSnapshot: serializeInvoiceSnapshot(next),
+                    ...(details.customerName !== undefined ? { customerName: details.customerName } : {}),
+                    ...(details.customerTaxId !== undefined || details.customerTaxIdType !== undefined
+                        ? { customerTaxId: next.customerRuc ?? null, customerTaxIdType: next.customerTaxIdType ?? null }
+                        : {}),
+                    ...(details.displayMode !== undefined ? { invoiceDisplayMode: next.displayMode ?? 'DETAILED' } : {}),
+                },
+            });
+            await tx.auditLog.create({
+                data: {
+                    companyId,
+                    entityType: 'Order',
+                    entityId: order.id,
+                    action: 'INVOICE_DETAILS_AMENDED',
+                    userId: actor.id,
+                    details: {
+                        invoiceNumber: order.invoiceNumber,
+                        before: invoiceHeaderAudit(current),
+                        after: invoiceHeaderAudit(next),
+                    },
+                },
+            });
+            return next;
+        });
+    }
+
+    /** Same as amendInvoiceDetails for one per-diner invoice. */
+    static async amendSplitInvoiceDetails(splitInvoiceId: number, companyId: number, actorUserId: number, input: InvoiceDetailsInput): Promise<InvoiceData> {
+        const settings = await SettingService.getAll(companyId);
+        const details = normalizeInvoiceDetails(input, settings);
+        const target = await prisma.splitInvoice.findFirst({
+            where: { id: splitInvoiceId, companyId },
+            select: { orderId: true, order: { select: { tableId: true } } },
+        });
+        if (!target) throw new Error('Split invoice not found');
+        const candidateTableId = target.order.tableId ?? null;
+
+        return transactionWithP2034Retry(async (tx) => {
+            await this.lockTableThenOrder(tx, companyId, target.orderId, candidateTableId);
+            await tx.$queryRaw`SELECT \`id\` FROM \`SplitInvoice\` WHERE \`id\` = ${splitInvoiceId} AND \`companyId\` = ${companyId} FOR UPDATE`;
+            const row = await tx.splitInvoice.findFirst({ where: { id: splitInvoiceId, companyId } });
+            if (!row) throw new Error('Split invoice not found');
+            const actor = await tx.user.findFirst({ where: { id: actorUserId, companyId, status: 'ACTIVE' }, select: { id: true } });
+            if (!actor) throw new Error('Invalid invoice actor for this company');
+            if (row.fiscalStatus !== 'ISSUED') {
+                throw new InvoiceDetailsError('Una factura anulada no puede modificarse', 409);
+            }
+            const current = deserializeInvoiceSnapshot(row.snapshot);
+            if (current.orderId !== row.orderId || current.invoiceNumber !== row.invoiceNumber) {
+                throw new Error('Invoice snapshot does not match its split invoice');
+            }
+            const next = amendInvoiceSnapshot(current, details);
+            await tx.splitInvoice.update({
+                where: { id: row.id },
+                data: {
+                    snapshot: serializeInvoiceSnapshot(next),
+                    customerName: next.customerName ?? null,
+                    customerTaxId: next.customerRuc ?? null,
+                },
+            });
+            await tx.auditLog.create({
+                data: {
+                    companyId,
+                    entityType: 'SplitInvoice',
+                    entityId: row.id,
+                    action: 'INVOICE_DETAILS_AMENDED',
+                    userId: actor.id,
+                    details: {
+                        invoiceNumber: row.invoiceNumber,
+                        orderId: row.orderId,
+                        before: invoiceHeaderAudit(current),
+                        after: invoiceHeaderAudit(next),
+                    },
+                },
+            });
+            return next;
+        });
+    }
 }
 
 /** Montos con separador de miles y 2 decimales (1,234.50). */
@@ -781,7 +1550,7 @@ type Rgb = [number, number, number];
  * Factura A4: franja de color, empresa a la izquierda y recuadro con número/fecha/orden a la derecha,
  * bloque «Facturar a», detalle en tabla con cuadrícula, totales a la derecha y pie con numeración de páginas.
  */
-export function renderInvoicePdf(data: InvoiceData): Buffer {
+export function renderInvoicePdf(data: InvoiceData, options: { cancelled?: boolean } = {}): Buffer {
     const doc = new jsPDF({ unit: 'mm', format: 'a4' });
     const pageW = doc.internal.pageSize.getWidth();
     const pageH = doc.internal.pageSize.getHeight();
@@ -824,7 +1593,7 @@ export function renderInvoicePdf(data: InvoiceData): Buffer {
     const boxW = 66;
     const boxX = right - boxW;
     const boxY = 14;
-    const boxH = 34;
+    const boxH = data.splitCount ? 39.5 : 34;
     doc.setDrawColor(...line);
     doc.setFillColor(...soft);
     doc.roundedRect(boxX, boxY, boxW, boxH, 2, 2, 'FD');
@@ -841,6 +1610,9 @@ export function renderInvoicePdf(data: InvoiceData): Buffer {
         ['Fecha', pdfDate(data.date)],
         ['Orden', `#${data.orderId}`],
     ];
+    if (data.splitCount) {
+        boxRows.push(['Comensal', `${data.splitIndex ?? '?'} de ${data.splitCount}`]);
+    }
     boxRows.forEach(([label, value], i) => {
         const rowY = boxY + 24 + i * 5.5;
         doc.setFont('helvetica', 'normal');
@@ -868,7 +1640,7 @@ export function renderInvoicePdf(data: InvoiceData): Buffer {
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(7.5);
     doc.setTextColor(...muted);
-    doc.text('FACTURAR A', margin + 4, y + 6);
+    doc.text(data.payerName ? `FACTURAR A · COMENSAL: ${data.payerName.toUpperCase()}` : 'FACTURAR A', margin + 4, y + 6);
     doc.setFontSize(11);
     doc.setTextColor(...ink);
     doc.text(data.customerName || 'Cliente general', margin + 4, y + 12);
@@ -887,7 +1659,10 @@ export function renderInvoicePdf(data: InvoiceData): Buffer {
     // Detalle.
     autoTable(doc, {
         head: [['Descripción', 'Cant.', `Precio (${cur})`, `Importe (${cur})`]],
-        body: data.items.map((item) => [item.name, pdfQuantity(item.quantity), pdfMoney(item.price), pdfMoney(item.subtotal)]),
+        // SUMMARY collapses the real lines (kept in the snapshot) into one.
+        body: data.displayMode === 'SUMMARY'
+            ? [[data.summaryLabel || SUMMARY_LINE_LABEL, '1', pdfMoney(data.grossSubtotal), pdfMoney(data.grossSubtotal)]]
+            : data.items.map((item) => [item.name, pdfQuantity(item.quantity), pdfMoney(item.price), pdfMoney(item.subtotal)]),
         startY: y,
         margin: { left: margin, right: margin, bottom: 22 },
         theme: 'grid',
@@ -941,6 +1716,41 @@ export function renderInvoicePdf(data: InvoiceData): Buffer {
     doc.setFontSize(10);
     doc.setTextColor(...muted);
     doc.text('¡Gracias por su compra!', margin, totalY + 6.8);
+
+    // Método de pago: una línea por pago aplicado.
+    if (data.payments && data.payments.length > 0) {
+        let py = totalY + 18;
+        if (py + 8 + data.payments.length * 5.5 > pageH - 18) {
+            doc.addPage();
+            py = 20;
+        }
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(7.5);
+        doc.setTextColor(...muted);
+        doc.text('MÉTODO DE PAGO', margin, py);
+        doc.setFontSize(9.5);
+        data.payments.forEach((payment, i) => {
+            const rowY = py + 6 + i * 5.5;
+            const label = payment.payerName && !data.payerName
+                ? `${payment.methodName} (${payment.payerName})`
+                : payment.methodName;
+            doc.setFont('helvetica', 'normal');
+            doc.setTextColor(...ink);
+            doc.text(label, margin, rowY);
+            doc.text(`${cur} ${pdfMoney(payment.amount)}`, margin + 90, rowY, { align: 'right' });
+        });
+    }
+
+    if (options.cancelled) {
+        const pagesCount = doc.getNumberOfPages();
+        for (let i = 1; i <= pagesCount; i += 1) {
+            doc.setPage(i);
+            doc.setFont('helvetica', 'bold');
+            doc.setFontSize(48);
+            doc.setTextColor(200, 40, 40);
+            doc.text('ANULADA', pageW / 2, pageH / 2, { align: 'center', angle: 30 });
+        }
+    }
 
     // Pie en todas las páginas.
     const pages = doc.getNumberOfPages();

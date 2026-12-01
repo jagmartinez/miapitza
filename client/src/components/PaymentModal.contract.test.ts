@@ -30,7 +30,8 @@ describe('PaymentModal contract', () => {
 
     it('includes usable cash in mixed payment and simplifies item division around exact payer totals', () => {
         expect(source).toContain('canUsePaymentMethodInMixed(type, hasUsableCashShift)');
-        expect(source).toContain("splitStrategy !== 'by-items' && <div className=\"payment-leg-list\"");
+        // Una sola tabla de comensales para las tres estrategias (sin lista de tramos aparte).
+        expect(source).not.toContain("splitStrategy !== 'by-items' && <div className=\"payment-leg-list\"");
         expect(source).toContain('¿Quién paga cada plato?');
         expect(source).toContain('className="split-payer-totals"');
         expect(source).toContain('Totales exactos por comensal');
@@ -66,6 +67,48 @@ describe('PaymentModal contract', () => {
         expect(source).toContain('<FullScreenModal');
         expect(source).toContain('<SegmentedControl<PaymentMode>');
         expect(source).not.toContain('createPortal');
+    });
+
+    it('captures invoice details for single/mixed payments and per diner in split', () => {
+        expect(source).toContain('<InvoiceDetailsPanel');
+        expect(source).toContain('idPrefix="single"');
+        expect(source).toContain('idPrefix="mixed"');
+        expect(source).toContain('...(invoiceOptions ? { invoiceOptions } : {})');
+        expect(source).toContain('singleKeyRef.current, undefined, orderInvoiceOptions');
+        // Por comensal: estado aparte de SplitLeg y bloqueado una vez iniciado el cobro.
+        expect(source).toContain('splitInvoiceDetails[leg.id] ?? EMPTY_INVOICE_DETAILS');
+        expect(source).toContain("summaryLocked={splitStrategy !== 'by-items'}");
+    });
+
+    it('groups unit assignment by product and summarizes assigned vs balance', () => {
+        expect(source).toContain('className="split-matrix"');
+        expect(source).toContain('changeItemUnits(item.id, payerIndex, 1)');
+        expect(source).toContain('className={`split-summary');
+        expect(source).toContain('Asignado a comensales');
+    });
+
+    it('saves the split plan before charging legs and prints every diner invoice in one window', () => {
+        const savePlanAt = source.indexOf('await splitBillAPI.savePlan(orderId');
+        const legLoopAt = source.indexOf('splitKeysRef.current[leg.id] ||= newIdempotencyKey()');
+        expect(savePlanAt).toBeGreaterThan(-1);
+        expect(savePlanAt).toBeLessThan(legLoopAt);
+        expect(source).toContain('if (!splitAttempted && !singleInvoiceSplit) {');
+        expect(source).toContain('buildSplitPlanPayers({');
+        expect(source).toContain('payerName: normalizePayerName(leg.payerName)');
+        expect(source).toContain('renderInvoicesHtml(invoices)');
+        expect(source).toContain('fiscalInvoices: result?.fiscalInvoices');
+        expect(source).toContain('fiscalInvoice: completionHeadlineInvoice(result)');
+    });
+
+    it('resumes a half-charged stored plan and never opens two invoice windows on a double click', () => {
+        expect(source).toContain('splitBillAPI.getPlan(orderId)');
+        expect(source).toContain('pendingCentsByPayer(plan.payers, payments)');
+        expect(source).toContain('setSplitSucceeded(settled)');
+        // Pagos previos ajenos a un plan: se divide el saldo con una sola factura (sin savePlan).
+        expect(source).toContain('setSingleInvoiceSplit(true)');
+        expect(source).toContain('singleInvoiceSplit ? orderInvoiceOptions : undefined');
+        expect(source).toContain('if (submittingRef.current) return;');
+        expect(source).toContain('void runExclusive(');
     });
 
     it('keeps payment financial-only and contains no delivery or warehouse coupling', () => {

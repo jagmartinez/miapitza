@@ -2,7 +2,8 @@ import { createHash } from 'crypto';
 import type { Prisma } from '@prisma/client';
 import { jsPDF } from 'jspdf';
 import prisma from '../utils/prisma';
-import { deserializeInvoiceSnapshot, type InvoiceData } from './invoice.service';
+import { deserializeInvoiceSnapshot, SPLIT_ORDER_BLOCK_MESSAGE, type InvoiceData } from './invoice.service';
+import { normalizePayerIdentity } from './split-bill.service';
 import { OrderService } from './order.service';
 import { validateConfiguredFiscalTaxId } from './setting.service';
 import { transactionWithP2034Retry } from '../utils/transaction-retry';
@@ -122,6 +123,10 @@ export class InvoiceCancellationService {
                 return deserializeInvoiceCancellationSnapshot(existing.snapshot);
             }
 
+            if (order.invoiceFiscalStatus === 'SPLIT') {
+                // Per-diner invoices are cancelled one by one.
+                throw new Error(SPLIT_ORDER_BLOCK_MESSAGE);
+            }
             if (!order.invoiceNumber || order.invoiceSnapshot === null || order.invoiceFiscalStatus !== 'ISSUED' || order.fiscalCreditNotes.length > 0) {
                 throw new Error('Solo una factura emitida, íntegra y no acreditada puede anularse');
             }
@@ -303,5 +308,102 @@ export class InvoiceCancellationService {
         doc.setFontSize(9);
         doc.text('El número original se conserva para trazabilidad; esta constancia no asigna una nueva serie fiscal.', 15, 154, { maxWidth: 180 });
         return Buffer.from(doc.output('arraybuffer'));
+    }
+
+    /**
+     * Cancels ONE per-diner invoice. Document-only: it never reverses money
+     * nor touches stock (an order cannot be partially cancelled for
+     * inventory). Like the order-level flow, the diner's ACTIVE payments must
+     * be reversed first; re-collecting that share and settling the order again
+     * issues a replacement invoice for that diner. Idempotent by state+reason.
+     */
+    static async cancelSplitInvoice(splitInvoiceId: number, companyId: number, userId: number, input: { reason?: unknown }) {
+        if (!Number.isInteger(splitInvoiceId) || splitInvoiceId <= 0) throw new Error('Split invoice not found');
+        const reason = typeof input?.reason === 'string' ? input.reason.trim() : '';
+        if (reason.length < 5 || reason.length > 500) {
+            throw new Error('El motivo de anulación debe tener entre 5 y 500 caracteres');
+        }
+        const target = await prisma.splitInvoice.findFirst({
+            where: { id: splitInvoiceId, companyId },
+            select: { orderId: true }
+        });
+        if (!target) throw new Error('Split invoice not found');
+
+        return transactionWithP2034Retry(async (tx) => {
+            await OrderService.lockTableThenOrder(tx, companyId, target.orderId);
+            await tx.$queryRaw`SELECT id FROM \`SplitInvoice\` WHERE id = ${splitInvoiceId} AND companyId = ${companyId} FOR UPDATE`;
+            const row = await tx.splitInvoice.findFirst({ where: { id: splitInvoiceId, companyId } });
+            if (!row) throw new Error('Split invoice not found');
+            const actor = await tx.user.findFirst({
+                where: { id: userId, companyId, status: 'ACTIVE' },
+                select: { id: true, name: true }
+            });
+            if (!actor) throw new Error('Invalid user for this company');
+            const originalInvoice = deserializeInvoiceSnapshot(row.snapshot);
+            if (originalInvoice.orderId !== row.orderId || originalInvoice.invoiceNumber !== row.invoiceNumber) {
+                throw new Error('Invoice snapshot does not match its split invoice');
+            }
+
+            if (row.fiscalStatus === 'CANCELLED') {
+                if (row.cancellationReason !== reason || !row.cancelledAt || !row.cancelledById) {
+                    throw new Error('La factura del comensal ya fue anulada');
+                }
+                const by = await tx.user.findFirst({ where: { id: row.cancelledById }, select: { name: true } });
+                return {
+                    splitInvoiceId: row.id,
+                    orderId: row.orderId,
+                    invoiceNumber: row.invoiceNumber,
+                    payerName: row.payerName,
+                    reason,
+                    cancelledAt: row.cancelledAt,
+                    cancelledById: row.cancelledById,
+                    cancelledByName: by?.name ?? '',
+                    originalInvoice
+                };
+            }
+
+            const identity = normalizePayerIdentity(row.payerName);
+            const activePayments = await tx.payment.findMany({
+                where: { orderId: row.orderId, status: 'ACTIVE' },
+                select: { payerName: true }
+            });
+            if (activePayments.some((payment) => normalizePayerIdentity(payment.payerName) === identity)) {
+                throw new Error('La anulación de la factura del comensal requiere revertir primero sus pagos');
+            }
+
+            const cancelledAt = new Date();
+            await tx.splitInvoice.update({
+                where: { id: row.id },
+                data: { fiscalStatus: 'CANCELLED', cancelledAt, cancelledById: actor.id, cancellationReason: reason }
+            });
+            await tx.auditLog.create({
+                data: {
+                    companyId,
+                    userId: actor.id,
+                    entityType: 'SplitInvoice',
+                    entityId: row.id,
+                    action: 'CANCEL',
+                    details: {
+                        originalInvoiceNumber: row.invoiceNumber,
+                        orderId: row.orderId,
+                        payerName: row.payerName,
+                        cancelledAt: cancelledAt.toISOString(),
+                        reason,
+                        scope: 'DOCUMENT_ONLY'
+                    }
+                }
+            });
+            return {
+                splitInvoiceId: row.id,
+                orderId: row.orderId,
+                invoiceNumber: row.invoiceNumber,
+                payerName: row.payerName,
+                reason,
+                cancelledAt,
+                cancelledById: actor.id,
+                cancelledByName: actor.name,
+                originalInvoice
+            };
+        });
     }
 }

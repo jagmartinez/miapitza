@@ -1,10 +1,12 @@
 import axios from 'axios';
 import type { InternalAxiosRequestConfig } from 'axios';
 import type {
+    InvoiceDetailsInput,
     LoginResponse,
     MenuRecipe,
     MenuRecipeCreateInput,
     MenuRecipeUpdateInput,
+    SplitPlanInput,
 } from '../types';
 import { db, type SyncItem } from './db';
 import { offlineManager } from './offlineManager';
@@ -546,6 +548,9 @@ export const ordersAPI = {
 
     reportProblem: (orderId: number, description: string) =>
         api.post(`/orders/${orderId}/report-problem`, { description }),
+
+    /** Facturas fiscales de comensal (orden dividida). */
+    listSplitInvoices: (orderId: number) => api.get(`/orders/${orderId}/split-invoices`),
 };
 
 export const invoicesAPI = {
@@ -594,6 +599,21 @@ export const invoicesAPI = {
         api.get(`/invoices/credit-notes/${creditNoteId}/pdf`, { responseType: 'blob' }),
 
     listCancellations: (params?: Record<string, unknown>) => api.get('/invoices/cancellations', { params }),
+
+    /** Enmienda nombre/RUC/modo de impresión de la factura de la orden; devuelve el snapshot actualizado. */
+    updateDetails: (orderId: number, body: InvoiceDetailsInput) =>
+        api.patch(`/invoices/${orderId}/details`, body),
+
+    getSplit: (splitInvoiceId: number) => api.get(`/invoices/split/${splitInvoiceId}`),
+
+    updateSplitDetails: (splitInvoiceId: number, body: InvoiceDetailsInput) =>
+        api.patch(`/invoices/split/${splitInvoiceId}/details`, body),
+
+    downloadSplitPdf: (splitInvoiceId: number) =>
+        api.get(`/invoices/split/${splitInvoiceId}/pdf`, { responseType: 'blob' }),
+
+    cancelSplit: (splitInvoiceId: number, body: { reason: string }) =>
+        api.post(`/invoices/split/${splitInvoiceId}/cancel`, body),
 };
 
 // Products API
@@ -935,7 +955,11 @@ export const cashShiftsAPI = {
 // Payments API
 export const paymentsAPI = {
     create: (
-        data: { orderId: number; paymentMethodId: number; amount: number; reference?: string; payerName?: string },
+        data: {
+            orderId: number; paymentMethodId: number; amount: number; reference?: string; payerName?: string;
+            /** Encabezado de la factura que emitirá este cobro (único/mixto). */
+            invoiceOptions?: InvoiceDetailsInput;
+        },
         offlineMeta?: Pick<SyncItem, 'operationType' | 'dependencyKey' | 'entityTempId'>,
         idempotencyKey?: string,
     ) =>
@@ -1319,7 +1343,13 @@ export const splitBillAPI = {
     splitByAmount: (orderId: number, customSplits: Record<string, unknown>[]) =>
         api.post(`/split-bill/${orderId}/by-amount`, { customSplits }),
     getSuggestedTips: (subtotal: number) =>
-        api.get('/split-bill/suggested-tips', { params: { subtotal } })
+        api.get('/split-bill/suggested-tips', { params: { subtotal } }),
+    /** Guarda (o reemplaza) el plan de división ANTES de cobrar los legs; define las facturas por comensal. */
+    savePlan: (orderId: number, plan: SplitPlanInput) =>
+        api.put(`/orders/${orderId}/split-plan`, plan),
+    /** Plan guardado de la orden (null si no hay) para retomar un cobro dividido a medias. */
+    getPlan: (orderId: number) =>
+        api.get(`/orders/${orderId}/split-plan`),
 };
 
 export const settingsAPI = {

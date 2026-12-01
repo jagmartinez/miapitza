@@ -4,7 +4,7 @@ import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import prisma from '../utils/prisma';
 import { isValidTimeZone, zonedDateKey } from '../utils/timezone';
-import { deserializeInvoiceSnapshot, type InvoiceData } from './invoice.service';
+import { deserializeInvoiceSnapshot, SPLIT_ORDER_BLOCK_MESSAGE, type InvoiceData } from './invoice.service';
 import { createRecipeRemovalApplier, InventoryConsumptionService, isRemovalModifier } from './inventory-consumption.service';
 import { DEFAULT_COMPANY_SETTINGS, validateConfiguredFiscalTaxId } from './setting.service';
 import { UnitConversionService } from './unit-conversion.service';
@@ -416,6 +416,10 @@ export class CreditNoteService {
             if (existingByKey) {
                 if (existingByKey.orderId !== order.id || existingByKey.requestHash !== normalized.requestHash) throw new Error('La clave de idempotencia fue reutilizada con otra devolución');
                 return deserializeCreditNoteSnapshot(existingByKey.snapshot);
+            }
+            if (order.invoiceFiscalStatus === 'SPLIT') {
+                // Credit notes over per-diner invoices are out of scope in this version.
+                throw new Error(SPLIT_ORDER_BLOCK_MESSAGE);
             }
             if (!order.invoiceNumber || order.invoiceSnapshot === null || !['ISSUED', 'PARTIALLY_CREDITED'].includes(order.invoiceFiscalStatus)) {
                 throw new Error('Solo una factura emitida, íntegra y con saldo puede recibir nota de crédito');
