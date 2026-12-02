@@ -27,21 +27,30 @@ const STRATEGIES: { id: Strategy; label: string }[] = [
 
 const emptyOwners = (line: ServerLine): (string | null)[] => Array<string | null>(line.quantity).fill(null);
 
+/** «2 comensales», or «1 de 3 comensales pendientes» once some diners of the plan have paid. */
+const planNote = (pending: number, total: number) =>
+    pending >= total ? `División guardada en caja: ${total} ${total === 1 ? 'comensal' : 'comensales'}` : `División guardada en caja: ${pending} de ${total} comensales pendientes`;
+
 export function SplitPayment({ ctx }: { ctx: ModeCtx }) {
     const { methods, shiftOk, payable, busy, paid, lines, orderId, api, onError } = ctx;
     const defaultMethod = firstUsable(methods, shiftOk);
     const makePerson = (n: number): Person => ({ id: `p${n}`, name: `Persona ${n}`, methodId: defaultMethod, reference: '', received: '', amountText: '' });
-    const saved = (ctx.restored ?? null) as { persons: Person[]; counter: number; strategy: Strategy; owners: Record<number, (string | null)[]>; shares: Record<string, number>; shareSig: string } | null;
-    const [persons, setPersons] = useState<Person[]>(() => saved?.persons ?? [makePerson(1), makePerson(2)]);
+    const saved = (ctx.restored ?? null) as { persons: Person[]; counter: number; strategy: Strategy; owners: Record<number, (string | null)[]>; shares: Record<string, number>; shareSig: string; fromPlan?: boolean } | null;
+    // A plan saved on the web (caja) fixes who pays and how much: its diners come preloaded and only the method is chosen here.
+    const webPlan = saved ? null : (ctx.webPlan ?? null);
+    const planPersons = (): Person[] => webPlan!.diners.map((d, i) => ({ id: `w${i + 1}`, name: d.payerName, methodId: defaultMethod, reference: '', received: '', amountText: String(d.amount) }));
+    const [fromPlan] = useState(() => saved?.fromPlan ?? !!webPlan);
+    const [persons, setPersons] = useState<Person[]>(() => saved?.persons ?? (webPlan ? planPersons() : [makePerson(1), makePerson(2)]));
     const [counter, setCounter] = useState(saved?.counter ?? 3);
-    const [strategy, setStrategy] = useState<Strategy>(saved?.strategy ?? 'items');
+    const [strategy, setStrategy] = useState<Strategy>(saved?.strategy ?? (webPlan ? 'amount' : 'items'));
     const [owners, setOwners] = useState<Record<number, (string | null)[]>>(saved?.owners ?? {});
     const [selectedLine, setSelectedLine] = useState<number | null>(null);
-    const [shares, setShares] = useState<Record<string, number>>(saved?.shares ?? {});
-    const [shareSig, setShareSig] = useState(saved?.shareSig ?? '');
+    const [shares, setShares] = useState<Record<string, number>>(() => saved?.shares ?? (webPlan ? Object.fromEntries(webPlan.diners.map((d, i) => [`w${i + 1}`, d.amount])) : {}));
+    const [shareSig, setShareSig] = useState(saved?.shareSig ?? (webPlan ? 'web-plan' : ''));
     const seq = useRef(0);
-    // once a leg was attempted the plan is fixed: the calculators would now split what is left, not the original bill
-    const locked = ctx.locked;
+    // once a leg was attempted the plan is fixed: the calculators would now split what is left, not the original bill.
+    // A web plan is fixed from the start.
+    const locked = ctx.locked || fromPlan;
 
     const ownersOf = (line: ServerLine) => owners[line.id] ?? emptyOwners(line);
     const namesUnique = hasUniqueNormalizedPayerNames(persons.map((p) => p.name));
@@ -57,7 +66,7 @@ export function SplitPayment({ ctx }: { ctx: ModeCtx }) {
     );
     const itemsSig = JSON.stringify(assignments);
     const evenSig = `${persons.length}|${payable}`;
-    const amountSig = JSON.stringify(persons.map((p) => [normalizePayerName(p.name), p.amountText]));
+    const amountSig = fromPlan ? 'web-plan' : JSON.stringify(persons.map((p) => [normalizePayerName(p.name), p.amountText]));
 
     // Amounts per person come from the server's calculators (previews: nothing is stored). A new request makes older ones stale.
     useEffect(() => {
@@ -156,13 +165,14 @@ export function SplitPayment({ ctx }: { ctx: ModeCtx }) {
         if (!method || busy || !reconciles || amount <= 0) return;
         const cash = isCashType(method.type);
         const received = p.received === '' ? amount : (parseTyped(p.received) ?? 0);
-        const leg: Leg = { id: p.id, paymentMethodId: method.id, amount, payerName: normalizePayerName(p.name), ...(!cash && p.reference.trim() ? { reference: p.reference.trim() } : {}) };
+        // a web plan's diner is charged under the plan's exact name (the server matches it to the plan)
+        const leg: Leg = { id: p.id, paymentMethodId: method.id, amount, payerName: fromPlan ? p.name : normalizePayerName(p.name), ...(!cash && p.reference.trim() ? { reference: p.reference.trim() } : {}) };
         void ctx.charge([leg], {
             allIds: persons.map((x) => x.id),
             changeOf: { [p.id]: cash ? cashChange(received, amount) : 0 },
             methodOf: Object.fromEntries(persons.map((x) => [x.id, methods.find((m) => m.id === x.methodId)?.name ?? ''])),
             expected: payable,
-            plan: { persons, counter, strategy, owners, shares, shareSig },
+            plan: { persons, counter, strategy, owners, shares, shareSig, fromPlan },
         });
     };
 
@@ -171,6 +181,11 @@ export function SplitPayment({ ctx }: { ctx: ModeCtx }) {
     return (
         <>
             <section className="pay-col pay-center" aria-label="Dividir cuenta">
+                {fromPlan && (
+                    <p className="muted pay-web-plan" role="status">
+                        {planNote(persons.length, ctx.webPlan?.count ?? persons.length)}
+                    </p>
+                )}
                 <div className="seg pay-seg" role="group" aria-label="Forma de dividir">
                     {STRATEGIES.map((s) => (
                         <button key={s.id} type="button" className="seg-item" aria-pressed={strategy === s.id} disabled={locked} onClick={() => changeStrategy(s.id)}>
@@ -200,7 +215,7 @@ export function SplitPayment({ ctx }: { ctx: ModeCtx }) {
                     </div>
                 )}
                 {strategy === 'evenly' && <p className="muted">{`La cuenta se divide en ${persons.length} partes iguales. Usa + Persona para cambiar el número.`}</p>}
-                {strategy === 'amount' && <p className="muted">Escribe lo que paga cada persona; la suma debe ser exactamente el total.</p>}
+                {strategy === 'amount' && !fromPlan && <p className="muted">Escribe lo que paga cada persona; la suma debe ser exactamente el total.</p>}
             </section>
 
             <section className="pay-col pay-people" aria-label="Personas">

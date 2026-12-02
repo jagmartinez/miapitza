@@ -629,6 +629,30 @@
     min-height: 48px;
 }
 
+/* One row per diner invoice: number and payer, its own share button. */
+.pay-done-diners {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    width: 100%;
+    max-width: 480px;
+}
+
+.pay-done-diners li {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+.pay-done-diners .btn {
+    min-width: 120px;
+    min-height: 48px;
+}
+
 /* "Pedir opinión": outlined, so "Liberar mesa y volver" stays the primary action. */
 .pay-done .pay-survey {
     min-height: 48px;

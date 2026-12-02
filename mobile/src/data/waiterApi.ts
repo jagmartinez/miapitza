@@ -45,6 +45,40 @@ export interface AuthorizeDiscountBody {
     discount: number;
     discountReason: string;
 }
+/**
+ * What POST /payments answers. On the leg that settles the order: `fiscalInvoice` (one invoice for the order) or, when the
+ * order was split per diner with a split plan, `fiscalInvoice: null` and one snapshot per diner in `fiscalInvoices`.
+ */
+export interface PaymentEnvelope {
+    data: Json;
+    fiscalInvoice?: Json | null;
+    fiscalInvoices?: Json[] | null;
+    fiscalInvoiceError?: string | null;
+}
+/** One fiscal invoice of a diner ("factura de comensal"). */
+export interface DinerInvoice {
+    splitInvoiceId: number;
+    number: string;
+    payerName: string;
+}
+
+/**
+ * Diner invoices from either shape the server sends: the snapshots of POST /payments `fiscalInvoices` (`splitInvoiceId`)
+ * or the rows of GET /orders/:id/split-invoices (`id`/`splitInvoiceId`, `fiscalStatus`). Cancelled ones and rows without
+ * an id or a number are left out; the server's order (splitIndex) is kept.
+ */
+export function dinerInvoicesOf(rows: unknown): DinerInvoice[] {
+    if (!Array.isArray(rows)) return [];
+    return rows.flatMap((row: Json | null) => {
+        if (!row || typeof row !== 'object' || row.fiscalStatus === 'CANCELLED') return [];
+        const splitInvoiceId = Number(row.splitInvoiceId ?? row.id);
+        const number = row.invoiceNumber ?? row.data?.invoiceNumber;
+        if (!Number.isInteger(splitInvoiceId) || splitInvoiceId <= 0 || !number) return [];
+        const payer = row.payerName ?? row.data?.payerName;
+        return [{ splitInvoiceId, number: String(number), payerName: typeof payer === 'string' ? payer : '' }];
+    });
+}
+
 /** A server order id, or the temp id of an order created offline that has not synced yet. */
 export type OrderRef = number | string;
 
@@ -319,7 +353,7 @@ export function createWaiterApi(deps: WaiterApiDeps) {
          */
         async payLeg(body: { orderId: OrderRef; paymentMethodId: number; amount: number; reference?: string; payerName?: string }, idempotencyKey: string, owner?: string) {
             const id = await syncedOrderId(body.orderId);
-            return mutate<{ data: Json; fiscalInvoice?: Json | null; fiscalInvoiceError?: string | null }>({
+            return mutate<PaymentEnvelope>({
                 method: 'POST',
                 url: '/payments',
                 data: { ...body, orderId: id },
@@ -327,7 +361,7 @@ export function createWaiterApi(deps: WaiterApiDeps) {
                 key: idempotencyKey,
                 owner,
                 raw: true,
-            }) as Promise<{ data: Json; fiscalInvoice?: Json | null; fiscalInvoiceError?: string | null }>;
+            }) as Promise<PaymentEnvelope>;
         },
         /** Guests can be set on an order that is still only queued; it is applied after the create. */
         async setGuests(orderId: OrderRef, guests: number) {
@@ -392,6 +426,39 @@ export function createWaiterApi(deps: WaiterApiDeps) {
             const id = await syncedOrderId(orderId);
             const owner = ownerKeyOf(await sessions.load());
             const res = await http.get(`/invoices/${id}/pdf`, { responseType: 'blob' });
+            if (ownerKeyOf(await sessions.load()) !== owner) throw new SessionChangedError();
+            return res.data as Blob;
+        },
+        /**
+         * The per-diner plan saved on the web (GET /orders/:id/split-plan, `bills.split`): `{ orderId, strategy, payers:
+         * [{ payerName, amount, ... }] }` or null when there is none. Read only: the tablet never writes the plan. Never cached.
+         */
+        async getSplitPlan(orderId: OrderRef): Promise<Json | null> {
+            const id = await syncedOrderId(orderId);
+            const res = await http.get(`/orders/${id}/split-plan`);
+            // The envelope is `{ success, data }` with `data: null` when there is no plan: never mistake the envelope for a plan.
+            const plan = res.data && typeof res.data === 'object' && 'data' in res.data ? res.data.data : null;
+            return plan && typeof plan === 'object' && Array.isArray(plan.payers) ? (plan as Json) : null;
+        },
+        /**
+         * The diner invoices of an order settled per diner (GET /orders/:id/split-invoices, `invoices.view`). Rows carry
+         * `id`/`splitInvoiceId`, `invoiceNumber`, `payerName`, `fiscalStatus` ('ISSUED' | 'CANCELLED') and the snapshot in `data`.
+         * Online only, never cached; refused if the session changed meanwhile.
+         */
+        async splitInvoices(orderId: OrderRef): Promise<Json[]> {
+            if (!isOnline()) throw new Error('Requiere conexión');
+            const id = await syncedOrderId(orderId);
+            const owner = ownerKeyOf(await sessions.load());
+            const rows = await get<Json[]>(`/orders/${id}/split-invoices`);
+            if (ownerKeyOf(await sessions.load()) !== owner) throw new SessionChangedError();
+            return Array.isArray(rows) ? rows : [];
+        },
+        /** The PDF of one diner invoice (GET /invoices/split/:splitInvoiceId/pdf, `invoices.view`). Same rules as invoicePdf. */
+        async splitInvoicePdf(splitInvoiceId: number): Promise<Blob> {
+            if (!isOnline()) throw new Error('Requiere conexión');
+            if (!Number.isInteger(splitInvoiceId) || splitInvoiceId <= 0) throw new Error('Id de factura inválido');
+            const owner = ownerKeyOf(await sessions.load());
+            const res = await http.get(`/invoices/split/${splitInvoiceId}/pdf`, { responseType: 'blob' });
             if (ownerKeyOf(await sessions.load()) !== owner) throw new SessionChangedError();
             return res.data as Blob;
         },

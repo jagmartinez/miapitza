@@ -86,6 +86,7 @@ export function makeApi(over: Partial<Record<keyof OrderApi, unknown>> = {}) {
         splitEvenly: vi.fn().mockResolvedValue({ splits: [] }),
         splitByItems: vi.fn().mockResolvedValue({ splits: [] }),
         splitByAmount: vi.fn().mockResolvedValue({ valid: true, splits: [] }),
+        getSplitPlan: vi.fn().mockResolvedValue(null),
         ...over,
     } as unknown as { [K in keyof OrderApi]: OrderApi[K] & ReturnType<typeof vi.fn> };
 }
