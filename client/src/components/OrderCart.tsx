@@ -1,5 +1,5 @@
 import { useState, useEffect, type ReactNode } from 'react';
-import { Plus, Minus, Trash2, Tag } from 'lucide-react';
+import { Plus, Minus, Trash2, Tag, ChevronDown, ChevronUp } from 'lucide-react';
 import { useConfirmDialog } from '../context/ConfirmContext';
 import { promotionsAPI } from '../services/api';
 import {
@@ -74,6 +74,14 @@ export default function OrderCart({
     onChangeLineSeat,
 }: OrderCartProps) {
     const { confirm } = useConfirmDialog();
+    // Descuento, promoción, subtotal e IVA se pliegan para dar más alto a la lista de productos (se recuerda la elección).
+    const [showDetails, setShowDetails] = useState<boolean>(() => {
+        try { return window.localStorage.getItem(CART_DETAILS_KEY) === 'open'; } catch { return false; }
+    });
+    const toggleDetails = () => setShowDetails((open) => {
+        try { window.localStorage.setItem(CART_DETAILS_KEY, open ? 'closed' : 'open'); } catch { /* sin almacenamiento */ }
+        return !open;
+    });
 
     const handleRemove = async (lineId: string) => {
         if (!(await confirm('¿Eliminar este producto del carrito?', { variant: 'warning' }))) return;
@@ -176,6 +184,8 @@ export default function OrderCart({
             </div>
 
             <div className="cart-footer">
+                {showDetails && (
+                <div id="cart-details" className="cart-details">
                 <div className="discount-control">
                     <label htmlFor="cart-discount">Descuento</label>
                     <NumberInput
@@ -221,16 +231,33 @@ export default function OrderCart({
                             <span>{formatMoney(tipAmount)}</span>
                         </div>
                     )}
-                    <div className="total-line total-final">
-                        <span>TOTAL:</span>
-                        <span>{formatMoney(total)}</span>
-                    </div>
+                </div>
+                </div>
+                )}
+                <div className={`total-line total-final${showDetails ? ' has-details' : ''}`}>
+                    <span className="total-final__label">
+                        TOTAL:
+                        <button
+                            type="button"
+                            className="cart-details-toggle"
+                            aria-expanded={showDetails}
+                            aria-controls="cart-details"
+                            onClick={toggleDetails}
+                        >
+                            {showDetails ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronUp size={14} aria-hidden="true" />}
+                            {showDetails ? 'Ocultar detalle' : 'Ver detalle'}
+                            {!showDetails && discount > 0 && <span className="cart-details-toggle__badge">-{formatNumber(discount)}%</span>}
+                        </button>
+                    </span>
+                    <span>{formatMoney(total)}</span>
                 </div>
                 {footerActions}
             </div>
         </div>
     );
 }
+
+const CART_DETAILS_KEY = 'pos.cart.details';
 
 interface PromotionListEntry extends PromotionRulesView {
     id: number;
