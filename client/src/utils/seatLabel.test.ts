@@ -36,6 +36,8 @@ describe('Cambiar silla de productos enviados', () => {
     it('el panel de mesa ofrece "Cambiar silla" solo con cuentas por silla', () => {
         const panel = read('../components/TableDetailPanel.tsx');
         expect(panel).toContain('seatMode && onChangeLineSeat && !voided && Number(item.quantity) > 0');
+        expect(panel).toContain("const seatLocked = Boolean(order.invoiceNumber) || order.financialStatus !== 'UNPAID';");
+        expect(panel).toContain('disabled={item.seat === seat}');
         expect(panel).toContain('aria-label={`Cambiar silla de ${item.menuItem?.name');
         const tables = read('../pages/Tables.tsx');
         expect(tables).toContain('ordersAPI.setItemsSeat(order.id, itemIds, seat)');

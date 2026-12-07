@@ -1298,10 +1298,14 @@ export class OrderService {
             }
             const lines = await tx.orderItem.findMany({
                 where: { id: { in: ids }, orderId },
-                select: { id: true, quantity: true }
+                select: { id: true, quantity: true, seat: true }
             });
             if (lines.length !== ids.length || lines.some((line) => line.quantity <= 0)) {
                 throw new SeatChangeError('Producto no válido para esta orden', 400);
+            }
+            // Sin cambio real no se toca nada: borrar el plan perdería nombres fiscales ya capturados por comensal.
+            if (lines.every((line) => (line.seat ?? null) === value)) {
+                return ids.map((id) => ({ id, seat: value }));
             }
             await tx.orderItem.updateMany({ where: { id: { in: ids }, orderId }, data: { seat: value } });
             await tx.orderSplitPlan.deleteMany({ where: { orderId } });

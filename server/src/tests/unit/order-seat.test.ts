@@ -42,7 +42,7 @@ describe('Silla por línea (OrderItem.seat)', () => {
 });
 
 describe('OrderService.setItemsSeat', () => {
-    type Opts = { status?: string; financialStatus?: string; invoiceNumber?: string | null; splitInvoices?: unknown[]; payments?: unknown[]; items?: Array<{ id: number; quantity: number }>; plan?: boolean };
+    type Opts = { status?: string; financialStatus?: string; invoiceNumber?: string | null; splitInvoices?: unknown[]; payments?: unknown[]; items?: Array<{ id: number; quantity: number; seat?: number | null }>; plan?: boolean };
     function seatTx(opts: Opts = {}) {
         return {
             $queryRaw: jest.fn(async () => []),
@@ -78,8 +78,16 @@ describe('OrderService.setItemsSeat', () => {
         expect(result).toEqual([{ id: 10, seat: 2 }, { id: 11, seat: 2 }]);
     });
 
+    it('si las líneas ya están en esa silla no actualiza ni borra el plan guardado', async () => {
+        const tx = seatTx({ plan: true, items: [{ id: 10, quantity: 2, seat: 2 }] });
+        useSeatTx(tx);
+        await OrderService.setItemsSeat(41, 1, [10], 2);
+        expect(tx.orderItem.updateMany).not.toHaveBeenCalled();
+        expect(tx.orderSplitPlan.deleteMany).not.toHaveBeenCalled();
+    });
+
     it('null devuelve las líneas a la mesa', async () => {
-        const tx = seatTx();
+        const tx = seatTx({ items: [{ id: 10, quantity: 1, seat: 3 }] });
         useSeatTx(tx);
         await OrderService.setItemsSeat(41, 1, [10], null);
         expect(tx.orderItem.updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: { seat: null } }));

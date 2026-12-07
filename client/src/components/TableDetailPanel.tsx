@@ -418,13 +418,20 @@ export default function TableDetailPanel({
                                                 )}
                                             </span>
                                             <span className={styles.amount}>{formatMoney(voided ? 0 : Number(item.subtotal))}</span>
-                                            {seatMode && onChangeLineSeat && !voided && Number(item.quantity) > 0 && (
+                                            {seatMode && onChangeLineSeat && !voided && Number(item.quantity) > 0 && (() => {
+                                                // Una línea traída de otra mesa conserva su mesa de origen (lo exige revertir la consolidación):
+                                                // sus sillas se nombran con esa mesa para no confundirlas con las de esta.
+                                                const origin = item.originTableId && item.originTableId !== table?.id
+                                                    ? tableNumberById?.get(item.originTableId) ?? `Mesa #${item.originTableId}`
+                                                    : null;
+                                                // Con factura o pagos el servidor rechaza el cambio: solo se muestra la silla.
+                                                const seatLocked = Boolean(order.invoiceNumber) || order.financialStatus !== 'UNPAID';
+                                                return (
                                                 <label className={styles.seatControl}>
                                                     <span className={styles.seatTag}>
-                                                        {seatLabel(item.seat, item.originTableId && item.originTableId !== table?.id
-                                                            ? tableNumberById?.get(item.originTableId) ?? null
-                                                            : null) ?? 'Mesa'}
+                                                        {seatLabel(item.seat, origin) ?? 'Mesa'}
                                                     </span>
+                                                    {!seatLocked && (
                                                     <select
                                                         className={styles.seatSelect}
                                                         aria-label={`Cambiar silla de ${item.menuItem?.name || 'producto'}`}
@@ -437,13 +444,15 @@ export default function TableDetailPanel({
                                                         }}
                                                     >
                                                         <option value="">Cambiar silla</option>
-                                                        <option value="mesa">Mesa</option>
+                                                        <option value="mesa" disabled={item.seat == null}>Mesa</option>
                                                         {Array.from({ length: seatCount }, (_, index) => index + 1).map((seat) => (
-                                                            <option key={seat} value={seat}>{`Silla ${seat}`}</option>
+                                                            <option key={seat} value={seat} disabled={item.seat === seat}>{seatLabel(seat, origin)}</option>
                                                         ))}
                                                     </select>
+                                                    )}
                                                 </label>
-                                            )}
+                                                );
+                                            })()}
                                             {showMore && canVoidLines && onVoidLine && !voided && isVoidableOrderLine(item) && !orderLineVoidBlocker(order) && (
                                                 <Button
                                                     variant="ghost"
