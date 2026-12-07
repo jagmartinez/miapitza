@@ -54,6 +54,8 @@ import {
     type PrintableInvoiceSnapshot,
 } from '../utils/invoicePrint';
 import { getApiErrorMessage } from '../utils/apiError';
+import { useSeatAccounts } from '../hooks/useSeatAccounts';
+import { seatCountFor } from '../utils/seatAccounts';
 import { markErrorHandled, notifyError } from '../services/notify';
 
 type TablesView = 'tiles' | 'plan' | 'list';
@@ -155,6 +157,7 @@ export default function Tables() {
     // Mosaico o Lista) y sin las barras del navegador desde el primer toque.
     const tabletFullscreen = isTablet && view === 'plan';
     useBareShell(tabletFullscreen);
+    const seatAccountsEnabled = useSeatAccounts(selectedTable?.branchId ?? null);
     useAutoFullscreen(tabletFullscreen);
     const [zoneFilter, setZoneFilter] = useState<string>('ALL');
     const [openOrders, setOpenOrders] = useState<Order[] | null>(null);
@@ -644,6 +647,20 @@ export default function Tables() {
         }
     };
 
+    const handleChangeLineSeat = async (order: Order, itemIds: number[], seat: number | null) => {
+        setBusyOrderId(order.id);
+        try {
+            await ordersAPI.setItemsSeat(order.id, itemIds, seat);
+            const refreshed = await ordersAPI.getById(order.id);
+            const nextOrder = refreshed.data.data as Order;
+            setTableOrders((current) => current.map((item) => item.id === nextOrder.id ? nextOrder : item));
+        } catch (error) {
+            showError(extractApiError(error, 'No se pudo cambiar la silla.'));
+        } finally {
+            setBusyOrderId(null);
+        }
+    };
+
     const handleReversePreInvoice = async (order: Order, reason: string): Promise<boolean> => {
         if (!canIssueInvoice) {
             showWarning('Tu rol no puede revertir prefacturas.');
@@ -1022,6 +1039,10 @@ export default function Tables() {
         ? tables.find((table) => table.id === selectedTable.id) ?? selectedTable
         : null;
     const selectedMeta = liveSelectedTable ? tableMeta?.get(liveSelectedTable.id) : undefined;
+    // Cuentas por silla en el panel: sillas de la mesa (o del grupo) y números de mesa para "M2 · Silla 2".
+    const seatPanelCount = liveSelectedTable ? seatCountFor(liveSelectedTable, liveSelectedTable.activeTableGroup, tables) : 1;
+    const seatPanelMode = seatAccountsEnabled && seatPanelCount > 1;
+    const tableNumberById = new Map(tables.map((table) => [table.id, table.number]));
     const viewOptions = [
         { value: 'tiles' as const, label: 'Mesas', icon: LayoutGrid },
         { value: 'plan' as const, label: 'Plano', icon: MapIcon },
@@ -1316,6 +1337,10 @@ export default function Tables() {
                                     if (selectedTable) void loadActiveConsolidation(selectedTable.id);
                                 }}
                                 onReverseConsolidation={handleReverseConsolidation}
+                                seatMode={seatPanelMode}
+                                seatCount={seatPanelCount}
+                                tableNumberById={tableNumberById}
+                                onChangeLineSeat={(order, itemIds, seat) => void handleChangeLineSeat(order, itemIds, seat)}
                                 extraActions={liveSelectedTable && canEditTable ? (
                                     <Button variant="ghost" icon={Pencil} onClick={() => handleOpenSidebar(liveSelectedTable)}>Editar mesa</Button>
                                 ) : undefined}

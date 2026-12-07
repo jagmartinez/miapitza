@@ -31,3 +31,15 @@ describe('Silla en cocina', () => {
         expect(modal).toContain('seatLabel(item.seat)');
     });
 });
+
+describe('Cambiar silla de productos enviados', () => {
+    it('el panel de mesa ofrece "Cambiar silla" solo con cuentas por silla', () => {
+        const panel = read('../components/TableDetailPanel.tsx');
+        expect(panel).toContain('seatMode && onChangeLineSeat && !voided && Number(item.quantity) > 0');
+        expect(panel).toContain('aria-label={`Cambiar silla de ${item.menuItem?.name');
+        const tables = read('../pages/Tables.tsx');
+        expect(tables).toContain('ordersAPI.setItemsSeat(order.id, itemIds, seat)');
+        expect(tables).toContain('tableNumberById={tableNumberById}');
+        expect(read('../services/api.ts')).toContain("api.patch(`/orders/${orderId}/items/seat`, { itemIds, seat })");
+    });
+});

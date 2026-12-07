@@ -243,3 +243,29 @@
 
 .loadingState p { margin: 0; }
 .invoiceSelector { min-width: 0; }
+
+.seatControl {
+  grid-column: 2 / -1;
+  display: flex;
+  align-items: center;
+  gap: var(--ui-space-2);
+  font-size: var(--ui-text-sm, 0.8rem);
+}
+
+.seatTag {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--ui-primary-soft, var(--ui-border));
+  color: var(--ui-text);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.seatSelect {
+  min-height: 32px;
+  padding: 0 6px;
+  border: 1px solid var(--ui-border);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+}

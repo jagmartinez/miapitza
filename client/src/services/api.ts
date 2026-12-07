@@ -495,6 +495,10 @@ export const ordersAPI = {
     ) =>
         api.post(`/orders/${orderId}/items`, data, { offlineMeta, ...idempotencyHeaders(idempotencyKey) }),
 
+    /** Cuentas por silla: mueve líneas ya enviadas a una silla (null = la mesa). Solo sin pagos. */
+    setItemsSeat: (orderId: number, itemIds: number[], seat: number | null) =>
+        api.patch(`/orders/${orderId}/items/seat`, { itemIds, seat }),
+
     removeItem: (itemId: number) =>
         api.delete(`/orders/items/${itemId}`),
 

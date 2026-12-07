@@ -9,6 +9,7 @@ import { getOrderStatusLabel } from '../utils/orderStatus';
 import { tableTileState, type TableTileKey } from '../utils/tableTileState';
 import { useCurrency } from '../hooks/useCurrency';
 import { useConfirmDialog } from '../context/ConfirmContext';
+import { seatLabel } from '../utils/seatLabel';
 import styles from './TableDetailPanel.module.css';
 
 const TILE_TONE: Record<TableTileKey, Tone> = {
@@ -58,6 +59,11 @@ interface TableDetailPanelProps {
     onReverseConsolidation: (reason: string) => Promise<boolean>;
     /** Acciones administrativas de la mesa (editar), dentro de "Más". */
     extraActions?: ReactNode;
+    /** Cuentas por silla: muestra la silla de cada línea y permite cambiarla. */
+    seatMode?: boolean;
+    seatCount?: number;
+    tableNumberById?: Map<number, string>;
+    onChangeLineSeat?: (order: Order, itemIds: number[], seat: number | null) => void;
 }
 
 /**
@@ -99,6 +105,10 @@ export default function TableDetailPanel({
     onRetryConsolidationLookup,
     onReverseConsolidation,
     extraActions,
+    seatMode = false,
+    seatCount = 1,
+    tableNumberById,
+    onChangeLineSeat,
 }: TableDetailPanelProps) {
     const { formatMoney } = useCurrency();
     const { confirm } = useConfirmDialog();
@@ -408,6 +418,32 @@ export default function TableDetailPanel({
                                                 )}
                                             </span>
                                             <span className={styles.amount}>{formatMoney(voided ? 0 : Number(item.subtotal))}</span>
+                                            {seatMode && onChangeLineSeat && !voided && Number(item.quantity) > 0 && (
+                                                <label className={styles.seatControl}>
+                                                    <span className={styles.seatTag}>
+                                                        {seatLabel(item.seat, item.originTableId && item.originTableId !== table?.id
+                                                            ? tableNumberById?.get(item.originTableId) ?? null
+                                                            : null) ?? 'Mesa'}
+                                                    </span>
+                                                    <select
+                                                        className={styles.seatSelect}
+                                                        aria-label={`Cambiar silla de ${item.menuItem?.name || 'producto'}`}
+                                                        value=""
+                                                        disabled={busyOrderId === order.id}
+                                                        onChange={(event) => {
+                                                            const next = event.target.value;
+                                                            if (!next) return;
+                                                            onChangeLineSeat(order, [item.id], next === 'mesa' ? null : Number(next));
+                                                        }}
+                                                    >
+                                                        <option value="">Cambiar silla</option>
+                                                        <option value="mesa">Mesa</option>
+                                                        {Array.from({ length: seatCount }, (_, index) => index + 1).map((seat) => (
+                                                            <option key={seat} value={seat}>{`Silla ${seat}`}</option>
+                                                        ))}
+                                                    </select>
+                                                </label>
+                                            )}
                                             {showMore && canVoidLines && onVoidLine && !voided && isVoidableOrderLine(item) && !orderLineVoidBlocker(order) && (
                                                 <Button
                                                     variant="ghost"
