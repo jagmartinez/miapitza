@@ -42,7 +42,7 @@ describe('Silla por línea (OrderItem.seat)', () => {
 });
 
 describe('OrderService.setItemsSeat', () => {
-    type Opts = { status?: string; financialStatus?: string; payments?: unknown[]; items?: Array<{ id: number; quantity: number }>; plan?: boolean };
+    type Opts = { status?: string; financialStatus?: string; invoiceNumber?: string | null; splitInvoices?: unknown[]; payments?: unknown[]; items?: Array<{ id: number; quantity: number }>; plan?: boolean };
     function seatTx(opts: Opts = {}) {
         return {
             $queryRaw: jest.fn(async () => []),
@@ -50,6 +50,8 @@ describe('OrderService.setItemsSeat', () => {
                 findFirst: jest.fn(async () => ({
                     id: 41, status: opts.status ?? 'IN_PREPARATION', financialStatus: opts.financialStatus ?? 'UNPAID',
                     payments: opts.payments ?? [],
+                    invoiceNumber: opts.invoiceNumber ?? null,
+                    splitInvoices: opts.splitInvoices ?? [],
                 })),
             },
             orderItem: {
@@ -90,6 +92,16 @@ describe('OrderService.setItemsSeat', () => {
         });
     });
 
+    it('rechaza con 409 una orden ya facturada (factura única o por comensal)', async () => {
+        for (const opts of [{ invoiceNumber: 'F-000123' }, { splitInvoices: [{ id: 7 }] }]) {
+            useSeatTx(seatTx(opts));
+            await expect(OrderService.setItemsSeat(41, 1, [10], 2)).rejects.toMatchObject({
+                statusCode: 409, message: 'La orden ya está facturada: la silla no se puede cambiar',
+            });
+            jest.restoreAllMocks();
+        }
+    });
+
     it('rechaza con 409 una orden cerrada', async () => {
         useSeatTx(seatTx({ financialStatus: 'PAID' }));
         await expect(OrderService.setItemsSeat(41, 1, [10], 2)).rejects.toMatchObject({
@@ -116,5 +128,11 @@ describe('OrderService.setItemsSeat', () => {
         expect(read('../../routes/order.routes.ts')).toContain("router.patch('/:id/items/seat'");
         const def = SETTINGS_REGISTRY.find((d) => d.key === 'tables.seatAccounts');
         expect(def).toMatchObject({ type: 'boolean', default: 'false', group: 'ventas', section: 'propinas', label: 'Cuentas por silla', branchable: true });
+    });
+});
+
+describe('Comanda con silla', () => {
+    it('los datos de la comanda llevan la silla de cada línea', () => {
+        expect(read('../../services/ticket-printing.service.ts')).toContain('seat: item.seat ?? null,');
     });
 });

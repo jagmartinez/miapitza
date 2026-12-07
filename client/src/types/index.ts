@@ -337,6 +337,10 @@ export interface OrderItem {
   price: number;
   subtotal: number;
   notes?: string;
+  /** Cuentas por silla: null = de la mesa. */
+  seat?: number | null;
+  /** Mesa de la que vino la línea por traslado o unión (null = de esta mesa). */
+  originTableId?: number | null;
   status: 'PENDING' | 'IN_PROGRESS' | 'DONE';
   sentAt?: string;
   startedAt?: string;

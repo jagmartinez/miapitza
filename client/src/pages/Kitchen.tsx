@@ -25,6 +25,7 @@ import type { Order, OrderItem } from '../types';
 import { getKdsTimeClass, getKdsWaitMinutes, getKitchenReceivedAt, summarizeKds } from '../utils/kdsTiming';
 import { getApiErrorMessage } from '../utils/apiError';
 import { notifyError } from '../services/notify';
+import { seatLabel } from '../utils/seatLabel';
 
 const KITCHEN_HISTORY_LIMIT = 500;
 
@@ -600,7 +601,7 @@ export default function Kitchen({ displayMode = false }: { displayMode?: boolean
                             );
                         }
                         const modifiers = (item.modifiers ?? []).map((mod) => mod.name).filter(Boolean).join(' · ');
-                        const detail = [modifiers, item.notes].filter(Boolean).join(' · ');
+                        const detail = [seatLabel(item.seat), modifiers, item.notes].filter(Boolean).join(' · ');
                         return (
                             <div key={item.id} className="kds-ticket__item" data-status={item.status.toLowerCase()}>
                                 <strong className="kds-ticket__qty">{item.quantity}</strong>
@@ -853,7 +854,7 @@ export default function Kitchen({ displayMode = false }: { displayMode?: boolean
                                             <span className="kitchen-detail__qty">{item.quantity}×</span>
                                             <span className="kitchen-detail__name">
                                                 <strong>{item.menuItem?.name || 'Producto'}</strong>
-                                                {item.notes && <small>{item.notes}</small>}
+                                                {(seatLabel(item.seat) || item.notes) && <small>{[seatLabel(item.seat), item.notes].filter(Boolean).join(' · ')}</small>}
                                             </span>
                                             <span className="kitchen-detail__actions">
                                                 <Badge tone={stateTone}>

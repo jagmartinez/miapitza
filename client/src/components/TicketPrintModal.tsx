@@ -6,6 +6,7 @@ import { escapeHtml } from '../utils/escapeHtml';
 import { resolveAssetUrl } from '../utils/assets';
 import '../index.css';
 import './TicketPrintModal.css';
+import { seatLabel } from '../utils/seatLabel';
 
 interface CustomerTicketData {
   header: {
@@ -53,6 +54,7 @@ interface KitchenTicketData {
     name: string;
     modifiers: string[];
     notes?: string;
+    seat?: number | null;
   }>;
   notes?: string;
 }
@@ -307,6 +309,7 @@ const TicketPrintModal: React.FC<TicketPrintModalProps> = ({
       ${td.items.map((item) => `
         <div style="margin: 10px 0;">
           <div class="bold" style="font-size: 14px;">${e(item.quantity)}x ${e(item.name)}</div>
+          ${seatLabel(item.seat) ? `<div style="padding-left: 10px; margin-top: 3px; font-weight: bold;">${e(seatLabel(item.seat))}</div>` : ''}
           ${item.modifiers.length > 0 ? `
             <div style="padding-left: 10px; margin-top: 3px;">
               ${item.modifiers.map((mod) => `<div>+ ${e(mod)}</div>`).join('')}

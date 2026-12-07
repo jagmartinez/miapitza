@@ -204,7 +204,8 @@ export class TicketPrintingService {
                 quantity: item.quantity,
                 name: item.menuItem.name,
                 modifiers: item.modifiers?.map((m) => m.name) || [],
-                notes: item.notes || ''
+                notes: item.notes || '',
+                seat: item.seat ?? null,
             })),
             notes: order.customerName ? `Cliente: ${order.customerName}` : ''
         };

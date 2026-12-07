@@ -1279,7 +1279,11 @@ export class OrderService {
             await tx.$queryRaw`SELECT id FROM \`Order\` WHERE id = ${orderId} AND companyId = ${companyId} FOR UPDATE`;
             const order = await tx.order.findFirst({
                 where: { id: orderId, companyId },
-                select: { id: true, status: true, financialStatus: true, payments: { where: { status: 'ACTIVE' }, select: { id: true } } }
+                select: {
+                    id: true, status: true, financialStatus: true, invoiceNumber: true,
+                    payments: { where: { status: 'ACTIVE' }, select: { id: true } },
+                    splitInvoices: { where: { fiscalStatus: { not: 'CANCELLED' } }, select: { id: true }, take: 1 }
+                }
             });
             if (!order) throw new SeatChangeError('Orden no encontrada', 404);
             if (order.status === 'CANCELLED' || order.financialStatus === 'PAID') {
@@ -1287,6 +1291,10 @@ export class OrderService {
             }
             if (order.payments.length > 0) {
                 throw new SeatChangeError('La orden ya tiene pagos: la silla no se puede cambiar', 409);
+            }
+            // Con factura emitida (única o por comensal) el plan de división ya respalda documentos fiscales.
+            if (order.invoiceNumber || order.splitInvoices.length > 0) {
+                throw new SeatChangeError('La orden ya está facturada: la silla no se puede cambiar', 409);
             }
             const lines = await tx.orderItem.findMany({
                 where: { id: { in: ids }, orderId },
