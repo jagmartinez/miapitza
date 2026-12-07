@@ -66,6 +66,7 @@ export const SETTINGS_REGISTRY: readonly SettingDef[] = [
     // Propinas y cobro
     D({ key: 'tipEnabled', type: 'boolean', default: 'false', group: 'ventas', section: 'propinas', label: 'Propina sugerida', description: 'Agrega la propina sugerida a la cuenta.', branchable: true }),
     D({ key: 'tipRate', type: 'number', default: '0', group: 'ventas', section: 'propinas', label: 'Porcentaje de propina', description: 'Porcentaje sobre el subtotal.', min: 0, max: 100, suffix: '%', branchable: true }),
+    D({ key: 'tables.seatAccounts', type: 'boolean', default: 'false', group: 'ventas', section: 'propinas', label: 'Cuentas por silla', description: 'El mesero anota la silla de cada producto y el cobro puede separarse por silla.', branchable: true }),
     D({ key: 'pos.priceIncludesTax', type: 'boolean', default: 'true', group: 'ventas', section: 'propinas', label: 'Precios incluyen impuesto', description: 'Los precios del menú ya traen el impuesto.' }),
     D({ key: 'pos.cashRounding', type: 'enum', default: 'none', group: 'ventas', section: 'propinas', label: 'Redondeo en efectivo', description: 'Redondeo del total pagado en efectivo.', options: [{ value: 'none', label: 'Sin redondeo' }, { value: '0.50', label: 'A 0.50' }, { value: '1.00', label: 'A 1.00' }] }),
     D({ key: 'enablePromotions', type: 'boolean', default: 'false', group: 'ventas', section: 'propinas', label: 'Sistema de promociones', description: 'Aplica las promociones vigentes en el POS.' }),

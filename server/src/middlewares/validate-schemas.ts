@@ -64,6 +64,18 @@ export const updateOrderItem: ValidationSchema = {
     },
 };
 
+export const setOrderItemsSeat: ValidationSchema = {
+    params: { id: { type: 'number', required: true, min: 1 } },
+    body: {
+        itemIds: {
+            type: 'array', required: true, min: 1, max: 200,
+            items: { type: 'number', required: true, min: 1, integer: true },
+        },
+        // null = de la mesa; el servicio valida el rango con el mismo mensaje.
+        seat: { type: 'number', min: 1, max: 50, integer: true },
+    },
+};
+
 export const updateOrderGuests: ValidationSchema = {
     params: { id: { type: 'number', required: true, min: 1 } },
     body: {

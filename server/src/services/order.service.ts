@@ -100,6 +100,14 @@ type KitchenBatchOrderRow = Prisma.KitchenBatchGetPayload<{
     include: typeof kitchenBatchOrderInclude;
 }>;
 
+/** Error de cambio de silla con su código HTTP (400, 404 o 409). */
+export class SeatChangeError extends Error {
+    constructor(message: string, readonly statusCode: number) {
+        super(message);
+        this.name = 'SeatChangeError';
+    }
+}
+
 export class OrderService {
     private static assertMenuItemSellable(menuItem: {
         name: string;
@@ -1234,7 +1242,6 @@ export class OrderService {
         });
     }
 
-    /** Party size must be a whole number between 1 and 99. */
     /** Silla de una línea: null/undefined = de la mesa; si no, entero de 1 a 50. */
     static assertSeat(value: unknown): number | null {
         if (value === undefined || value === null) return null;
@@ -1244,11 +1251,54 @@ export class OrderService {
         return value;
     }
 
+    /** Party size must be a whole number between 1 and 99. */
     private static assertGuests(value: unknown): number {
         if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 99) {
             throw new Error('El número de personas debe ser un entero entre 1 y 99');
         }
         return value;
+    }
+
+    /**
+     * PATCH /orders/:id/items/seat - cuentas por silla: mueve líneas (enviadas o no) a una silla o a la mesa.
+     * Solo cambia a quién se cobra (no toca cocina ni inventario). Se bloquea con pagos activos; un plan de
+     * división guardado se borra para que no quede viejo.
+     */
+    static async setItemsSeat(orderId: number, companyId: number, itemIds: number[], seat: number | null): Promise<Array<{ id: number; seat: number | null }>> {
+        let value: number | null;
+        try {
+            value = this.assertSeat(seat);
+        } catch (error) {
+            throw new SeatChangeError(error instanceof Error ? error.message : 'Silla inválida', 400);
+        }
+        const ids = Array.from(new Set(itemIds));
+        if (ids.length === 0 || ids.some((id) => !Number.isInteger(id) || id <= 0)) {
+            throw new SeatChangeError('Producto no válido para esta orden', 400);
+        }
+        return await prisma.$transaction(async (tx) => {
+            await tx.$queryRaw`SELECT id FROM \`Order\` WHERE id = ${orderId} AND companyId = ${companyId} FOR UPDATE`;
+            const order = await tx.order.findFirst({
+                where: { id: orderId, companyId },
+                select: { id: true, status: true, financialStatus: true, payments: { where: { status: 'ACTIVE' }, select: { id: true } } }
+            });
+            if (!order) throw new SeatChangeError('Orden no encontrada', 404);
+            if (order.status === 'CANCELLED' || order.financialStatus === 'PAID') {
+                throw new SeatChangeError('No se puede cambiar la silla de una orden cerrada', 409);
+            }
+            if (order.payments.length > 0) {
+                throw new SeatChangeError('La orden ya tiene pagos: la silla no se puede cambiar', 409);
+            }
+            const lines = await tx.orderItem.findMany({
+                where: { id: { in: ids }, orderId },
+                select: { id: true, quantity: true }
+            });
+            if (lines.length !== ids.length || lines.some((line) => line.quantity <= 0)) {
+                throw new SeatChangeError('Producto no válido para esta orden', 400);
+            }
+            await tx.orderItem.updateMany({ where: { id: { in: ids }, orderId }, data: { seat: value } });
+            await tx.orderSplitPlan.deleteMany({ where: { orderId } });
+            return ids.map((id) => ({ id, seat: value }));
+        });
     }
 
     /** PATCH /orders/:id/guests - party size of an open account. */

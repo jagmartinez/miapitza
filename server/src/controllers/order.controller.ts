@@ -1,5 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
-import { OrderService } from '../services/order.service';
+import { OrderService, SeatChangeError } from '../services/order.service';
 import { WebSocketService } from '../services/websocket.service';
 import { resolveBranchScope, assertBranchAccess, BranchScopeError } from '../utils/branch-scope';
 import { parseQueryDateFrom, parseQueryDateTo } from '../utils/date-range';
@@ -320,6 +320,23 @@ export class OrderController {
         } catch (error) {
             if (error instanceof BranchScopeError) return next(error);
             next({ statusCode: 400, message: error instanceof Error ? error.message : 'Error desconocido' });
+        }
+    }
+
+    /** PATCH /orders/:id/items/seat - cuentas por silla: cambia la silla de líneas de la orden. */
+    static async setItemsSeat(req: Request, res: Response, next: NextFunction) {
+        try {
+            const orderId = Number(req.params.id);
+            const companyId = req.user!.companyId;
+            await OrderController.assertOrderBranch(req, orderId);
+            const seat = req.body?.seat === undefined ? null : req.body.seat;
+            const data = await OrderService.setItemsSeat(orderId, companyId, req.body?.itemIds, seat);
+            await OrderController.emitOrderUpdate(orderId, 'SEAT_CHANGED', companyId);
+            res.json({ success: true, message: 'Silla actualizada', data });
+        } catch (error) {
+            if (error instanceof BranchScopeError) return next(error);
+            const statusCode = error instanceof SeatChangeError ? error.statusCode : 400;
+            next({ statusCode, message: error instanceof Error ? error.message : 'Error desconocido' });
         }
     }
 

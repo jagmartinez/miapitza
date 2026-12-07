@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it } from '@jest/globals';
+import { afterEach, describe, expect, it, jest } from '@jest/globals';
+import prisma from '../../utils/prisma';
+import { SETTINGS_REGISTRY } from '../../constants/settings-registry';
 import { OrderService } from '../../services/order.service';
 
 const read = (rel: string) => fs.readFileSync(path.resolve(__dirname, rel), 'utf8').replace(/\r\n/g, '\n');
@@ -36,5 +38,83 @@ describe('Silla por línea (OrderItem.seat)', () => {
         const service = read('../../services/table-account.service.ts');
         expect(service).toContain('originTableId: item.originTableId ?? sourceTableId,\n                            seat: item.seat,');
         expect(service).toMatch(/notes: true,\s*\n\s*seat: true,/);
+    });
+});
+
+describe('OrderService.setItemsSeat', () => {
+    type Opts = { status?: string; financialStatus?: string; payments?: unknown[]; items?: Array<{ id: number; quantity: number }>; plan?: boolean };
+    function seatTx(opts: Opts = {}) {
+        return {
+            $queryRaw: jest.fn(async () => []),
+            order: {
+                findFirst: jest.fn(async () => ({
+                    id: 41, status: opts.status ?? 'IN_PREPARATION', financialStatus: opts.financialStatus ?? 'UNPAID',
+                    payments: opts.payments ?? [],
+                })),
+            },
+            orderItem: {
+                findMany: jest.fn(async (args: { where: { id: { in: number[] } } }) => (opts.items ?? [{ id: 10, quantity: 2 }, { id: 11, quantity: 1 }])
+                    .filter((line) => args.where.id.in.includes(line.id))),
+                updateMany: jest.fn(async (_args: unknown) => ({ count: 2 })),
+            },
+            orderSplitPlan: { deleteMany: jest.fn(async (_args: unknown) => ({ count: opts.plan ? 1 : 0 })) },
+        };
+    }
+    function useSeatTx(tx: ReturnType<typeof seatTx>) {
+        jest.spyOn(prisma, '$transaction').mockImplementation(
+            (async (callback: (db: typeof tx) => unknown) => callback(tx)) as never
+        );
+    }
+    afterEach(() => { jest.restoreAllMocks(); });
+
+    it('cambia la silla de las líneas y borra un plan de división sin pagos', async () => {
+        const tx = seatTx({ plan: true });
+        useSeatTx(tx);
+        const result = await OrderService.setItemsSeat(41, 1, [10, 11], 2);
+        expect(tx.orderItem.updateMany).toHaveBeenCalledWith({ where: { id: { in: [10, 11] }, orderId: 41 }, data: { seat: 2 } });
+        expect(tx.orderSplitPlan.deleteMany).toHaveBeenCalledWith({ where: { orderId: 41 } });
+        expect(result).toEqual([{ id: 10, seat: 2 }, { id: 11, seat: 2 }]);
+    });
+
+    it('null devuelve las líneas a la mesa', async () => {
+        const tx = seatTx();
+        useSeatTx(tx);
+        await OrderService.setItemsSeat(41, 1, [10], null);
+        expect(tx.orderItem.updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: { seat: null } }));
+    });
+
+    it('rechaza con 409 si la orden ya tiene pagos', async () => {
+        useSeatTx(seatTx({ payments: [{ id: 1 }] }));
+        await expect(OrderService.setItemsSeat(41, 1, [10], 2)).rejects.toMatchObject({
+            statusCode: 409, message: 'La orden ya tiene pagos: la silla no se puede cambiar',
+        });
+    });
+
+    it('rechaza con 409 una orden cerrada', async () => {
+        useSeatTx(seatTx({ financialStatus: 'PAID' }));
+        await expect(OrderService.setItemsSeat(41, 1, [10], 2)).rejects.toMatchObject({
+            statusCode: 409, message: 'No se puede cambiar la silla de una orden cerrada',
+        });
+    });
+
+    it('rechaza con 400 líneas de otra orden o anuladas', async () => {
+        useSeatTx(seatTx({ items: [{ id: 10, quantity: 0 }] }));
+        await expect(OrderService.setItemsSeat(41, 1, [10, 99], 2)).rejects.toMatchObject({
+            statusCode: 400, message: 'Producto no válido para esta orden',
+        });
+    });
+
+    it('rechaza con 404 una orden inexistente y 400 una silla inválida', async () => {
+        const tx = seatTx();
+        tx.order.findFirst = jest.fn(async () => null) as never;
+        useSeatTx(tx);
+        await expect(OrderService.setItemsSeat(41, 1, [10], 2)).rejects.toMatchObject({ statusCode: 404 });
+        await expect(OrderService.setItemsSeat(41, 1, [10], 0)).rejects.toMatchObject({ statusCode: 400 });
+    });
+
+    it('expone la ruta y el ajuste por sucursal', () => {
+        expect(read('../../routes/order.routes.ts')).toContain("router.patch('/:id/items/seat'");
+        const def = SETTINGS_REGISTRY.find((d) => d.key === 'tables.seatAccounts');
+        expect(def).toMatchObject({ type: 'boolean', default: 'false', group: 'ventas', section: 'propinas', label: 'Cuentas por silla', branchable: true });
     });
 });
