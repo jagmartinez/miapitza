@@ -69,8 +69,10 @@ describe('computeFitZoom', () => {
         expect(computeFitZoom({ availableWidth: 500, availableHeight: 1000, boundsWidth: 1000, boundsHeight: 500, rotation: 90, fitWholePlan: true })).toBe(1);
     });
 
-    it('limita entre 0.5 y 1.15', () => {
-        expect(computeFitZoom({ ...base, availableWidth: 100, availableHeight: 100, fitWholePlan: true })).toBe(0.5);
+    it('limita entre 0.35 (tablet) o 0.5 y 1.15', () => {
+        expect(computeFitZoom({ ...base, availableWidth: 100, availableHeight: 100, fitWholePlan: true })).toBe(0.35);
+        expect(computeFitZoom({ ...base, availableWidth: 100, availableHeight: 100, fitWholePlan: false })).toBe(0.5);
+        expect(computeFitZoom({ ...base, availableWidth: 400, availableHeight: 400, fitWholePlan: true })).toBe(0.4);
         expect(computeFitZoom({ ...base, availableWidth: 5000, availableHeight: 5000, fitWholePlan: true })).toBe(1.15);
     });
 

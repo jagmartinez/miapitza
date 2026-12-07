@@ -3,6 +3,8 @@ export type PlanRotation = 0 | 90 | 180 | 270;
 
 const ROTATIONS: PlanRotation[] = [0, 90, 180, 270];
 export const FIT_MIN_ZOOM = 0.5;
+/** En tablet el plano completo manda: se permite alejar más (igual que el zoom manual mínimo). */
+export const FIT_MIN_ZOOM_WHOLE_PLAN = 0.35;
 export const FIT_MAX_ZOOM = 1.15;
 
 const rotationKey = (branchId: number) => `tables.plan.rotation.${branchId}`;
@@ -74,6 +76,6 @@ export function computeFitZoom({
     const fitHeight = availableHeight / (swap ? boundsWidth : boundsHeight);
     // Fuera de tablet se prioriza el ancho (ningún salón oculto) sin encoger las mesas de más; en tablet entra todo el plano.
     const next = fitWholePlan ? Math.min(fitWidth, fitHeight) : Math.min(fitWidth, Math.max(fitHeight, fitWidth * 0.75));
-    const clamped = Math.min(FIT_MAX_ZOOM, Math.max(FIT_MIN_ZOOM, next));
+    const clamped = Math.min(FIT_MAX_ZOOM, Math.max(fitWholePlan ? FIT_MIN_ZOOM_WHOLE_PLAN : FIT_MIN_ZOOM, next));
     return Math.round(clamped * 100) / 100;
 }
