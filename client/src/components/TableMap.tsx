@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Armchair, CopyPlus, LayoutDashboard, Link2, Lock, Maximize2, Plus, RotateCw, Save, Scan, Shapes, Trash2, Unlock, ZoomIn, ZoomOut } from 'lucide-react';
+import { computeFitZoom, loadPlanRotation, nextRotation, rotatedFrame, savePlanRotation, type PlanRotation } from './tableMapView';
 import type { FloorArea, FloorAreaKind, FloorAreaShape, Table, TableFloorPlan } from '../types';
 import { AppSelect, Button, Field, IconButton, Input, SegmentedControl, formatMoney, formatNumber } from '@/ui';
 import { getChairPlacements } from './tableChairLayout';
@@ -46,8 +47,12 @@ interface TableMapProps {
     themeControl?: ReactNode;
     /** Título y selector de vista de la página: el plano ocupa la pantalla y su barra hace de encabezado. */
     heading?: ReactNode;
-    /** Acciones de página (históricos, avisos de cocina, orden para llevar) al final de la barra del plano. */
+    /** Acciones de página secundarias (históricos, avisos de cocina); en la barra compacta pasan a "Más". */
     extraActions?: ReactNode;
+    /** Acción de página principal (orden para llevar): siempre visible al final de la barra. */
+    primaryAction?: ReactNode;
+    /** Tablet: el ajuste muestra el plano completo y se puede girar la vista. */
+    touchLayout?: boolean;
     /** Minutos abiertos y consumo por mesa; amount null = N/D. Si se omite, no se muestra. */
     tableMeta?: Map<number, { minutes: number; amount: number | null }>;
     /** Las órdenes no se pudieron cargar: minutos y consumo se muestran como N/D. */
@@ -96,8 +101,6 @@ type SelectOption<T extends string = string> = { value: T; label: string };
 const FALLBACK_COLUMNS = 5;
 const MIN_ZOOM = 0.35;
 const MAX_ZOOM = 1.8;
-const FIT_MAX_ZOOM = 1.15;
-const FIT_MIN_ZOOM = 0.5;
 const FIT_PADDING = 24;
 const FALLBACK_X_GAP = 165;
 const FALLBACK_Y_GAP = 125;
@@ -185,7 +188,9 @@ export default function TableMap({
     branchControl,
     themeControl,
     heading,
-    extraActions
+    extraActions,
+    primaryAction,
+    touchLayout = false
 }: TableMapProps) {
     const createDraft = () => {
         const nextAreas = plan.areas.length ? plan.areas.map(normalizeArea) : [newArea(0)];
@@ -204,11 +209,14 @@ export default function TableMap({
     // Ajuste automático: el plano se escala al espacio visible (se recalcula al redimensionar o abrir el panel de mesa)
     // hasta que el usuario elige un zoom manual; "Ajustar a la pantalla" lo reactiva.
     const [autoFit, setAutoFit] = useState(true);
+    // Giro de la vista (solo tablet): por tablet y sucursal, no cambia el plano guardado.
+    const [rotation, setRotation] = useState<PlanRotation>(() => loadPlanRotation(plan.branchId));
     const [dirty, setDirty] = useState(false);
     const [selection, setSelection] = useState<Selection | null>(null);
     const [deletedAreaIds, setDeletedAreaIds] = useState<number[]>([]);
     const [focusedAreaKey, setFocusedAreaKey] = useState(() => initial.areas[0] ? areaKey(initial.areas[0]) : '');
     const viewportRef = useRef<HTMLDivElement>(null);
+    const viewRotation: PlanRotation = editing || !touchLayout ? 0 : rotation;
     const interactionRef = useRef<Interaction | null>(null);
     const canvasResizeRef = useRef<CanvasResize | null>(null);
     const dirtyRef = useRef(dirty);
@@ -227,6 +235,10 @@ export default function TableMap({
         setSelection(null);
         setDirty(false);
     }, [plan]);
+
+    useEffect(() => {
+        setRotation(loadPlanRotation(plan.branchId));
+    }, [plan.branchId]);
 
     useEffect(() => {
         const warn = (event: BeforeUnloadEvent) => {
@@ -415,6 +427,12 @@ export default function TableMap({
         };
     }, [areas, layout, canvasWidth, canvasHeight]);
     const contentBoundsRef = useRef(contentBounds);
+    // Sin giro se conserva el lienzo completo; girado, el marco se ajusta a la extensión real del contenido.
+    const frame = viewRotation === 0
+        ? { outerWidth: canvasWidth * zoom, outerHeight: canvasHeight * zoom, transform: `scale(${zoom})` }
+        : rotatedFrame(viewRotation, contentBounds.width, contentBounds.height, zoom);
+    const scaleWidth = viewRotation === 0 ? canvasWidth : contentBounds.width;
+    const scaleHeight = viewRotation === 0 ? canvasHeight : contentBounds.height;
     contentBoundsRef.current = contentBounds;
 
     const fitToViewport = useCallback(() => {
@@ -425,14 +443,13 @@ export default function TableMap({
         const availableHeight = viewport.offsetHeight - FIT_PADDING;
         if (availableWidth <= 0 || availableHeight <= 0) return;
         const bounds = contentBoundsRef.current;
-        const fitWidth = availableWidth / bounds.width;
-        const fitHeight = availableHeight / bounds.height;
-        // Prioriza que entre todo el ancho (ningún salón oculto tras el panel); el alto solo reduce un poco más
-        // para no encoger las mesas por debajo de un objetivo táctil razonable.
-        const next = Math.min(fitWidth, Math.max(fitHeight, fitWidth * 0.75));
-        const clamped = Math.min(FIT_MAX_ZOOM, Math.max(FIT_MIN_ZOOM, next));
-        setZoom(Math.round(clamped * 100) / 100);
-    }, []);
+        const next = computeFitZoom({
+            availableWidth, availableHeight,
+            boundsWidth: bounds.width, boundsHeight: bounds.height,
+            rotation: viewRotation, fitWholePlan: touchLayout,
+        });
+        if (next !== null) setZoom(next);
+    }, [viewRotation, touchLayout]);
 
     // Recalcula el ajuste cuando cambia el tamaño del lienzo visible (abrir/cerrar el panel de mesa, ventana, riel).
     // En edición no se reajusta para que arrastrar elementos no cambie la escala bajo el puntero.
@@ -457,6 +474,14 @@ export default function TableMap({
     const zoomBy = (delta: number) => {
         setAutoFit(false);
         setZoom((value) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round((value + delta) * 100) / 100)));
+    };
+
+    const rotateView = () => {
+        const next = nextRotation(rotation);
+        setRotation(next);
+        savePlanRotation(plan.branchId, next);
+        setAutoFit(true);
+        viewportRef.current?.scrollTo?.({ left: 0, top: 0 });
     };
 
     const fitNow = () => {
@@ -572,6 +597,7 @@ export default function TableMap({
                         <output aria-label="Nivel de zoom">{formatNumber(zoom * 100, 0)}%</output>
                         <IconButton size="sm" icon={ZoomIn} label="Acercar plano" tooltip="Acercar" onClick={() => zoomBy(0.1)} />
                         <IconButton size="sm" icon={Scan} label="Ajustar plano a la pantalla" tooltip="Ajustar a la pantalla" aria-pressed={autoFit} onClick={fitNow} />
+                        {touchLayout && !editing && <IconButton size="sm" icon={RotateCw} label={`Girar plano (ahora ${viewRotation}°)`} tooltip="Girar 90°" onClick={rotateView} />}
                     </div>
                     {editing && <Button variant="secondary" icon={CopyPlus} className={styles.touch} onClick={addArea}>Agregar salón</Button>}
                     {canEdit && <Button variant="secondary" icon={editing ? Unlock : Lock} className={styles.touch} onClick={toggleEditing}>{editing ? 'Salir' : 'Editar plano'}</Button>}
@@ -579,6 +605,7 @@ export default function TableMap({
                     {!editing && onCreateTable && <Button variant="secondary" icon={Plus} className={styles.touch} onClick={onCreateTable}>Nueva mesa</Button>}
                     {!editing && onReturnToAdministration && <Button variant="secondary" icon={LayoutDashboard} className={styles.touch} onClick={onReturnToAdministration}>Administración</Button>}
                     {!editing && extraActions}
+                    {!editing && primaryAction}
                 </div>
             </div>
 
@@ -593,8 +620,10 @@ export default function TableMap({
 
             <div className="table-map-workspace">
                 <div ref={viewportRef} className="table-map-viewport">
-                    <div className="table-map-canvas" style={{ width: canvasWidth * zoom, height: canvasHeight * zoom }}>
-                        <div className="table-map-scale" style={{ width: canvasWidth, height: canvasHeight, transform: `scale(${zoom})` }} onClick={() => editing && setSelection(null)}>
+                    <div className="table-map-canvas" style={{ width: frame.outerWidth, height: frame.outerHeight }}>
+                        <div className="table-map-scale" data-view-rotation={viewRotation}
+                            style={{ width: scaleWidth, height: scaleHeight, transform: frame.transform, '--plan-view-rotation': `${viewRotation}deg` } as React.CSSProperties}
+                            onClick={() => editing && setSelection(null)}>
                             <div className="table-map-floor-outline" aria-hidden="true" />
                             {areas.map((area) => {
                                 const key = areaKey(area);
@@ -613,7 +642,7 @@ export default function TableMap({
                                             setSelection({ kind: 'area', key });
                                         }}
                                         onPointerMove={moveInteraction} onPointerUp={endInteraction} onPointerCancel={endInteraction}>
-                                        <div className="table-floor-area-label"><span>{area.name}</span><small>{area.kind === 'TERRACE' ? 'Terraza' : area.kind === 'BAR' ? 'Barra' : area.kind === 'PRIVATE' ? 'Privado' : 'Salón'}</small></div>
+                                        <div className="table-floor-area-label"><span>{area.name}</span><small>{AREA_KIND_OPTIONS.find((option) => option.value === area.kind)?.label ?? 'Salón'}</small></div>
                                         {editing && <span className="map-resize-handle" role="button" aria-label={`Redimensionar ${area.name}`} onPointerDown={(event) => beginInteraction(event, { kind: 'area', key }, 'RESIZE')} />}
                                     </div>
                                 );
@@ -676,6 +705,7 @@ export default function TableMap({
                                         <span className="map-table-surface">
                                             <span className="map-table-state-dot" aria-hidden="true" />
                                             {group && <span className="map-table-group-badge"><Link2 size={10} /> {isGroupPrimary ? `Grupo de ${groupMembers.length} mesas` : `Mesa ${groupPosition}/${groupMembers.length}`}</span>}
+                                            <span className="map-table-label">
                                             <span className="map-table-number" title={table.number}>{table.number}</span>
                                             {/* El estado se lee por color, punto y leyenda; el texto queda para lectores de pantalla. */}
                                             <span className="map-table-status">{presentationLabel}</span>
@@ -691,6 +721,7 @@ export default function TableMap({
                                             ) : (
                                                 <span className="map-table-capacity">{table.capacity} {table.capacity === 1 ? 'silla' : 'sillas'}</span>
                                             )}
+                                            </span>
                                         </span>
                                         {editing && <span className="map-resize-handle" role="button" aria-label={`Redimensionar mesa ${table.number}`} onPointerDown={(event) => beginInteraction(event, { kind: 'table', key: table.id }, 'RESIZE')} />}
                                     </button>

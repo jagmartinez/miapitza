@@ -272,6 +272,19 @@
     -webkit-line-clamp: 2;
     -webkit-box-orient: vertical;
 }
+/* Textos de la mesa: se contrarrotan con el giro de la vista (tablet) para leerse siempre derechos. */
+.map-table-label {
+    min-width: 0;
+    max-width: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    transform: rotate(calc(-1 * var(--plan-view-rotation, 0deg)));
+}
+.table-map-scale[data-view-rotation='90'] .map-table-label,
+.table-map-scale[data-view-rotation='270'] .map-table-label { max-width: none; }
+.table-floor-area-label { transform: rotate(calc(-1 * var(--plan-view-rotation, 0deg))); }
 .map-table-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .map-table-capacity { font-size: 11px; line-height: 1.1; color: var(--ui-text-muted); white-space: nowrap; }
 .map-resize-handle {

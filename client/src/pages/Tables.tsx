@@ -41,7 +41,7 @@ import POS from './POS';
 import { hasUsableCashShift, type CashShiftScope } from '../utils/paymentAccess';
 import { initializeWebSocket, subscribeWebSocket, WS_EVENTS } from '../utils/websocket';
 import { useCurrency } from '../hooks/useCurrency';
-import { isTabletEnvironment } from '../hooks/useIsTablet';
+import { isTabletEnvironment, useIsTablet } from '../hooks/useIsTablet';
 import { openMinutesByTable, openAmountByTable, openTableOrders } from '../utils/salonInsights';
 import KitchenNotificationBell from '../components/KitchenNotificationBell';
 import { doesOrderRemainVisibleAtTable } from '../utils/posOrderBucket';
@@ -92,6 +92,7 @@ export default function Tables() {
         canChooseBranch,
     } = getTableAccess(user);
     const canPay = canCreatePayment(user);
+    const isTablet = useIsTablet();
     const [tables, setTables] = useState<Table[]>([]);
     const [branches, setBranches] = useState<Branch[]>([]);
     const [tableSearch, setTableSearch] = useState('');
@@ -1251,6 +1252,7 @@ export default function Tables() {
                                         </div>
                                     )}
                                     branchControl={branchControl}
+                                    touchLayout={isTablet}
                                     extraActions={opsActions}
                                 />
                             ) : (
