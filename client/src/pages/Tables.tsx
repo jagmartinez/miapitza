@@ -1476,6 +1476,9 @@ export default function Tables() {
                     order={paymentOrder}
                     currencySymbol={currencySymbol}
                     initialMode={paymentMode}
+                    seatMode={seatAccountsEnabled}
+                    currentTableId={paymentOrder.tableId ?? null}
+                    tableNumberById={tableNumberById}
                     hasUsableCashShift={hasUsableCashShift(cashShiftStatus, paymentOrder.branchId)}
                     onPaymentSuccess={(result) => {
                         setPaymentOrder(null);

@@ -57,6 +57,7 @@ import {
     type InvoiceDetailsDraft,
     type InvoiceOptionsPayload,
 } from './payment/invoiceDetails';
+import { buildSeatSplitPlan } from '../utils/seatAccounts';
 import './PaymentModal.css';
 import './payment/payment-invoice-split.css';
 
@@ -113,6 +114,10 @@ interface PaymentModalProps {
     currencySymbol?: string;
     hasUsableCashShift?: boolean;
     initialMode?: 'single' | 'split';
+    /** Cuentas por silla: ofrece "Cada silla paga lo suyo" con la división por productos ya llenada. */
+    seatMode?: boolean;
+    currentTableId?: number | null;
+    tableNumberById?: Map<number, string>;
 }
 
 function apiErrorMessage(error: unknown, fallback: string): string {
@@ -206,6 +211,9 @@ export default function PaymentModal({
     currencySymbol = '$',
     hasUsableCashShift = true,
     initialMode = 'single',
+    seatMode = false,
+    currentTableId = null,
+    tableNumberById,
 }: PaymentModalProps) {
     const scrollAreaRef = useRef<HTMLDivElement>(null);
     const [mode, setMode] = useState<PaymentMode>(initialMode);
@@ -452,6 +460,16 @@ export default function PaymentModal({
             }
             : leg);
     }, [balance, isCash]);
+
+    // Un plan guardado se retoma tal cual: la propuesta por sillas solo aplica cuando no hay uno.
+    const seatPlan = useMemo(() => (seatMode && currentTableId && !storedPlan
+        ? buildSeatSplitPlan(
+            orderItems.map((item) => ({ id: item.id, quantity: Number(item.quantity), seat: item.seat, originTableId: item.originTableId })),
+            currentTableId,
+            tableNumberById ?? new Map(),
+        )
+        : null), [currentTableId, orderItems, seatMode, storedPlan, tableNumberById]);
+    const sharedLineIds = useMemo(() => new Set(seatPlan?.sharedLineIds ?? []), [seatPlan]);
 
     const buildSplitLegs = useCallback((count: number, previous: SplitLeg[] = []) => {
         const amounts = splitTotalEvenly(balance, count);
@@ -943,6 +961,17 @@ export default function PaymentModal({
         setSplitLegs((current) => current.map((leg) => leg.id === id ? { ...leg, ...patch } : leg));
     };
 
+    const applySeatPlan = () => {
+        if (!seatPlan || mixedAttempted || splitAttempted || queuedPayment) return;
+        setMode('split');
+        setSplitStrategy('by-items');
+        lastItemPreviewSignatureRef.current = '';
+        setSplitLegs(buildSplitLegs(seatPlan.payers.length).map((leg, index) => ({ ...leg, payerName: seatPlan.payers[index].payerName })));
+        setItemUnitOwners(seatPlan.owners);
+        setError('');
+        setNotice('');
+    };
+
     const changeMode = (nextMode: PaymentMode) => {
         if (mixedAttempted || splitAttempted || queuedPayment) return;
         setMode(nextMode);
@@ -1066,6 +1095,12 @@ export default function PaymentModal({
                             {order?.invoiceNumber && <small>Factura {order.invoiceNumber}</small>}
                         </section>
 
+                        {seatPlan && (
+                            <div className="payment-seat-actions" role="group" aria-label="Cuentas por silla">
+                                <Button variant="secondary" disabled={modeLocked} onClick={() => changeMode('single')}>Cobrar toda la mesa</Button>
+                                <Button variant="primary" disabled={modeLocked} onClick={applySeatPlan}>Cada silla paga lo suyo</Button>
+                            </div>
+                        )}
                         <fieldset className="payment-mode-tabs" disabled={modeLocked}>
                             <SegmentedControl<PaymentMode>
                                 ariaLabel="Tipo de pago"
@@ -1249,6 +1284,9 @@ export default function PaymentModal({
                                         <h4>1. Asigna los platos</h4>
                                         <span>{splitUnitsAssigned} de {splitUnitsTotal} unidades asignadas</span>
                                     </div>
+                                    {orderItems.some((item) => sharedLineIds.has(item.id) && (itemUnitOwners[item.id] ?? []).some((owner) => owner === null)) && (
+                                        <div className="payment-alert warning">Asigna los productos de la mesa</div>
+                                    )}
                                     {orderItems.length === 0 ? <div className="payment-alert error">La orden no tiene unidades disponibles para dividir.</div> : (
                                         <div className="split-matrix">
                                             <div className="split-matrix__grid" role="table" aria-label="Unidades por comensal" style={{ '--split-payers': splitLegs.length } as CSSProperties}>
@@ -1265,7 +1303,7 @@ export default function PaymentModal({
                                                     const name = item.menuItem?.name || 'Producto';
                                                     return (
                                                         <div className="split-matrix__row" role="row" key={item.id} style={{ display: 'contents' }}>
-                                                            <div className="split-matrix__cell split-matrix__product" role="rowheader">
+                                                            <div className={`split-matrix__cell split-matrix__product${sharedLineIds.has(item.id) && pending > 0 ? ' is-shared' : ''}`} role="rowheader">
                                                                 <strong title={name}>{name}</strong>
                                                                 <small>{item.quantity} u · {displayMoney(Number(item.subtotal))}</small>
                                                             </div>

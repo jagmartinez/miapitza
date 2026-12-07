@@ -71,10 +71,14 @@ export function buildSeatSplitPlan(
         const bOwn = b.tableId === currentTableId ? 0 : 1;
         return aOwn - bOwn || a.tableId - b.tableId || a.seat - b.seat;
     });
-    const payers = ordered.map((entry) => ({
-        key: entry.key,
-        payerName: seatLabel(entry.seat, entry.tableId === currentTableId ? null : tableNumberById.get(entry.tableId) ?? `Mesa ${entry.tableId}`) as string,
-    }));
+    // La división exige nombres únicos (sin distinguir mayúsculas): si dos mesas comparten número, se agrega su id.
+    const used = new Set<string>();
+    const payers = ordered.map((entry) => {
+        let payerName = seatLabel(entry.seat, entry.tableId === currentTableId ? null : tableNumberById.get(entry.tableId) ?? `Mesa ${entry.tableId}`) as string;
+        if (used.has(payerName.trim().toLowerCase())) payerName = `${payerName} (#${entry.tableId})`;
+        used.add(payerName.trim().toLowerCase());
+        return { key: entry.key, payerName };
+    });
     const indexByKey = new Map(payers.map((payer, index) => [payer.key, index]));
     const owners: Record<number, Array<number | null>> = {};
     const sharedLineIds: number[] = [];

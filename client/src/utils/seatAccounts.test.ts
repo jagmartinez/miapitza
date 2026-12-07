@@ -122,3 +122,14 @@ describe('cartSeatFor', () => {
         expect(cartSeatFor(null, true, 4)).toBeNull();
     });
 });
+
+describe('buildSeatSplitPlan nombres únicos', () => {
+    it('si dos mesas de origen tienen el mismo número, los comensales no chocan', () => {
+        const plan = buildSeatSplitPlan([
+            { id: 1, quantity: 1, seat: 2, originTableId: 9 },
+            { id: 2, quantity: 1, seat: 2, originTableId: 10 },
+        ], 4, new Map([[9, 'M2'], [10, 'm2']]));
+        const names = plan!.payers.map((payer) => payer.payerName.toLowerCase());
+        expect(new Set(names).size).toBe(2);
+    });
+});

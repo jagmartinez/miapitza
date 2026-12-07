@@ -521,3 +521,13 @@
 @media (max-width: 420px) {
     .split-strategies { grid-template-columns: 1fr; }
 }
+
+.payment-seat-actions {
+    display: grid;
+    gap: 8px;
+}
+
+.split-matrix__product.is-shared {
+    box-shadow: inset 3px 0 0 var(--ui-warning, #f59e0b);
+    background: color-mix(in srgb, var(--ui-warning, #f59e0b) 12%, transparent);
+}

@@ -238,6 +238,7 @@ export default function POS({ initialTableId, initialOrderType, branchId: branch
     const seatAccountsEnabled = useSeatAccounts(selectedTable?.branchId ?? null);
     const seatCount = selectedTable ? seatCountFor(selectedTable, selectedTable.activeTableGroup, tables) : 1;
     const seatMode = seatAccountsEnabled && orderType === 'DINE_IN' && Boolean(selectedTable) && seatCount > 1;
+    const tableNumberById = useMemo(() => new Map(tables.map((table) => [table.id, table.number])), [tables]);
     const [seatTarget, setSeatTarget] = useState<SeatTarget>(null);
     useEffect(() => {
         setSeatTarget(null);
@@ -1701,6 +1702,9 @@ export default function POS({ initialTableId, initialOrderType, branchId: branch
                     onPaymentSuccess={handlePaymentComplete}
                     currencySymbol={currencySymbol}
                     hasUsableCashShift={hasUsableCashShift(shiftStatus, paymentOrder?.branchId)}
+                    seatMode={seatAccountsEnabled}
+                    currentTableId={paymentOrder?.tableId ?? null}
+                    tableNumberById={tableNumberById}
                 />
             )}
 
