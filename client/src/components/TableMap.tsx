@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Armchair, CopyPlus, LayoutDashboard, Link2, Lock, Maximize2, Plus, RotateCw, Save, Scan, Shapes, Trash2, Unlock, ZoomIn, ZoomOut } from 'lucide-react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Armchair, CopyPlus, LayoutDashboard, Link2, Lock, Maximize2, MoreHorizontal, Plus, RotateCw, Save, Scan, Shapes, Trash2, Unlock, ZoomIn, ZoomOut } from 'lucide-react';
+import { nextCompactState, type CompactState } from './tableMapToolbar';
 import { computeFitZoom, loadPlanRotation, nextRotation, rotatedFrame, savePlanRotation, type PlanRotation } from './tableMapView';
 import type { FloorArea, FloorAreaKind, FloorAreaShape, Table, TableFloorPlan } from '../types';
 import { AppSelect, Button, Field, IconButton, Input, SegmentedControl, formatMoney, formatNumber } from '@/ui';
@@ -217,6 +218,12 @@ export default function TableMap({
     const [focusedAreaKey, setFocusedAreaKey] = useState(() => initial.areas[0] ? areaKey(initial.areas[0]) : '');
     const viewportRef = useRef<HTMLDivElement>(null);
     const viewRotation: PlanRotation = editing || !touchLayout ? 0 : rotation;
+    // Barra en una sola fila: si la barra completa no cabe (panel de mesa abierto, tablet), filtros y acciones secundarias van a "Más".
+    const toolbarRef = useRef<HTMLDivElement>(null);
+    const moreRef = useRef<HTMLDivElement>(null);
+    const [compactState, setCompactState] = useState<CompactState>({ compact: false, neededWidth: 0 });
+    const [moreOpen, setMoreOpen] = useState(false);
+    const compactToolbar = compactState.compact && !editing;
     const interactionRef = useRef<Interaction | null>(null);
     const canvasResizeRef = useRef<CanvasResize | null>(null);
     const dirtyRef = useRef(dirty);
@@ -484,6 +491,62 @@ export default function TableMap({
         viewportRef.current?.scrollTo?.({ left: 0, top: 0 });
     };
 
+    // Mide el ancho natural de la barra completa (sus bloques no crecen ni se encogen) y decide si va compacta.
+    const measureToolbar = useCallback(() => {
+        const toolbar = toolbarRef.current;
+        if (!toolbar) return;
+        if (editingRef.current || window.matchMedia?.('(max-width: 600px)').matches) {
+            setCompactState((state) => (state.compact ? { compact: false, neededWidth: 0 } : state));
+            return;
+        }
+        const style = window.getComputedStyle(toolbar);
+        const gap = parseFloat(style.columnGap) || 0;
+        const padding = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
+        const blocks = Array.from(toolbar.children) as HTMLElement[];
+        const natural = blocks.reduce((sum, block) => sum + block.offsetWidth, 0) + gap * Math.max(0, blocks.length - 1) + padding;
+        setCompactState((state) => nextCompactState(state, { clientWidth: toolbar.clientWidth, scrollWidth: Math.round(natural) }));
+    }, []);
+
+    useLayoutEffect(() => {
+        measureToolbar();
+    });
+
+    useEffect(() => {
+        const toolbar = toolbarRef.current;
+        if (!toolbar || typeof ResizeObserver === 'undefined') return;
+        let frame = 0;
+        const observer = new ResizeObserver(() => {
+            window.cancelAnimationFrame(frame);
+            frame = window.requestAnimationFrame(measureToolbar);
+        });
+        observer.observe(toolbar);
+        return () => {
+            observer.disconnect();
+            window.cancelAnimationFrame(frame);
+        };
+    }, [measureToolbar]);
+
+    useEffect(() => {
+        if (!compactToolbar) setMoreOpen(false);
+    }, [compactToolbar]);
+
+    useEffect(() => {
+        if (!moreOpen) return;
+        const close = (event: PointerEvent) => {
+            const target = event.target as Node;
+            // Los menús de los selects se dibujan fuera del panel (portal): no cierran "Más".
+            if (moreRef.current?.contains(target) || (target as HTMLElement).closest?.('[class*="app-select__menu"]')) return;
+            setMoreOpen(false);
+        };
+        const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') setMoreOpen(false); };
+        document.addEventListener('pointerdown', close);
+        document.addEventListener('keydown', onKey);
+        return () => {
+            document.removeEventListener('pointerdown', close);
+            document.removeEventListener('keydown', onKey);
+        };
+    }, [moreOpen]);
+
     const fitNow = () => {
         setAutoFit(true);
         fitToViewport();
@@ -543,9 +606,40 @@ export default function TableMap({
         ? statusFilter
         : null;
 
+    const statusFilterControl = (
+        <div className="table-map-status-filter">
+            <AppSelect<string>
+                aria-label="Filtrar mesas por estado"
+                options={STATUS_OPTIONS}
+                value={activePresentationFilter || ''}
+                onChange={(value) => onStatusFilterChange(value || null)}
+                isClearable={false}
+            />
+        </div>
+    );
+    const zoneFilterControl = zoneOptions.length > 2 ? (
+        <div className="table-map-zone-filter">
+            <AppSelect<string>
+                aria-label="Filtrar por zona"
+                options={zoneOptions}
+                value={activeZone}
+                onChange={(value) => setZoneFilter(value ?? 'ALL')}
+                isClearable={false}
+            />
+        </div>
+    ) : null;
+    const secondaryActions = (
+        <>
+            {canEdit && <Button variant="secondary" icon={editing ? Unlock : Lock} className={styles.touch} onClick={toggleEditing}>{editing ? 'Salir' : 'Editar plano'}</Button>}
+            {!editing && onCreateTable && <Button variant="secondary" icon={Plus} className={styles.touch} onClick={onCreateTable}>Nueva mesa</Button>}
+            {!editing && onReturnToAdministration && <Button variant="secondary" icon={LayoutDashboard} className={styles.touch} onClick={onReturnToAdministration}>Administración</Button>}
+            {!editing && extraActions}
+        </>
+    );
+
     return (
         <section className={`table-map-shell ${editing ? 'is-editing' : ''}`} aria-label="Mapa de mesas">
-            <div className="table-map-toolbar">
+            <div ref={toolbarRef} className={`table-map-toolbar ${compactToolbar ? 'is-compact' : ''}`}>
                 {heading && <div className="table-map-heading">{heading}</div>}
                 {editing && (
                     <div className="table-map-title-block">
@@ -553,30 +647,11 @@ export default function TableMap({
                         <span>Selecciona un salón o mesa para cambiar tamaño, forma y rotación</span>
                     </div>
                 )}
-                {/* Filtros a la izquierda; acciones (zoom, edición y de página) a la derecha. */}
+                {/* Filtros a la izquierda; acciones (zoom, edición y de página) a la derecha.
+                    Si no cabe todo en una fila, filtros y acciones secundarias pasan al panel "Más". */}
                 <div className="table-map-filters">
-                    {!editing && (
-                        <div className="table-map-status-filter">
-                            <AppSelect<string>
-                                aria-label="Filtrar mesas por estado"
-                                options={STATUS_OPTIONS}
-                                value={activePresentationFilter || ''}
-                                onChange={(value) => onStatusFilterChange(value || null)}
-                                isClearable={false}
-                            />
-                        </div>
-                    )}
-                    {!editing && zoneOptions.length > 2 && (
-                        <div className="table-map-zone-filter">
-                            <AppSelect<string>
-                                aria-label="Filtrar por zona"
-                                options={zoneOptions}
-                                value={activeZone}
-                                onChange={(value) => setZoneFilter(value ?? 'ALL')}
-                                isClearable={false}
-                            />
-                        </div>
-                    )}
+                    {!editing && !compactToolbar && statusFilterControl}
+                    {!editing && !compactToolbar && zoneFilterControl}
                     {!editing && branchControl}
                     {!editing && themeControl}
                     {editing && (
@@ -600,11 +675,25 @@ export default function TableMap({
                         {touchLayout && !editing && <IconButton size="sm" icon={RotateCw} label={`Girar plano (ahora ${viewRotation}°)`} tooltip="Girar 90°" onClick={rotateView} />}
                     </div>
                     {editing && <Button variant="secondary" icon={CopyPlus} className={styles.touch} onClick={addArea}>Agregar salón</Button>}
-                    {canEdit && <Button variant="secondary" icon={editing ? Unlock : Lock} className={styles.touch} onClick={toggleEditing}>{editing ? 'Salir' : 'Editar plano'}</Button>}
+                    {(editing || !compactToolbar) && secondaryActions}
                     {editing && <Button variant="primary" icon={Save} className={styles.touch} loading={saving} disabled={saving || !dirty} onClick={() => void save()}>{saving ? 'Guardando…' : 'Guardar plano'}</Button>}
-                    {!editing && onCreateTable && <Button variant="secondary" icon={Plus} className={styles.touch} onClick={onCreateTable}>Nueva mesa</Button>}
-                    {!editing && onReturnToAdministration && <Button variant="secondary" icon={LayoutDashboard} className={styles.touch} onClick={onReturnToAdministration}>Administración</Button>}
-                    {!editing && extraActions}
+                    {!editing && compactToolbar && (
+                        <div className="table-map-more" ref={moreRef}>
+                            <Button variant="secondary" icon={MoreHorizontal} className={styles.touch}
+                                aria-haspopup="menu" aria-expanded={moreOpen} aria-controls="table-map-more-panel"
+                                onClick={() => setMoreOpen((open) => !open)}>
+                                Más
+                            </Button>
+                            {moreOpen && (
+                                <div id="table-map-more-panel" className="table-map-more-panel" role="menu" aria-label="Más filtros y acciones del plano"
+                                    onClick={(event) => { if ((event.target as HTMLElement).closest('button:not([aria-haspopup])')) setMoreOpen(false); }}>
+                                    {statusFilterControl}
+                                    {zoneFilterControl}
+                                    {secondaryActions}
+                                </div>
+                            )}
+                        </div>
+                    )}
                     {!editing && primaryAction}
                 </div>
             </div>

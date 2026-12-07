@@ -1032,11 +1032,11 @@ export default function Tables() {
                 <Button icon={History} onClick={openLegacyReview}>Históricos</Button>
             )}
             <KitchenNotificationBell inline />
-            {canOperatePOS && (
-                <Button variant="primary" icon={ShoppingBag} onClick={handleOpenTakeout}>Orden para llevar</Button>
-            )}
         </>
     );
+    const takeoutAction = canOperatePOS ? (
+        <Button variant="primary" icon={ShoppingBag} onClick={handleOpenTakeout}>Orden para llevar</Button>
+    ) : null;
 
     const branchControl = canChooseBranch && branches.length > 1 ? (
         <div className="table-map-branch-control">
@@ -1182,6 +1182,7 @@ export default function Tables() {
                                 <>
                                     {viewSwitch}
                                     {opsActions}
+                                    {takeoutAction}
                                 </>
                             )}
                         />
@@ -1254,6 +1255,7 @@ export default function Tables() {
                                     branchControl={branchControl}
                                     touchLayout={isTablet}
                                     extraActions={opsActions}
+                                    primaryAction={takeoutAction}
                                 />
                             ) : (
                                 <p className="tables-meta-warning" role="status">Cargando plano…</p>
