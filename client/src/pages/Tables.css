@@ -222,3 +222,10 @@ body:has(.table-pos-workspace) {
 @media (max-width: 767px) {
     .tables-page--map { margin: calc(-1 * var(--ui-space-4)); }
 }
+
+/* Tablet a pantalla completa (Layout: data-page-bare): sin barra superior ni relleno, el plano ocupa toda la ventana. */
+.app-layout[data-page-bare='true'] .tables-page--map { margin: 0; height: 100dvh; }
+@media (max-width: 1023px) {
+    .app-layout[data-page-bare='true'] .tables-page--map { height: auto; min-height: 100dvh; }
+    .app-layout[data-page-bare='true'] .tables-page--map .tables-ops__floor { height: 100dvh; }
+}

@@ -5,3 +5,9 @@
    navegación queda accesible desde el botón de menú de la barra superior (abre el panel lateral). */
 .app-layout[data-nav-hidden='true'] .ui-shell__rail { display: none; }
 .app-layout[data-nav-hidden='true'] .ui-shell__menubtn { display: inline-flex; }
+
+/* Página en pantalla completa (Mesas): sin riel ni barra superior, como el KDS. Solo CSS para no remontar la página. */
+.app-layout[data-page-bare='true'] .ui-shell__rail,
+.app-layout[data-page-bare='true'] .ui-shell__topbar { display: none; }
+.app-layout[data-page-bare='true'] .ui-shell__main { padding: 0; }
+.app-layout[data-page-bare='true'] .ui-shell__inner { max-width: none; }

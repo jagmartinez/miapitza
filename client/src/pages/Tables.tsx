@@ -27,7 +27,8 @@ import type {
 } from '../types';
 import './Tables.css';
 import TableMap, { type FloorPlanDraft } from '../components/TableMap';
-import { useHideShellNav } from '../components/Layout';
+import { useBareShell, useHideShellNav } from '../components/Layout';
+import { useAutoFullscreen } from '../hooks/usePageFullscreen';
 import { resolveTablePresentationState } from '../utils/tablePresentation';
 import { TABLE_TILE_LEGEND, tableTileState } from '../utils/tableTileState';
 import {
@@ -150,6 +151,11 @@ export default function Tables() {
     const showMap = view !== 'list';
     // En vista Plano el lienzo usa todo el ancho: el riel de navegación se oculta (vuelve al cambiar de vista o salir).
     useHideShellNav(view === 'plan');
+    // En tablet el plano se usa a pantalla completa, como el KDS: sin menú ni barra superior (se recuperan al cambiar a
+    // Mosaico o Lista) y sin las barras del navegador desde el primer toque.
+    const tabletFullscreen = isTablet && view === 'plan';
+    useBareShell(tabletFullscreen);
+    useAutoFullscreen(tabletFullscreen);
     const [zoneFilter, setZoneFilter] = useState<string>('ALL');
     const [openOrders, setOpenOrders] = useState<Order[] | null>(null);
     const [openOrdersFailed, setOpenOrdersFailed] = useState(false);

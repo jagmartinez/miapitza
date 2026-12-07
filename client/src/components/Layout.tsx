@@ -29,6 +29,19 @@ export function useHideShellNav(hidden: boolean) {
     }, [hidden, setNavHidden]);
 }
 
+/** Permite a una página quitar todo el marco (riel y barra superior), como el KDS. */
+const ShellBareContext = createContext<(bare: boolean) => void>(() => undefined);
+
+/** Quita riel y barra superior mientras `bare` sea true (p. ej. Mesas en pantalla completa); se restaura al desmontar. */
+// eslint-disable-next-line react-refresh/only-export-components
+export function useBareShell(bare: boolean) {
+    const setBare = useContext(ShellBareContext);
+    useEffect(() => {
+        setBare(bare);
+        return () => setBare(false);
+    }, [bare, setBare]);
+}
+
 const COLLAPSED_KEY = 'ui.nav.collapsed';
 
 export default function Layout() {
@@ -44,6 +57,7 @@ export default function Layout() {
     });
 
     const [navHidden, setNavHidden] = useState(false);
+    const [pageBare, setPageBare] = useState(false);
 
     const nav = useMemo(() => visibleNav(NAV_GROUPS, user), [user]);
     const currentGroup = useMemo(() => {
@@ -70,7 +84,8 @@ export default function Layout() {
     return (
         <ConfirmProvider>
             <ShellNavContext.Provider value={setNavHidden}>
-            <div className="app-layout" data-nav-hidden={navHidden ? 'true' : undefined}>
+            <ShellBareContext.Provider value={setPageBare}>
+            <div className="app-layout" data-nav-hidden={navHidden ? 'true' : undefined} data-page-bare={pageBare ? 'true' : undefined}>
             <AppShell
                 nav={nav}
                 collapsed={collapsed}
@@ -102,8 +117,10 @@ export default function Layout() {
                 <SyncStatus />
             </AppShell>
             </div>
+            </ShellBareContext.Provider>
             </ShellNavContext.Provider>
-            <MobileBottomNav nav={nav} footer={logoutButton} />
+            {/* En pantalla completa (Mesas en tablet) tampoco hay barra inferior, como el KDS. */}
+            {!pageBare && <MobileBottomNav nav={nav} footer={logoutButton} />}
         </ConfirmProvider>
     );
 }
