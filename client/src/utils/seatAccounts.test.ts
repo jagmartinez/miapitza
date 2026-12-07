@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildSeatSplitPlan, cartMergeKey, groupBySeat, seatCountFor, seatKey, toAddItemPayload, toOrderItemPayload } from './seatAccounts';
+import { buildSeatSplitPlan, cartMergeKey, groupBySeat, seatCountFor, seatKey, toAddItemPayload, toOrderItemPayload, cartSeatFor } from './seatAccounts';
 
 describe('seatCountFor', () => {
     it('usa la capacidad de la mesa', () => {
@@ -111,5 +111,14 @@ describe('Carrito por silla', () => {
         expect(pos).toContain('<SeatSelector');
         // La tarjeta de producto está memoizada sin comparar onClick: la silla debe leerse de un ref.
         expect(pos).toContain('const seat = activeSeatRef.current;');
+    });
+});
+
+describe('cartSeatFor', () => {
+    it('solo conserva la silla con cuentas por silla activas y dentro de las sillas de la mesa', () => {
+        expect(cartSeatFor(2, true, 4)).toBe(2);
+        expect(cartSeatFor(2, false, 4)).toBeNull();
+        expect(cartSeatFor(6, true, 4)).toBeNull();
+        expect(cartSeatFor(null, true, 4)).toBeNull();
     });
 });

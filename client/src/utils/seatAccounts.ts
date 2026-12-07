@@ -118,3 +118,8 @@ export function toAddItemPayload(line: CartPayloadLine) {
         ...(line.seat != null ? { seat: line.seat } : {}),
     };
 }
+
+/** Silla que una línea del carrito puede llevar: ninguna si no hay cuentas por silla o si la mesa ya no tiene esa silla. */
+export function cartSeatFor(seat: SeatTarget | undefined, seatMode: boolean, seatCount: number): SeatTarget {
+    return seatMode && seat != null && seat >= 1 && seat <= seatCount ? seat : null;
+}

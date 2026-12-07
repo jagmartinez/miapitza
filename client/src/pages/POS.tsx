@@ -23,7 +23,7 @@ import TableSelectionModal from '../components/TableSelectionModal';
 import OrderCart from '../components/OrderCart';
 import SeatSelector from '../components/pos/SeatSelector';
 import { useSeatAccounts } from '../hooks/useSeatAccounts';
-import { cartMergeKey, seatCountFor, toAddItemPayload, toOrderItemPayload, type SeatTarget } from '../utils/seatAccounts';
+import { cartMergeKey, cartSeatFor, seatCountFor, toAddItemPayload, toOrderItemPayload, type SeatTarget } from '../utils/seatAccounts';
 import PaymentModal from '../components/PaymentModal';
 import NumericKeypad from '../components/NumericKeypad';
 import {
@@ -246,6 +246,12 @@ export default function POS({ initialTableId, initialOrderType, branchId: branch
     // POSProductCard ignora cambios de onClick (memo), así que addToCart lee la silla de un ref y nunca queda vieja.
     const activeSeatRef = useRef<SeatTarget>(activeSeat);
     activeSeatRef.current = activeSeat;
+    // Al pasar a llevar, o si la mesa pierde sillas (se separa un grupo), las líneas vuelven a la mesa.
+    useEffect(() => {
+        setCart(prev => (prev.some(c => c.seat !== cartSeatFor(c.seat, seatMode, seatCount))
+            ? prev.map(c => ({ ...c, seat: cartSeatFor(c.seat, seatMode, seatCount) }))
+            : prev));
+    }, [seatMode, seatCount]);
 
     const clearDraftCart = useCallback((nextCustomerName: string = '') => {
         setCart([]);
@@ -722,8 +728,8 @@ export default function POS({ initialTableId, initialOrderType, branchId: branch
         customerFiscalAddress: fiscalCustomer.fiscalAddress || undefined,
         customerEmail: fiscalCustomer.email || undefined,
         customerPhone: fiscalCustomer.phone || undefined,
-        items: cart.map(item => toOrderItemPayload(item))
-    }), [selectedTable, defaultBranchId, orderType, customerName, fiscalCustomer, cart]);
+        items: cart.map(item => toOrderItemPayload({ ...item, seat: cartSeatFor(item.seat, seatMode, seatCount) }))
+    }), [selectedTable, defaultBranchId, orderType, customerName, fiscalCustomer, cart, seatMode, seatCount]);
 
     const syncOrderContext = useCallback(async (orderId: number) => {
         if (!offlineManager.getStatus()) {
@@ -759,7 +765,7 @@ export default function POS({ initialTableId, initialOrderType, branchId: branch
                 : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`}`;
 
             for (const [index, item] of cart.entries()) {
-                const response = await ordersAPI.addItem(currentOrderId, toAddItemPayload(item), {
+                const response = await ordersAPI.addItem(currentOrderId, toAddItemPayload({ ...item, seat: cartSeatFor(item.seat, seatMode, seatCount) }), {
                     operationType: 'ADD_ORDER_ITEM',
                     entityTempId: operationGroupKey,
                 }, `${actionKey}:item-${index}`);
@@ -806,7 +812,7 @@ export default function POS({ initialTableId, initialOrderType, branchId: branch
             offlineQueued: false,
             dependencyKey: null,
         };
-    }, [activeTableOrder?.customerName, cart, clearDraftCart, currentOrderId, syncOrderContext]);
+    }, [activeTableOrder?.customerName, cart, clearDraftCart, currentOrderId, seatCount, seatMode, syncOrderContext]);
 
     const persistCartToOrder = useCallback(async () => {
         if (cart.length === 0) {
