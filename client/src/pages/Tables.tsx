@@ -166,8 +166,9 @@ export default function Tables() {
 
     const loadedBranchIds = Array.from(new Set(tables.map((table) => table.branchId)));
     const mapBranchId = branchFilter ?? (loadedBranchIds.length === 1 ? loadedBranchIds[0] : undefined);
-    const mapBranchName = user?.branch?.name
+    const mapBranchName = branches.find((branch) => branch.id === mapBranchId)?.name
         || tables.find((table) => table.branchId === mapBranchId)?.branch?.name
+        || user?.branch?.name
         || 'Sucursal asignada';
 
     useEffect(() => {
