@@ -11,7 +11,7 @@
 **Spec:** `docs/superpowers/specs/2026-12-07-plano-tablet-design.md`
 
 ## Global Constraints
-- Tablet = `(pointer: coarse) and (min-width: 600px)`. Los teléfonos (<600 px) y las computadoras con mouse no cambian su comportamiento, salvo el encabezado.
+- Tablet = `(pointer: coarse) and (min-width: 601px) and (min-height: 500px)` (ajustado tras la revisión: un teléfono en horizontal no cuenta). Los teléfonos y las computadoras con mouse no cambian su comportamiento, salvo el encabezado.
 - El giro solo cambia la vista. No llama a la API ni modifica `areas` o `layout`.
 - Clave de guardado: `tables.plan.rotation.<branchId>`, con valores `0 | 90 | 180 | 270`. Un valor inválido se toma como `0`.
 - Durante la edición del plano el giro efectivo es 0. Al salir se recupera el giro guardado.
@@ -37,7 +37,7 @@
 
 **Interfaces:**
 - Produces:
-  - `TABLET_MEDIA_QUERY = '(pointer: coarse) and (min-width: 600px)'`
+  - `TABLET_MEDIA_QUERY = '(pointer: coarse) and (min-width: 601px) and (min-height: 500px)'`
   - `isTabletEnvironment(matchMedia?: (q: string) => { matches: boolean }): boolean`. Devuelve false sin `window.matchMedia`.
   - `useIsTablet(): boolean`. Escucha el evento `change` del media query.
 

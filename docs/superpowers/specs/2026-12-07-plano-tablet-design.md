@@ -35,7 +35,12 @@ La web ya es instalable (`client/public/manifest.json`, `display: standalone`). 
 La verificación debe incluir este caso: tablet en horizontal con el panel abierto.
 
 ## Qué se considera tablet
-Pantalla táctil (puntero "coarse") con un ancho de al menos 600 px. Los teléfonos, con menos de 600 px, y las computadoras con mouse quedan fuera.
+Pantalla táctil (puntero "coarse") con más de 600 px de ancho y al menos 500 px de alto. Quedan fuera:
+- los teléfonos en vertical, con 600 px de ancho o menos;
+- los teléfonos en horizontal, con menos de 500 px de alto;
+- las computadoras con mouse.
+
+Este criterio se ajustó tras la revisión refutadora.
 
 ## Enfoques considerados
 - **Girar el lienzo con CSS y contrarrotar las etiquetas** (elegido). Es barato y no toca datos. Tocar una mesa sigue funcionando porque el navegador transforma también los toques. Se desactiva al editar para no complicar el arrastre.

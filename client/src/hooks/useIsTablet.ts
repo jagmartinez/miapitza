@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 
-/** Tablet = pantalla táctil de al menos 600 px (los teléfonos y las computadoras con mouse quedan fuera). */
-export const TABLET_MEDIA_QUERY = '(pointer: coarse) and (min-width: 600px)';
+/** Tablet = pantalla táctil de más de 600 px de ancho y al menos 500 px de alto: un teléfono en horizontal (alto < 500) y las
+ *  computadoras con mouse quedan fuera; el límite de 600 px pertenece al teléfono (reglas max-width: 600px). */
+export const TABLET_MEDIA_QUERY = '(pointer: coarse) and (min-width: 601px) and (min-height: 500px)';
 
 type MatchMedia = (query: string) => { matches: boolean };
 

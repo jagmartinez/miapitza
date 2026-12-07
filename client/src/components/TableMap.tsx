@@ -507,6 +507,12 @@ export default function TableMap({
         setCompactState((state) => nextCompactState(state, { clientWidth: toolbar.clientWidth, scrollWidth: Math.round(natural) }));
     }, []);
 
+    // Si cambia lo que lleva la barra completa (otra sucursal, zonas, permisos), se vuelve a medir desde cero.
+    const toolbarContentKey = `${plan.branchId}|${zoneOptions.length > 2}|${canEdit}|${Boolean(onCreateTable)}|${Boolean(onReturnToAdministration)}|${Boolean(primaryAction)}|${touchLayout}`;
+    useLayoutEffect(() => {
+        setCompactState((state) => (state.compact || state.neededWidth ? { compact: false, neededWidth: 0 } : state));
+    }, [toolbarContentKey]);
+
     useLayoutEffect(() => {
         measureToolbar();
     });
@@ -680,13 +686,16 @@ export default function TableMap({
                     {!editing && compactToolbar && (
                         <div className="table-map-more" ref={moreRef}>
                             <Button variant="secondary" icon={MoreHorizontal} className={styles.touch}
-                                aria-haspopup="menu" aria-expanded={moreOpen} aria-controls="table-map-more-panel"
+                                aria-haspopup="true" aria-expanded={moreOpen} aria-controls={moreOpen ? 'table-map-more-panel' : undefined}
                                 onClick={() => setMoreOpen((open) => !open)}>
                                 Más
                             </Button>
                             {moreOpen && (
-                                <div id="table-map-more-panel" className="table-map-more-panel" role="menu" aria-label="Más filtros y acciones del plano"
-                                    onClick={(event) => { if ((event.target as HTMLElement).closest('button:not([aria-haspopup])')) setMoreOpen(false); }}>
+                                <div id="table-map-more-panel" className="table-map-more-panel" role="group" aria-label="Más filtros y acciones del plano"
+                                    onClick={(event) => {
+                                        // Las acciones (botones de texto) cierran el panel; la campana de cocina (botón de ícono) abre su propio aviso.
+                                        if ((event.target as HTMLElement).closest('.ui-button')) setMoreOpen(false);
+                                    }}>
                                     {statusFilterControl}
                                     {zoneFilterControl}
                                     {secondaryActions}
@@ -737,7 +746,7 @@ export default function TableMap({
                                 );
                             })}
                             {!editing && groupConnections.length > 0 && (
-                                <svg className="table-group-connections" width={canvasWidth} height={canvasHeight} aria-hidden="true">
+                                <svg className="table-group-connections" width={scaleWidth} height={scaleHeight} aria-hidden="true">
                                     {groupConnections.map((group) => (
                                         <g key={group.key}>
                                             {group.lines.map((line) => <g key={line.key}>
@@ -776,7 +785,11 @@ export default function TableMap({
                                 return (
                                     <button key={table.id} type="button"
                                         className={`map-table state-${presentationState.toLowerCase()} shape-${table.mapShape.toLowerCase()} ${group ? 'is-grouped' : ''} ${isGroupPrimary ? 'is-group-primary' : ''} ${selected ? 'selected' : ''} ${filteredOut ? 'filtered-out' : ''}`}
-                                        style={{ left: table.mapX, top: table.mapY, width: table.mapWidth, height: table.mapHeight, transform: `rotate(${table.mapRotation}deg)` }}
+                                        style={{
+                                            left: table.mapX, top: table.mapY, width: table.mapWidth, height: table.mapHeight, transform: `rotate(${table.mapRotation}deg)`,
+                                            // Con la vista girada 90°/270° el texto contrarrotado ocupa el alto de la mesa: se limita a ese alto.
+                                            ...(viewRotation === 90 || viewRotation === 270 ? { '--table-label-max': `${Math.max(40, table.mapHeight - 34)}px` } : {})
+                                        } as React.CSSProperties}
                                         aria-label={`Mesa ${table.number}, ${presentationLabel}, ${table.capacity} ${table.capacity === 1 ? 'silla' : 'sillas'}, capacidad para ${table.capacity} ${table.capacity === 1 ? 'comensal' : 'comensales'}${group ? `, ${groupLabel}, ${groupCapacity} comensales en el grupo` : ''}`}
                                         data-chair-count={chairs.length}
                                         data-group-size={groupMembers.length || undefined}
