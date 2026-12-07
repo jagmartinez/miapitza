@@ -1049,6 +1049,8 @@ export default function Tables() {
             <AppSelect<number>
                 aria-label="Sucursal"
                 placeholder="Sucursal"
+                // En tablet no se escribe en el plano: sin búsqueda no se abre el teclado al tocar.
+                isSearchable={!isTablet}
                 options={branchOptions}
                 value={branchFilter}
                 onChange={setBranchFilter}

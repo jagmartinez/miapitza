@@ -616,6 +616,7 @@ export default function TableMap({
         <div className="table-map-status-filter">
             <AppSelect<string>
                 aria-label="Filtrar mesas por estado"
+                isSearchable={!touchLayout}
                 options={STATUS_OPTIONS}
                 value={activePresentationFilter || ''}
                 onChange={(value) => onStatusFilterChange(value || null)}
@@ -627,6 +628,7 @@ export default function TableMap({
         <div className="table-map-zone-filter">
             <AppSelect<string>
                 aria-label="Filtrar por zona"
+                isSearchable={!touchLayout}
                 options={zoneOptions}
                 value={activeZone}
                 onChange={(value) => setZoneFilter(value ?? 'ALL')}
@@ -664,6 +666,7 @@ export default function TableMap({
                         <div className="table-map-area-selector">
                             <AppSelect<string>
                                 aria-label="Editar salón"
+                                isSearchable={!touchLayout}
                                 options={areas.map((area) => ({ value: areaKey(area), label: area.name }))}
                                 value={selectedArea ? areaKey(selectedArea) : null}
                                 onChange={(value) => setSelection(value ? { kind: 'area', key: value } : null)}
