@@ -416,6 +416,7 @@ export class TableAccountService {
                             price: true,
                             subtotal: true,
                             notes: true,
+                            seat: true,
                             status: true,
                             sentAt: true,
                             startedAt: true,
@@ -1102,6 +1103,7 @@ export class TableAccountService {
                             deliveredById: item.deliveredById,
                             originOrderId: item.originOrderId ?? order.id,
                             originTableId: item.originTableId ?? sourceTableId,
+                            seat: item.seat,
                             modifiers: {
                                 create: item.modifiers.map((modifier) => ({
                                     modifierId: modifier.modifierId,

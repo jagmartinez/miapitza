@@ -764,6 +764,8 @@ export class OrderService {
             price: number;
             notes?: string;
             modifierIds?: number[];
+            /** Cuentas por silla: null/undefined = de la mesa. */
+            seat?: number | null;
         }>;
     }) {
         if (!Number.isInteger(data.branchId) || data.branchId <= 0) throw new Error('Sucursal inválida');
@@ -771,6 +773,7 @@ export class OrderService {
         const guests = data.guests === undefined || data.guests === null ? undefined : this.assertGuests(data.guests);
         for (const item of data.items || []) {
             if (!Number.isInteger(item.quantity) || item.quantity <= 0) throw new Error('La cantidad debe ser un entero mayor a 0');
+            this.assertSeat(item.seat);
         }
         // Table -> Order lock order; replayed whole on deadlock/lock-wait.
         return await transactionWithP2034Retry(async (tx) => {
@@ -861,6 +864,7 @@ export class OrderService {
                                     price: unitPrice,
                                     subtotal: subtotal,
                                     notes: item.notes || '',
+                                    seat: this.assertSeat(item.seat),
                                     modifiers: { create: modifiers.create }
                                 }
                             });
@@ -1003,6 +1007,7 @@ export class OrderService {
                             price: unitPrice,
                             subtotal: subtotal,
                             notes: item.notes || '',
+                            seat: this.assertSeat(item.seat),
                             modifiers: { create: modifiers.create }
                         }
                     });
@@ -1054,11 +1059,14 @@ export class OrderService {
         quantity: number;
         notes?: string;
         modifierIds?: number[];
+        /** Cuentas por silla: null/undefined = de la mesa. */
+        seat?: number | null;
     }) {
         // Validate quantity
         if (!Number.isInteger(data.quantity) || data.quantity <= 0) {
             throw new Error('La cantidad debe ser un entero mayor a 0');
         }
+        this.assertSeat(data.seat);
 
         return await prisma.$transaction(async (tx) => {
             await tx.$queryRaw`SELECT id FROM \`Order\` WHERE id = ${orderId} AND companyId = ${companyId} FOR UPDATE`;
@@ -1118,6 +1126,7 @@ export class OrderService {
                     price: unitPrice,
                     subtotal: subtotal,
                     notes: data.notes,
+                    seat: this.assertSeat(data.seat),
                     modifiers: {
                         create: modifiers.create
                     }
@@ -1226,6 +1235,15 @@ export class OrderService {
     }
 
     /** Party size must be a whole number between 1 and 99. */
+    /** Silla de una línea: null/undefined = de la mesa; si no, entero de 1 a 50. */
+    static assertSeat(value: unknown): number | null {
+        if (value === undefined || value === null) return null;
+        if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 50) {
+            throw new Error('La silla debe ser un número entre 1 y 50');
+        }
+        return value;
+    }
+
     private static assertGuests(value: unknown): number {
         if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 99) {
             throw new Error('El número de personas debe ser un entero entre 1 y 99');
@@ -1675,6 +1693,7 @@ export class OrderService {
                         deliveredById: item.deliveredById,
                         originOrderId: item.originOrderId,
                         originTableId: item.originTableId,
+                        seat: item.seat,
                         voidedFromItemId: item.id,
                         modifiers: {
                             create: item.modifiers.map((modifier) => ({

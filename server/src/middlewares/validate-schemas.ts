@@ -51,6 +51,8 @@ export const addOrderItem: ValidationSchema = {
     body: {
         menuItemId: { type: 'number', required: true, min: 1 },
         quantity: { type: 'number', required: true, min: 1, integer: true },
+        // Cuentas por silla: ausente o null = de la mesa.
+        seat: { type: 'number', min: 1, max: 50, integer: true },
     },
 };
 

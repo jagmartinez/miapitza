@@ -4320,6 +4320,8 @@ model OrderItem {
   price          Decimal         @db.Decimal(10, 2)
   subtotal       Decimal         @db.Decimal(10, 2)
   notes          String?
+  // Cuentas por silla: null = de la mesa (compartido); 1..50 = número de silla.
+  seat           Int?
   status         OrderItemStatus @default(PENDING)
   sentAt         DateTime? // When sent to kitchen
   startedAt      DateTime? // When kitchen started preparing
