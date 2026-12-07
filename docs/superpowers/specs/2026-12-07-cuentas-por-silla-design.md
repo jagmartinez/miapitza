@@ -45,7 +45,7 @@ El modal de cobro, con el ajuste encendido y al menos una línea con silla, ofre
 - **"Cada silla paga lo suyo"**: solo aparece si al menos dos sillas tienen productos. La división actual exige 2 comensales o más. Con una sola silla se cobra toda la mesa o se usa la división normal. Abre la división por productos que ya existe ("¿Quién paga cada plato?") **ya llenada**:
   - un comensal por cada silla que tenga productos, llamado "Silla N";
   - las unidades de cada línea asignadas a su silla;
-  - las líneas de la mesa (compartidas) quedan sin asignar, resaltadas, y el cajero toca quién las paga (ver la pregunta abierta);
+  - las líneas de la mesa (compartidas) quedan sin asignar, resaltadas, y el cajero toca quién las paga; mientras falten, la pantalla muestra "Asigna los productos de la mesa";
   - de ahí en adelante el flujo es el actual: una factura por comensal, nombre fiscal y RUC opcional por persona, y cobro por partes;
   - la precarga se salta las líneas anuladas (cantidad 0) y no pisa un plan ya guardado.
 
@@ -67,10 +67,8 @@ No se crea un flujo de cobro nuevo. Se reutilizan `OrderSplitPlan` y `SplitInvoi
 - Repartir por defecto un producto compartido en partes no enteras (media pizza por persona). La división actual reparte unidades enteras.
 - Cambiar los reportes. Las ventas siguen contándose por orden y por mesa.
 
-## Pregunta abierta para el usuario
-**Productos de la mesa (compartidos) al cobrar "cada silla paga lo suyo":**
-- **(a)** Quedan sin asignar y el cajero toca quién paga cada uno. Es lo más simple y reutiliza la pantalla actual. **Mi recomendación.**
-- **(b)** Se reparten en partes iguales entre las sillas. Necesita dividir montos por fracciones: más trabajo y más casos de redondeo en la factura.
+## Productos de la mesa al cobrar por silla (decidido 2026-12-07)
+Opción **(a)**: los productos compartidos quedan sin asignar y resaltados, y el cajero toca quién paga cada uno. El plan no se puede guardar hasta asignarlos todos, y la pantalla lo indica. Se descartó repartirlos en partes iguales, porque necesita montos fraccionarios y trae casos de redondeo en la factura.
 
 ## Decisiones mías, para revisar
 - Las sillas salen de la capacidad de la mesa; no se configuran aparte.
