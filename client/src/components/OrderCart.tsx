@@ -7,6 +7,8 @@ import {
 } from '@/ui';
 import type { MenuItem } from '../types';
 import { describePromotionSchedule, describePromotionValue, type PromotionRulesView } from '../utils/promotionRules';
+import { groupBySeat, type SeatTarget } from '../utils/seatAccounts';
+import { seatLabel } from '../utils/seatLabel';
 import './OrderCart.css';
 
 interface SelectedModifier {
@@ -23,6 +25,7 @@ interface CartItem {
     price: number;
     notes: string;
     modifiers: SelectedModifier[];
+    seat?: SeatTarget;
 }
 
 interface OrderCartProps {
@@ -44,6 +47,10 @@ interface OrderCartProps {
     hideHeader?: boolean;
     /** Acciones al pie del ticket, debajo del total (p. ej. Enviar a cocina / Cobrar). */
     footerActions?: ReactNode;
+    /** Cuentas por silla: agrupa por Mesa / Silla N y permite mover cada línea. */
+    seatMode?: boolean;
+    seatCount?: number;
+    onChangeLineSeat?: (lineId: string, seat: SeatTarget) => void;
 }
 
 export default function OrderCart({
@@ -62,6 +69,9 @@ export default function OrderCart({
     formatMoney,
     hideHeader = false,
     footerActions,
+    seatMode = false,
+    seatCount = 1,
+    onChangeLineSeat,
 }: OrderCartProps) {
     const { confirm } = useConfirmDialog();
 
@@ -76,25 +86,7 @@ export default function OrderCart({
     const tipAmount = tipEnabled ? (subtotal - discountAmount) * (tipRate / 100) : 0;
     const total = subtotal - discountAmount + tax + tipAmount;
 
-    return (
-        <div className="order-cart">
-            {!hideHeader && (
-                <div className="cart-header">
-                    <h3>Orden Actual</h3>
-                    <span className="item-count">{formatNumber(cart.length, 0)} items</span>
-                </div>
-            )}
-
-            <div
-                className="cart-items-list"
-                role="region"
-                aria-label="Productos de la orden"
-                tabIndex={0}
-            >
-                {cart.length === 0 ? (
-                    <EmptyState title="Sin productos" description="Selecciona items del menú" />
-                ) : (
-                    cart.map(item => (
+    const renderLine = (item: CartItem) => (
                         <div key={item.lineId} className="cart-item-compact">
                             <div className="item-info">
                                 <div className="item-name-compact">{item.menuItem.name}</div>
@@ -135,11 +127,51 @@ export default function OrderCart({
                                     onClick={() => void handleRemove(item.lineId)}
                                 />
                             </div>
+                            {seatMode && onChangeLineSeat && (
+                                <select
+                                    className="cart-item-seat"
+                                    aria-label={`Cambiar silla de ${item.menuItem.name}`}
+                                    value={item.seat ?? ''}
+                                    onChange={(event) => onChangeLineSeat(item.lineId, event.target.value === '' ? null : Number(event.target.value))}
+                                >
+                                    <option value="">Mesa</option>
+                                    {Array.from({ length: seatCount }, (_, index) => index + 1).map((seat) => (
+                                        <option key={seat} value={seat}>{`Silla ${seat}`}</option>
+                                    ))}
+                                </select>
+                            )}
                             <div className="item-total-compact">
                                 {formatMoney(Number(item.price) * item.quantity)}
                             </div>
                         </div>
-                    ))
+    );
+
+    return (
+        <div className="order-cart">
+            {!hideHeader && (
+                <div className="cart-header">
+                    <h3>Orden Actual</h3>
+                    <span className="item-count">{formatNumber(cart.length, 0)} items</span>
+                </div>
+            )}
+
+            <div
+                className="cart-items-list"
+                role="region"
+                aria-label="Productos de la orden"
+                tabIndex={0}
+            >
+                {cart.length === 0 ? (
+                    <EmptyState title="Sin productos" description="Selecciona items del menú" />
+                ) : (
+                    seatMode
+                        ? groupBySeat(cart).map(group => (
+                            <section key={group.seat ?? 'mesa'} className="cart-seat-group" aria-label={seatLabel(group.seat) ?? 'Mesa'}>
+                                <h4 className="cart-seat-group__title">{seatLabel(group.seat) ?? 'Mesa'}</h4>
+                                {group.lines.map(renderLine)}
+                            </section>
+                        ))
+                        : cart.map(renderLine)
                 )}
             </div>
 

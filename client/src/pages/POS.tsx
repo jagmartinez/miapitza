@@ -21,6 +21,9 @@ import { useConfirmDialog } from '../context/ConfirmContext';
 import { useAppToast } from '../context/ToastContext';
 import TableSelectionModal from '../components/TableSelectionModal';
 import OrderCart from '../components/OrderCart';
+import SeatSelector from '../components/pos/SeatSelector';
+import { useSeatAccounts } from '../hooks/useSeatAccounts';
+import { cartMergeKey, seatCountFor, toAddItemPayload, toOrderItemPayload, type SeatTarget } from '../utils/seatAccounts';
 import PaymentModal from '../components/PaymentModal';
 import NumericKeypad from '../components/NumericKeypad';
 import {
@@ -71,6 +74,8 @@ interface CartItem {
     price: number;
     notes: string;
     modifiers: SelectedModifier[];
+    // Cuentas por silla: null = la mesa (compartido), N = silla N.
+    seat: SeatTarget;
 }
 
 interface Category {
@@ -228,6 +233,19 @@ export default function POS({ initialTableId, initialOrderType, branchId: branch
     useEffect(() => {
         selectedTableRef.current = selectedTable;
     }, [selectedTable]);
+
+    // Cuentas por silla: solo en mesas de la sucursal con el ajuste y más de una silla.
+    const seatAccountsEnabled = useSeatAccounts(selectedTable?.branchId ?? null);
+    const seatCount = selectedTable ? seatCountFor(selectedTable, selectedTable.activeTableGroup, tables) : 1;
+    const seatMode = seatAccountsEnabled && orderType === 'DINE_IN' && Boolean(selectedTable) && seatCount > 1;
+    const [seatTarget, setSeatTarget] = useState<SeatTarget>(null);
+    useEffect(() => {
+        setSeatTarget(null);
+    }, [selectedTable?.id]);
+    const activeSeat: SeatTarget = seatMode && seatTarget != null && seatTarget <= seatCount ? seatTarget : null;
+    // POSProductCard ignora cambios de onClick (memo), así que addToCart lee la silla de un ref y nunca queda vieja.
+    const activeSeatRef = useRef<SeatTarget>(activeSeat);
+    activeSeatRef.current = activeSeat;
 
     const clearDraftCart = useCallback((nextCustomerName: string = '') => {
         setCart([]);
@@ -595,11 +613,13 @@ export default function POS({ initialTableId, initialOrderType, branchId: branch
         const modifiersExtra = modifiers.reduce((sum, mod) => sum + Number(mod.price), 0);
         const unitPrice = Number(item.price) + modifiersExtra;
 
+        const seat = activeSeatRef.current;
         setCart(prevCart => {
             // Lines without modifiers can merge; lines with modifiers stay separate
             // so each distinct selection keeps its own price and OrderItemModifier set.
             if (modifiers.length === 0) {
-                const existing = prevCart.find(c => c.menuItemId === item.id && c.modifiers.length === 0);
+                const mergeKey = cartMergeKey(item.id, seat);
+                const existing = prevCart.find(c => cartMergeKey(c.menuItemId, c.seat) === mergeKey && c.modifiers.length === 0);
                 if (existing) {
                     return prevCart.map(c =>
                         c.lineId === existing.lineId ? { ...c, quantity: c.quantity + quantity } : c
@@ -614,10 +634,15 @@ export default function POS({ initialTableId, initialOrderType, branchId: branch
                 quantity,
                 price: unitPrice,
                 notes: '',
-                modifiers
+                modifiers,
+                seat
             }];
         });
     }, [activeTableOrder?.invoiceNumber, activeTableOrder?.preInvoicedAt, warning]);
+
+    const changeLineSeat = useCallback((lineId: string, seat: SeatTarget) => {
+        setCart(prevCart => prevCart.map(c => (c.lineId === lineId ? { ...c, seat } : c)));
+    }, []);
 
     const openModifierSelector = useCallback(async (item: MenuItem) => {
         setModifierItem(item);
@@ -697,13 +722,7 @@ export default function POS({ initialTableId, initialOrderType, branchId: branch
         customerFiscalAddress: fiscalCustomer.fiscalAddress || undefined,
         customerEmail: fiscalCustomer.email || undefined,
         customerPhone: fiscalCustomer.phone || undefined,
-        items: cart.map(item => ({
-            menuItemId: item.menuItemId,
-            quantity: item.quantity,
-            price: item.price,
-            notes: item.notes || '',
-            modifierIds: item.modifiers.map(mod => mod.id)
-        }))
+        items: cart.map(item => toOrderItemPayload(item))
     }), [selectedTable, defaultBranchId, orderType, customerName, fiscalCustomer, cart]);
 
     const syncOrderContext = useCallback(async (orderId: number) => {
@@ -740,12 +759,7 @@ export default function POS({ initialTableId, initialOrderType, branchId: branch
                 : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`}`;
 
             for (const [index, item] of cart.entries()) {
-                const response = await ordersAPI.addItem(currentOrderId, {
-                    menuItemId: item.menuItemId,
-                    quantity: item.quantity,
-                    notes: item.notes || '',
-                    modifierIds: item.modifiers.map(mod => mod.id)
-                }, {
+                const response = await ordersAPI.addItem(currentOrderId, toAddItemPayload(item), {
                     operationType: 'ADD_ORDER_ITEM',
                     entityTempId: operationGroupKey,
                 }, `${actionKey}:item-${index}`);
@@ -1580,8 +1594,14 @@ export default function POS({ initialTableId, initialOrderType, branchId: branch
                             </div>
                         </div>
                     )}
+                    {seatMode && (
+                        <SeatSelector seats={seatCount} value={activeSeat} onChange={setSeatTarget} />
+                    )}
                     <OrderCart
                         cart={cart}
+                        seatMode={seatMode}
+                        seatCount={seatCount}
+                        onChangeLineSeat={changeLineSeat}
                         discount={discount}
                         taxRate={resolveConfiguredTaxRate(settings)}
                         tipRate={tipRate}

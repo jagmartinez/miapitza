@@ -1,0 +1,27 @@
+.seat-selector {
+    display: flex;
+    gap: 6px;
+    overflow-x: auto;
+    padding: 6px 0;
+    scrollbar-width: thin;
+}
+
+.seat-selector__chip {
+    flex: 0 0 auto;
+    min-height: 36px;
+    padding: 0 12px;
+    border-radius: 999px;
+    border: 1px solid var(--ui-border);
+    background: var(--ui-surface, transparent);
+    color: var(--ui-text, inherit);
+    font-size: 0.85rem;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.seat-selector__chip.is-active {
+    background: var(--ui-primary);
+    border-color: var(--ui-primary);
+    color: var(--ui-primary-fg);
+}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildSeatSplitPlan, cartMergeKey, groupBySeat, seatCountFor, seatKey } from './seatAccounts';
+import { buildSeatSplitPlan, cartMergeKey, groupBySeat, seatCountFor, seatKey, toAddItemPayload, toOrderItemPayload } from './seatAccounts';
 
 describe('seatCountFor', () => {
     it('usa la capacidad de la mesa', () => {
@@ -76,5 +76,40 @@ describe('buildSeatSplitPlan', () => {
         ], 4, numbers);
         expect(plan!.payers).toHaveLength(2);
         expect(plan!.owners[13]).toBeUndefined();
+    });
+});
+
+describe('payload de líneas con silla', () => {
+    const line = { menuItemId: 7, quantity: 2, price: 120, notes: '', modifiers: [{ id: 3 }] };
+
+    it('al crear la orden envía la silla (también en la cola sin conexión, que reenvía el mismo cuerpo)', () => {
+        expect(toOrderItemPayload({ ...line, seat: 2 })).toEqual({ menuItemId: 7, quantity: 2, price: 120, notes: '', modifierIds: [3], seat: 2 });
+    });
+
+    it('sin silla no agrega el campo', () => {
+        expect(toOrderItemPayload({ ...line, seat: null })).not.toHaveProperty('seat');
+    });
+
+    it('al agregar a una orden abierta envía la silla sin precio', () => {
+        expect(toAddItemPayload({ ...line, seat: 3 })).toEqual({ menuItemId: 7, quantity: 2, notes: '', modifierIds: [3], seat: 3 });
+        expect(toAddItemPayload({ ...line })).not.toHaveProperty('seat');
+    });
+});
+
+describe('Carrito por silla', () => {
+    it('OrderCart agrupa por Mesa y Silla N y ofrece cambiar la silla', async () => {
+        const fs = await import('node:fs');
+        const path = await import('node:path');
+        const source = fs.readFileSync(path.resolve(__dirname, '../components/OrderCart.tsx'), 'utf8');
+        expect(source).toContain('groupBySeat(cart)');
+        expect(source).toContain("seatLabel(group.seat) ?? 'Mesa'");
+        expect(source).toContain('Cambiar silla de ');
+        const pos = fs.readFileSync(path.resolve(__dirname, '../pages/POS.tsx'), 'utf8');
+        expect(pos).toContain('cartMergeKey(');
+        expect(pos).toContain('toOrderItemPayload(');
+        expect(pos).toContain('toAddItemPayload(');
+        expect(pos).toContain('<SeatSelector');
+        // La tarjeta de producto está memoizada sin comparar onClick: la silla debe leerse de un ref.
+        expect(pos).toContain('const seat = activeSeatRef.current;');
     });
 });

@@ -20,7 +20,7 @@ export function seatCountFor(
 ): number {
     let total = Number(table.capacity) || 0;
     if (group && group.memberTableIds.length > 1 && tables) {
-        total = group.memberTableIds.reduce((sum, id) => sum + (Number(tables.find((t) => t.id === id)?.capacity) || 0), 0);
+        total = group.memberTableIds.reduce((sum, id) => sum + (Number(tables.find((t) => Number(t.id) === Number(id))?.capacity) || 0), 0);
     }
     return Math.min(MAX_SEATS, Math.max(1, Math.trunc(total)));
 }
@@ -85,4 +85,36 @@ export function buildSeatSplitPlan(
         if (!key) sharedLineIds.push(line.id);
     }
     return { payers, owners, sharedLineIds };
+}
+
+interface CartPayloadLine {
+    menuItemId: number;
+    quantity: number;
+    price: number;
+    notes?: string;
+    modifiers: Array<{ id: number }>;
+    seat?: SeatTarget;
+}
+
+/** Línea para crear la orden (`items[]`). La silla solo viaja si la línea es de una silla. */
+export function toOrderItemPayload(line: CartPayloadLine) {
+    return {
+        menuItemId: line.menuItemId,
+        quantity: line.quantity,
+        price: line.price,
+        notes: line.notes || '',
+        modifierIds: line.modifiers.map((mod) => mod.id),
+        ...(line.seat != null ? { seat: line.seat } : {}),
+    };
+}
+
+/** Línea para agregar a una orden abierta: el servidor pone el precio. */
+export function toAddItemPayload(line: CartPayloadLine) {
+    return {
+        menuItemId: line.menuItemId,
+        quantity: line.quantity,
+        notes: line.notes || '',
+        modifierIds: line.modifiers.map((mod) => mod.id),
+        ...(line.seat != null ? { seat: line.seat } : {}),
+    };
 }

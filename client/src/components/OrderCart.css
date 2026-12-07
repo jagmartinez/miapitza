@@ -109,3 +109,27 @@
     .cart-footer { padding: var(--ui-space-3); }
     .cart-items-list { padding: 0 var(--ui-space-3); }
 }
+
+.cart-seat-group + .cart-seat-group {
+    margin-top: 8px;
+}
+
+.cart-seat-group__title {
+    margin: 4px 0;
+    font-size: 0.75rem;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--ui-text-muted, var(--ui-text));
+}
+
+.cart-item-seat {
+    min-height: 32px;
+    max-width: 110px;
+    padding: 0 6px;
+    border: 1px solid var(--ui-border);
+    border-radius: 6px;
+    background: transparent;
+    color: inherit;
+    font-size: 0.8rem;
+}
