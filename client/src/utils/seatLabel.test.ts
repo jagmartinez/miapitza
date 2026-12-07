@@ -21,14 +21,20 @@ describe('seatLabel', () => {
 describe('Silla en cocina', () => {
     it('el KDS antepone la silla al detalle de cada línea', () => {
         const kitchen = read('../pages/Kitchen.tsx');
-        expect(kitchen).toContain("[seatLabel(item.seat), modifiers, item.notes].filter(Boolean).join(' · ')");
-        expect(kitchen).toContain('seatLabel(item.seat)');
+        expect(kitchen).toContain("[kitchenSeatLabel(order, item), modifiers, item.notes].filter(Boolean).join(' · ')");
+        expect(kitchen).toContain('seatLabel(item.seat, origin)');
     });
 
-    it('la comanda impresa muestra la silla de la línea', () => {
+    it('la comanda impresa muestra la silla de la línea, con su mesa de origen si viene de otra', () => {
         const modal = read('../components/TicketPrintModal.tsx');
         expect(modal).toContain('seat?: number | null;');
-        expect(modal).toContain('seatLabel(item.seat)');
+        expect(modal).toContain('seatLabel(item.seat, item.originTableNumber)');
+    });
+
+    it('el KDS nombra la mesa de origen de una silla traída de otra mesa', () => {
+        const kitchen = read('../pages/Kitchen.tsx');
+        expect(kitchen).toContain('const kitchenSeatLabel = ');
+        expect(kitchen.match(/kitchenSeatLabel\((order|detailOrder), item\)/g)?.length).toBeGreaterThanOrEqual(2);
     });
 });
 

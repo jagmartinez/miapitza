@@ -141,6 +141,8 @@ describe('OrderService.setItemsSeat', () => {
 
 describe('Comanda con silla', () => {
     it('los datos de la comanda llevan la silla de cada línea', () => {
-        expect(read('../../services/ticket-printing.service.ts')).toContain('seat: item.seat ?? null,');
+        const service = read('../../services/ticket-printing.service.ts');
+        expect(service).toContain('seat: item.seat ?? null,');
+        expect(service).toContain('originTableNumber: item.originTableId && item.originTableId !== order.tableId');
     });
 });

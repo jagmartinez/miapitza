@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback, useContext, type ReactNode } from 'react';
 import { useAuth } from '../hooks/useAuth';
-import { ordersAPI } from '../services/api';
+import { ordersAPI, tablesAPI } from '../services/api';
 import { Ban, ChefHat, CheckCircle, CheckCheck, AlertCircle, Volume2, VolumeX, AlertTriangle, Play, Check, ListOrdered, ChevronDown, Maximize2, Minimize2, MonitorUp, ArrowLeft, Search } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { initializeSound, playNotificationSound } from '../utils/sound';
@@ -170,6 +170,24 @@ function KitchenHistory({ orders, renderCard }: { orders: Order[]; renderCard: (
 
 export default function Kitchen({ displayMode = false }: { displayMode?: boolean }) {
     const { user } = useAuth();
+    // Cuentas por silla: tras unir o trasladar mesas, "Silla 2" de otra mesa se muestra como "M2 · Silla 2".
+    const [tableNumbers, setTableNumbers] = useState<Map<number, string>>(() => new Map());
+    useEffect(() => {
+        let alive = true;
+        tablesAPI.getAll()
+            .then((response) => {
+                const rows = (response.data?.data ?? []) as Array<{ id: number; number: string }>;
+                if (alive) setTableNumbers(new Map(rows.map((table) => [table.id, table.number])));
+            })
+            .catch(() => undefined);
+        return () => { alive = false; };
+    }, []);
+    const kitchenSeatLabel = (order: Order, item: OrderItem) => {
+        const origin = item.originTableId && item.originTableId !== order.tableId
+            ? tableNumbers.get(item.originTableId) ?? 'Otra mesa'
+            : null;
+        return seatLabel(item.seat, origin);
+    };
     const navigate = useNavigate();
     const { error: showError, warning: showWarning, success } = useAppToast();
     const { confirm } = useConfirmDialog();
@@ -601,7 +619,7 @@ export default function Kitchen({ displayMode = false }: { displayMode?: boolean
                             );
                         }
                         const modifiers = (item.modifiers ?? []).map((mod) => mod.name).filter(Boolean).join(' · ');
-                        const detail = [seatLabel(item.seat), modifiers, item.notes].filter(Boolean).join(' · ');
+                        const detail = [kitchenSeatLabel(order, item), modifiers, item.notes].filter(Boolean).join(' · ');
                         return (
                             <div key={item.id} className="kds-ticket__item" data-status={item.status.toLowerCase()}>
                                 <strong className="kds-ticket__qty">{item.quantity}</strong>
@@ -854,7 +872,7 @@ export default function Kitchen({ displayMode = false }: { displayMode?: boolean
                                             <span className="kitchen-detail__qty">{item.quantity}×</span>
                                             <span className="kitchen-detail__name">
                                                 <strong>{item.menuItem?.name || 'Producto'}</strong>
-                                                {(seatLabel(item.seat) || item.notes) && <small>{[seatLabel(item.seat), item.notes].filter(Boolean).join(' · ')}</small>}
+                                                {(kitchenSeatLabel(detailOrder, item) || item.notes) && <small>{[kitchenSeatLabel(detailOrder, item), item.notes].filter(Boolean).join(' · ')}</small>}
                                             </span>
                                             <span className="kitchen-detail__actions">
                                                 <Badge tone={stateTone}>
