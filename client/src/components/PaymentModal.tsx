@@ -412,6 +412,8 @@ export default function PaymentModal({
     useEffect(() => {
         if (!isOpen || !storedPlan || usableMethodOptions.length === 0 || resumeAppliedRef.current) return;
         resumeAppliedRef.current = true;
+        // Invalida una vista previa en curso (p. ej. la propuesta por sillas) para que no pise el plan retomado.
+        previewSequenceRef.current += 1;
         const { plan, pendingCents } = storedPlan;
         const defaultMethodId = usableMethodOptions[0]?.value ?? null;
         const legs: SplitLeg[] = plan.payers.map((payer, index) => ({
@@ -1095,7 +1097,8 @@ export default function PaymentModal({
                             {order?.invoiceNumber && <small>Factura {order.invoiceNumber}</small>}
                         </section>
 
-                        {seatPlan && (
+                        {/* Solo con el saldo y los métodos cargados: antes, un plan guardado aún puede llegar y pisarse. */}
+                        {seatPlan && !balanceLoading && !methodsLoading && usableMethodOptions.length > 0 && (
                             <div className="payment-seat-actions" role="group" aria-label="Cuentas por silla">
                                 <Button variant="secondary" disabled={modeLocked} onClick={() => changeMode('single')}>Cobrar toda la mesa</Button>
                                 <Button variant="primary" disabled={modeLocked} onClick={applySeatPlan}>Cada silla paga lo suyo</Button>

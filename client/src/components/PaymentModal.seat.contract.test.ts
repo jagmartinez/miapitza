@@ -22,3 +22,13 @@ describe('Cobro por silla', () => {
         }
     });
 });
+
+describe('Cobro por silla sin carreras', () => {
+    it('ofrece las sillas solo con saldo y métodos cargados, y el plan retomado invalida la vista previa', () => {
+        const modal = read('./PaymentModal.tsx');
+        expect(modal).toContain('seatPlan && !balanceLoading && !methodsLoading && usableMethodOptions.length > 0 && (');
+        expect(modal).toContain('resumeAppliedRef.current = true;\n        // Invalida una vista previa en curso');
+        expect(modal).toContain('previewSequenceRef.current += 1;');
+        expect(read('../pages/POS.tsx')).toContain('useSeatAccounts(paymentOrder?.branchId ?? null)');
+    });
+});

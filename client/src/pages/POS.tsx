@@ -184,6 +184,8 @@ export default function POS({ initialTableId, initialOrderType, branchId: branch
     const [activeTableOrder, setActiveTableOrder] = useState<Order | null>(null);
     const [showPaymentModal, setShowPaymentModal] = useState(false);
     const [paymentOrder, setPaymentOrder] = useState<Order | null>(null);
+    // La orden a cobrar puede no ser la de la mesa seleccionada: el ajuste se lee de su sucursal.
+    const paymentSeatAccounts = useSeatAccounts(paymentOrder?.branchId ?? null);
     const [showTableModal, setShowTableModal] = useState(false);
     const [settings, setSettings] = useState<POSSettings>({});
     const [discount, setDiscount] = useState<number>(0);
@@ -1702,7 +1704,7 @@ export default function POS({ initialTableId, initialOrderType, branchId: branch
                     onPaymentSuccess={handlePaymentComplete}
                     currencySymbol={currencySymbol}
                     hasUsableCashShift={hasUsableCashShift(shiftStatus, paymentOrder?.branchId)}
-                    seatMode={seatAccountsEnabled}
+                    seatMode={paymentSeatAccounts}
                     currentTableId={paymentOrder?.tableId ?? null}
                     tableNumberById={tableNumberById}
                 />
