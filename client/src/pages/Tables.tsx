@@ -41,6 +41,7 @@ import POS from './POS';
 import { hasUsableCashShift, type CashShiftScope } from '../utils/paymentAccess';
 import { initializeWebSocket, subscribeWebSocket, WS_EVENTS } from '../utils/websocket';
 import { useCurrency } from '../hooks/useCurrency';
+import { isTabletEnvironment } from '../hooks/useIsTablet';
 import { openMinutesByTable, openAmountByTable, openTableOrders } from '../utils/salonInsights';
 import KitchenNotificationBell from '../components/KitchenNotificationBell';
 import { doesOrderRemainVisibleAtTable } from '../utils/posOrderBucket';
@@ -138,6 +139,8 @@ export default function Tables() {
     const [markingLegacyCandidateKey, setMarkingLegacyCandidateKey] = useState<string | null>(null);
     // Vista operativa: mesas (mosaico del mockup), plano editable o lista administrativa.
     const [view, setView] = useState<TablesView>(() => {
+        // En tablet el mesero entra siempre al plano; puede cambiar de vista durante la visita.
+        if (isTabletEnvironment()) return 'plan';
         try {
             const saved = localStorage.getItem(TABLES_VIEW_KEY);
             return saved === 'plan' || saved === 'list' ? saved : 'tiles';
