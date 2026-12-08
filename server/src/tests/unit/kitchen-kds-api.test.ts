@@ -211,14 +211,14 @@ describe('kitchen batch payload originTableNumber (cuentas por silla)', () => {
         expect(tableFindMany).toHaveBeenCalledTimes(1);
         const args = tableFindMany.mock.calls[0][0] as unknown as { where: { id: { in: number[] }; companyId: number }; select: Row };
         expect(args.where.companyId).toBe(1);
-        expect([...args.where.id.in].sort((a, b) => a - b)).toEqual([1, 2, 5, 9, 404]);
+        expect([...args.where.id.in].sort((a, b) => a - b)).toEqual([2, 5, 9, 404]);
         expect(args.select).toEqual({ id: true, number: true });
 
         const numbers = rows.map((row) => row.items.map((item) => item.originTableNumber));
         // joined line → trimmed number; no origin → null; blank number → null
         expect(numbers[0]).toEqual(['M2', null, 'M2', null]);
-        // other table; table that no longer exists → null; own table still named; field absent → null
-        expect(numbers[1]).toEqual(['9', null, '1', null]);
+        // other table; table that no longer exists → null; own table → null (as the printed ticket); field absent → null
+        expect(numbers[1]).toEqual(['9', null, null, null]);
         // existing fields are untouched
         expect(rows[0].items[2]).toMatchObject({ id: 3, originTableId: 2, quantity: 2 });
     });

@@ -336,9 +336,12 @@ export class OrderService {
         companyId: number,
         batches: KitchenBatchOrderRow[],
     ) {
+        // A line of the order's own table carries no origin number (as the printed ticket): only another table is named.
+        const foreignOf = (batch: KitchenBatchOrderRow, id: number | null | undefined): id is number =>
+            typeof id === 'number' && id !== batch.order?.tableId;
         const originIds = Array.from(new Set(batches.flatMap((batch) => batch.items
             .map((item) => item.originTableId)
-            .filter((id): id is number => typeof id === 'number'))));
+            .filter((id): id is number => foreignOf(batch, id)))));
         const tables = originIds.length === 0 ? [] : await db.table.findMany({
             where: { id: { in: originIds }, companyId },
             select: { id: true, number: true },
@@ -346,7 +349,7 @@ export class OrderService {
         const originNumbers = new Map(tables.map((table) => [table.id, table.number?.trim() || null]));
         return batches.map((batch) => this.withPersistentKitchenBatch(batch, batch.items.map((item) => ({
             ...item,
-            originTableNumber: typeof item.originTableId === 'number'
+            originTableNumber: foreignOf(batch, item.originTableId)
                 ? originNumbers.get(item.originTableId) ?? null
                 : null,
         }))));
