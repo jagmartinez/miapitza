@@ -4,7 +4,7 @@ import request from 'supertest';
 import { Webhook } from 'standardwebhooks';
 import { SpikeStore } from '../src/store';
 import { createApp } from '../src/app';
-import { emit, listSubscriptions } from '../src/events';
+import { emit, listSubscriptions, CALLBACK_TIMEOUT_MS } from '../src/events';
 import { Client } from './mcp-client';
 import { authorizeViaHttp, codeBody, tokenReq, tmpFile, BASE, PASSWORD } from './helpers';
 
@@ -225,4 +225,85 @@ test('/spike/emitir is disabled (404) when no admin key is configured', async ()
   } finally {
     other.locals.mcp.stop();
   }
+});
+
+// ── ola final de correcciones ─────────────────────────────────────────────
+const challenges = () => hits.filter(h => JSON.parse(h.body || 'null')?.type === 'verification');
+const OTHER_SECRET = 'whsec_' + Buffer.from('t'.repeat(32)).toString('base64');
+
+test('refresh within 24 h skips the challenge; after 24 h or with another secret it re-verifies', async () => {
+  const { c } = await session();
+  const a = await rpc(c, 'events/subscribe', subParams());
+  expect(challenges()).toHaveLength(1);
+  const v0 = listSubscriptions(store)[0].verificadaEn;
+  expect(typeof v0).toBe('string');
+
+  await rpc(c, 'events/subscribe', subParams());
+  expect(challenges()).toHaveLength(1);
+  expect(listSubscriptions(store)[0].verificadaEn).toBe(v0); // se arrastra, no se reinicia
+  expect(logged().filter(l => l.event === 'events_subscribe').pop()).toMatchObject({ verificacion: 'cache' });
+
+  // verificada hace más de 24 h → challenge otra vez
+  const subs = store.get<Record<string, any>>('eventSubscriptions')!;
+  store.set('eventSubscriptions', { ...subs, [a.result.id]: { ...subs[a.result.id], verificadaEn: new Date(Date.now() - 25 * 3600_000).toISOString() } });
+  await rpc(c, 'events/subscribe', subParams());
+  expect(challenges()).toHaveLength(2);
+  expect(logged().filter(l => l.event === 'events_subscribe').pop()).toMatchObject({ verificacion: 'challenge' });
+
+  // otro secreto → challenge otra vez
+  const other = { ...subParams(), delivery: { mode: 'webhook', url: CB, secret: OTHER_SECRET } };
+  await rpc(c, 'events/subscribe', other);
+  expect(challenges()).toHaveLength(3);
+  expect(rawLogs()).not.toContain('whsec_');
+});
+
+test('a terminated subscription re-verifies on refresh', async () => {
+  const { c } = await session();
+  await rpc(c, 'events/subscribe', subParams());
+  respond = () => new Response('gone', { status: 410 });
+  await emit(store, 'prueba', { x: 1 });
+  respond = defaultRespond;
+  hits = [];
+  await rpc(c, 'events/subscribe', subParams());
+  expect(challenges()).toHaveLength(1);
+  expect(listSubscriptions(store)[0].estado).toBe('activa');
+});
+
+test('callback response headers are logged through an allowlist only', async () => {
+  const { c } = await session();
+  respond = (_h, json) => Response.json({ challenge: json.challenge }, { headers: { 'set-cookie': 'sid=COOKIE-CB', 'x-request-id': 'rid-1', 'retry-after': '5', server: 'cb' } });
+  await rpc(c, 'events/subscribe', subParams());
+  const ch = logged().find(l => l.event === 'events_challenge');
+  expect(ch.responseHeaders).toMatchObject({ 'x-request-id': 'rid-1', 'retry-after': '5', server: 'cb', 'content-type': expect.any(String) });
+  expect(Object.keys(ch.responseHeaders).every(k => ['content-type', 'retry-after', 'x-request-id', 'server', 'date'].includes(k))).toBe(true);
+  expect(rawLogs()).not.toContain('COOKIE-CB');
+});
+
+test('callback timeout is 10 s', () => {
+  expect(CALLBACK_TIMEOUT_MS).toBe(10_000);
+});
+
+test('callback body over 4 KiB keeps the HTTP status (200 ok, 410 still terminates) and stops reading', async () => {
+  const { c } = await session();
+  await rpc(c, 'events/subscribe', subParams());
+  let pulls = 0;
+  const big = (status: number) => new Response(new ReadableStream({ pull(ctl) { pulls++; ctl.enqueue(new Uint8Array(1024).fill(120)); } }, { highWaterMark: 0 }), { status });
+  respond = () => big(200);
+  expect((await emit(store, 'prueba', { x: 1 }))[0]).toMatchObject({ status: 200, ok: true });
+  expect(pulls).toBeLessThanOrEqual(6);
+  respond = () => big(410);
+  expect((await emit(store, 'prueba', { x: 2 }))[0]).toMatchObject({ status: 410 });
+  expect(listSubscriptions(store)[0].estado).toBe('terminada');
+});
+
+test('/spike/emitir reports activas and expiradas counts', async () => {
+  const { c } = await session();
+  await rpc(c, 'events/subscribe', subParams());
+  await rpc(c, 'events/subscribe', subParams('https://cb.example.com/otro'));
+  const subs = store.get<Record<string, any>>('eventSubscriptions')!;
+  const [id0] = Object.keys(subs);
+  store.set('eventSubscriptions', { ...subs, [id0]: { ...subs[id0], refreshBefore: new Date(Date.now() - 1000).toISOString() } });
+  const r = await request(app).post('/spike/emitir').set('x-spike-key', ADMIN_KEY);
+  expect(r.body).toMatchObject({ n: 1, activas: 1, expiradas: 1 });
+  expect(r.body.entregas).toHaveLength(1);
 });

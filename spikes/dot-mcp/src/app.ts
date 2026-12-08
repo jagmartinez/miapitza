@@ -5,7 +5,7 @@ import { rateLimit } from 'express-rate-limit';
 import { SpikeStore } from './store';
 import { SpikeOAuthProvider } from './oauth-provider';
 import { requestLogger, responseLogger, logEvent } from './request-log';
-import { emit, EVENT_NAME } from './events';
+import { emit, countSubscriptions, EVENT_NAME } from './events';
 import { mcpRouter } from './mcp';
 import { confirmRouter } from './confirm';
 
@@ -50,12 +50,13 @@ export function createApp(opts: { store: SpikeStore; password: string; baseUrl: 
       }
       const parsed = Number.parseInt(String(req.query.n ?? '1'), 10);
       const n = Number.isFinite(parsed) ? Math.min(5, Math.max(1, parsed)) : 1;
+      const { activas, expiradas } = countSubscriptions(opts.store);
       const entregas = [];
       for (let i = 1; i <= n; i++) {
         entregas.push(...await emit(opts.store, EVENT_NAME, { secuencia: i, emitidoEn: new Date().toISOString(), mensaje: 'Evento de prueba de MiaPitza' }));
       }
-      logEvent('spike_emitir', { n, entregas: entregas.length });
-      res.json({ n, entregas });
+      logEvent('spike_emitir', { n, activas, expiradas, entregas: entregas.length });
+      res.json({ n, activas, expiradas, entregas });
     });
   }
 

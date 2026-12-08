@@ -5,13 +5,18 @@ import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import { SpikeStore } from './store';
 import { decodeSecret, signWebhook } from './webhook-sign';
 import { logEvent } from './request-log';
+import { readCapped } from './http-util';
 
 /**
  * Extensión de eventos de MCP para dots de ChatGPT (doc: developers.openai.com/plugins/build/mcp-events).
  * Las suscripciones viven en el store (sobreviven redeploys); los handlers se registran por sesión.
  */
 export const EVENT_NAME = 'prueba';
-export const CALLBACK_TIMEOUT_MS = 5_000;
+export const CALLBACK_TIMEOUT_MS = 10_000;
+/** Una suscripción ya verificada con el mismo secreto no repite el challenge durante 24 h. */
+export const VERIFY_CACHE_MS = 24 * 60 * 60_000;
+const CALLBACK_MAX_BODY = 4096;
+const HEADER_ALLOWLIST = ['content-type', 'retry-after', 'x-request-id', 'server', 'date'];
 export const DEFAULT_TTL_MS = 24 * 60 * 60_000;
 export const MIN_TTL_MS = 60_000;
 export const MAX_TTL_MS = 7 * 24 * 60 * 60_000;
@@ -32,6 +37,8 @@ export interface Subscription {
   creadaEn: string;
   actualizadaEn: string;
   motivoFin?: string;
+  /** Última verificación por challenge (ISO). */
+  verificadaEn?: string;
 }
 
 export interface DeliveryResult {
@@ -97,9 +104,9 @@ const hostOf = (u: unknown): string | undefined => {
 const sha = (s: string) => crypto.createHash('sha256').update(s).digest();
 const safeEqual = (a: string, b: string) => crypto.timingSafeEqual(sha(a), sha(b));
 
-interface PostResult { status: number; latencyMs: number; headers: Record<string, string>; text: string; error?: string }
+interface PostResult { status: number; latencyMs: number; headers: Record<string, string>; text: string; error?: string; cuerpo?: string }
 
-/** POST firmado al callback: timeout 5 s, sin seguir redirects (3xx = fallo). */
+/** POST firmado al callback: timeout 10 s, sin seguir redirects (3xx = fallo), cuerpo leído hasta 4 KiB. */
 async function signedPost(url: string, secret: string, subId: string, msgId: string, body: string): Promise<PostResult> {
   const ts = Math.floor(Date.now() / 1000);
   const t0 = performance.now();
@@ -117,10 +124,15 @@ async function signedPost(url: string, secret: string, subId: string, msgId: str
       },
       body,
     });
-    const text = (await res.text().catch(() => '')).slice(0, 4096);
     const headers: Record<string, string> = {};
-    res.headers.forEach((v, k) => { headers[k] = v; });
-    return { status: res.status, latencyMs: Math.round(performance.now() - t0), headers, text };
+    for (const k of HEADER_ALLOWLIST) { const v = res.headers.get(k); if (v !== null) headers[k] = v; }
+    // Un cuerpo enorme o roto no cambia el status (un 410 sigue terminando la suscripción).
+    let text = '';
+    let cuerpo: string | undefined;
+    try { text = await readCapped(res, CALLBACK_MAX_BODY); } catch (e: any) {
+      cuerpo = /demasiado grande/.test(String(e?.message)) ? 'demasiado_grande' : 'error_lectura';
+    }
+    return { status: res.status, latencyMs: Math.round(performance.now() - t0), headers, text, cuerpo };
   } catch (e: any) {
     const error = e?.name === 'TimeoutError' || e?.name === 'AbortError' ? 'timeout' : String(e?.cause?.code ?? e);
     return { status: 0, latencyMs: Math.round(performance.now() - t0), headers: {}, text: '', error };
@@ -148,7 +160,7 @@ async function verifyCallback(url: string, secret: string, subId: string): Promi
     : !coincide ? 'challenge_failed' : undefined;
   logEvent('events_challenge', {
     subscriptionId: subId, host: hostOf(url), status: r.status, latencyMs: r.latencyMs, forma, coincide,
-    responseHeaders: r.headers, error: r.error, resultado: reason ?? 'ok',
+    responseHeaders: r.headers, cuerpo: r.cuerpo, error: r.error, resultado: reason ?? 'ok',
   });
   if (reason) throw new McpError(CALLBACK_ENDPOINT_ERROR, 'No se pudo verificar el callback de la suscripción', { reason, status: r.status });
 }
@@ -208,14 +220,18 @@ export function registerEventHandlers(server: McpServer, store: SpikeStore): voi
         : new Date(Date.now() + (ttl === undefined ? DEFAULT_TTL_MS : Math.max(MIN_TTL_MS, Math.min(ttl, MAX_TTL_MS)))).toISOString();
 
       const id = subscriptionId(principal, u.href, name, args);
-      await verifyCallback(u.href, delivery.secret, id);
       const prev = readAll(store)[id];
       const now = new Date().toISOString();
+      const verificadaMs = prev?.verificadaEn ? Date.parse(prev.verificadaEn) : NaN;
+      const enCache = !!prev && prev.estado === 'activa' && safeEqual(prev.secret, delivery.secret)
+        && Number.isFinite(verificadaMs) && Date.now() - verificadaMs < VERIFY_CACHE_MS;
+      if (!enCache) await verifyCallback(u.href, delivery.secret, id);
       saveSub(store, {
         id, principal, name, arguments: args, url: u.href, secret: delivery.secret, cursor: null,
         refreshBefore, estado: 'activa', creadaEn: prev?.creadaEn ?? now, actualizadaEn: now,
+        verificadaEn: enCache ? prev!.verificadaEn : now,
       });
-      logEvent('events_subscribe', { ...base, id, refreshBefore, renovada: !!prev, resultado: 'activa' });
+      logEvent('events_subscribe', { ...base, id, refreshBefore, renovada: !!prev, verificacion: enCache ? 'cache' : 'challenge', resultado: 'activa' });
       return { id, refreshBefore, cursor: null, truncated: false };
     } catch (e) {
       logEvent('events_subscribe', { ...base, resultado: 'rechazado', code: (e as any)?.code, motivo: (e as any)?.message, reason: (e as any)?.data?.reason });
@@ -240,6 +256,13 @@ export function registerEventHandlers(server: McpServer, store: SpikeStore): voi
   });
 }
 
+/** Conteo de suscripciones activas vigentes y activas vencidas (refreshBefore pasado). */
+export function countSubscriptions(store: SpikeStore, name: string = EVENT_NAME, now = Date.now()): { activas: number; expiradas: number } {
+  const subs = listSubscriptions(store).filter(s => s.name === name && s.estado === 'activa');
+  const activas = subs.filter(s => s.refreshBefore === null || Date.parse(s.refreshBefore) > now).length;
+  return { activas, expiradas: subs.length - activas };
+}
+
 // ── emisión ────────────────────────────────────────────────────────────────
 /** Entrega un evento a cada suscripción activa y vigente. Sin reintentos (spike). 410 termina la suscripción. */
 export async function emit(store: SpikeStore, name: typeof EVENT_NAME, data: object): Promise<DeliveryResult[]> {
@@ -260,7 +283,7 @@ export async function emit(store: SpikeStore, name: typeof EVENT_NAME, data: obj
     const host = hostOf(s.url) ?? '';
     logEvent('events_entrega', {
       subscriptionId: s.id, host, eventId, status: r.status, ok, latencyMs: r.latencyMs,
-      responseHeaders: r.headers, error: r.error ?? (r.status >= 300 && r.status < 400 ? 'redirect' : undefined),
+      responseHeaders: r.headers, cuerpo: r.cuerpo, error: r.error ?? (r.status >= 300 && r.status < 400 ? 'redirect' : undefined),
       terminada: r.status === 410 || undefined,
     });
     return { subscriptionId: s.id, host, eventId, status: r.status, ok, latencyMs: r.latencyMs, ...(r.error ? { error: r.error } : {}) };
