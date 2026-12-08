@@ -373,6 +373,19 @@ describe('DeviceSetupScreen options failures and races', () => {
         },
     );
 
+    it('the login error is cleared on retry and does not reappear on the details step', async () => {
+        let n = 0;
+        build(() => (n++ === 0 ? { status: 403 } : optionsRes([centro])));
+        await login();
+        expect(await screen.findByRole('alert')).toHaveTextContent('Este usuario no puede registrar dispositivos');
+        type('Usuario', 'admin');
+        type('Contraseña', 'secret-pass');
+        fireEvent.click(screen.getByRole('button', { name: 'Continuar' }));
+        await screen.findByLabelText(/Nombre del dispositivo/);
+        await ready();
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    });
+
     it('a late options result after Cancelar is ignored', async () => {
         let release!: () => void;
         const gate = new Promise<void>((r) => (release = r));

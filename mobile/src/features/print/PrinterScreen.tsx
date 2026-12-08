@@ -45,6 +45,7 @@ export function PrinterScreen({ services, user, onBack, plugin = BluetoothPrinte
     const [codePage, setCodePage] = useState<CodePage>('CP850');
     const [note, setNote] = useState<Note | null>(null);
     const [busy, setBusy] = useState(false);
+    const [confirmReset, setConfirmReset] = useState(false);
     const alive = useRef(true);
 
     const editing = mayManage(user) || adminToken !== null;
@@ -54,10 +55,8 @@ export function PrinterScreen({ services, user, onBack, plugin = BluetoothPrinte
         return () => {
             alive.current = false;
             // The admin token only lives while this screen does.
-            if (tokenRef.current) {
-                tokenRef.current = null;
-                void deviceApi.cancel();
-            }
+            tokenRef.current = null;
+            void deviceApi.cancel();
         };
     }, [deviceApi]);
 
@@ -104,7 +103,6 @@ export function PrinterScreen({ services, user, onBack, plugin = BluetoothPrinte
     }, [editing, loadDevices]);
 
     function dropAdmin() {
-        if (!tokenRef.current) return;
         tokenRef.current = null;
         setAdminToken(null);
         void deviceApi.cancel();
@@ -135,8 +133,8 @@ export function PrinterScreen({ services, user, onBack, plugin = BluetoothPrinte
     }
 
     /** Server call with the admin's token when there is one, else the session's own (a user who manages printers). */
-    async function enableAutoPrint(branchId: number) {
-        await http.post(ENABLE_PATH, { branchId }, adminToken ? { headers: { Authorization: `Bearer ${adminToken}` } } : undefined);
+    async function enableAutoPrint(branchId: number, reset = false) {
+        await http.post(ENABLE_PATH, reset ? { branchId, reset: true } : { branchId }, adminToken ? { headers: { Authorization: `Bearer ${adminToken}` } } : undefined);
     }
 
     function enableError(e: unknown): string {
@@ -176,6 +174,8 @@ export function PrinterScreen({ services, user, onBack, plugin = BluetoothPrinte
             await sessions.savePrinterConfig(next);
             if (alive.current) {
                 setConfig(next);
+                // The authorization was for this change only.
+                if (!mayManage(user)) dropAdmin();
                 setNote({ kind: 'ok', text: 'Guardado' });
             }
         } catch {
@@ -186,6 +186,7 @@ export function PrinterScreen({ services, user, onBack, plugin = BluetoothPrinte
     }
 
     async function restartAuto() {
+        setConfirmReset(false);
         if (busy) return;
         setBusy(true);
         setNote(null);
@@ -195,21 +196,13 @@ export function PrinterScreen({ services, user, onBack, plugin = BluetoothPrinte
                 setNote({ kind: 'error', text: 'No se pudo determinar la sucursal de este dispositivo' });
                 return;
             }
-            await enableAutoPrint(branchId);
+            await enableAutoPrint(branchId, true);
             if (alive.current) setNote({ kind: 'ok', text: 'Impresión automática reiniciada' });
         } catch (e) {
             if (alive.current) setNote({ kind: 'error', text: enableError(e) });
         } finally {
             if (alive.current) setBusy(false);
         }
-    }
-
-    async function clear() {
-        if (busy) return;
-        await sessions.clearPrinterConfig();
-        setConfig(null);
-        setAddress('');
-        setNote({ kind: 'ok', text: 'Impresora desvinculada' });
     }
 
     if (authorizing) {
@@ -270,10 +263,16 @@ export function PrinterScreen({ services, user, onBack, plugin = BluetoothPrinte
                             </select>
                         </label>
                         <button type="button" className="btn btn-primary" disabled={busy || !address} onClick={() => void save()}>Guardar</button>
-                        {config?.role === 'COCINA' && (
-                            <button type="button" className="btn" disabled={busy} onClick={() => void restartAuto()}>Reiniciar impresión automática</button>
+                        {config?.role === 'COCINA' && !confirmReset && (
+                            <button type="button" className="btn" disabled={busy} onClick={() => setConfirmReset(true)}>Reiniciar impresión automática</button>
                         )}
-                        {config && <button type="button" className="btn" disabled={busy} onClick={() => void clear()}>Desvincular impresora</button>}
+                        {config?.role === 'COCINA' && confirmReset && (
+                            <div role="alertdialog" aria-label="Confirmar reinicio" className="form">
+                                <p style={{ margin: 0 }}>Las comandas pendientes anteriores a este momento no se imprimirán.</p>
+                                <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void restartAuto()}>Confirmar reinicio</button>
+                                <button type="button" className="btn" onClick={() => setConfirmReset(false)}>Cancelar</button>
+                            </div>
+                        )}
                     </>
                 )}
 

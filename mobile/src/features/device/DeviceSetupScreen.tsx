@@ -149,6 +149,7 @@ export function DeviceSetupScreen({ api, onDone }: Props) {
                 error={error}
                 onAuthorized={(user) => {
                     setAdmin(user);
+                    setError(null);
                     setStep('details');
                     void loadOptions(user.branchId ?? null);
                 }}

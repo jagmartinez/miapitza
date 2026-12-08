@@ -23,6 +23,8 @@ export function AdminAuthorize({ api, onAuthorized, onCancel, hint = 'Solo para 
     const [needsCode, setNeedsCode] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [busy, setBusy] = useState(false);
+    // The caller's message is about the previous attempt: it goes away once the admin retries.
+    const [outerDismissed, setOuterDismissed] = useState(false);
     // Bumped when the admin leaves; a late login result is then ignored.
     const loginSeq = useRef(0);
 
@@ -32,6 +34,7 @@ export function AdminAuthorize({ api, onAuthorized, onCancel, hint = 'Solo para 
         const seq = ++loginSeq.current;
         setBusy(true);
         setError(null);
+        setOuterDismissed(true);
         try {
             const result = await api.adminLogin(username.trim(), password, needsCode ? code.trim() : undefined, keepSession ? { keepSession: true } : undefined);
             if (seq !== loginSeq.current || result.status === 'cancelled') return;
@@ -49,7 +52,7 @@ export function AdminAuthorize({ api, onAuthorized, onCancel, hint = 'Solo para 
         }
     }
 
-    const shown = error ?? outerError;
+    const shown = error ?? (outerDismissed ? null : outerError);
     return (
         <main className="screen">
             <form className="form" onSubmit={(e) => void login(e)}>

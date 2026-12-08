@@ -125,7 +125,11 @@ describe('PrinterScreen', () => {
         await screen.findByText('Guardado');
         expect(enableCalls(calls)).toHaveLength(0);
         fireEvent.click(screen.getByRole('button', { name: 'Reiniciar impresión automática' }));
+        expect(screen.getByText('Las comandas pendientes anteriores a este momento no se imprimirán.')).toBeInTheDocument();
+        expect(enableCalls(calls)).toHaveLength(0);
+        fireEvent.click(screen.getByRole('button', { name: 'Confirmar reinicio' }));
         await waitFor(() => expect(enableCalls(calls)).toHaveLength(1));
+        expect(JSON.parse(String(enableCalls(calls)[0].data))).toEqual({ branchId: 1, reset: true });
     });
 
     it('falls back to the stored branch and refuses to enable when there is none', async () => {
@@ -167,5 +171,27 @@ describe('PrinterScreen', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Guardar' }));
         expect(await screen.findByText('Sin permiso de Bluetooth')).toBeInTheDocument();
         expect(await a.sessions.printerConfig()).toBeNull();
+    });
+
+    it('cancelling the reset confirmation sends nothing', async () => {
+        const { mount, calls } = setup({ user: manager, config: cfgCocina });
+        await mount();
+        fireEvent.click(await screen.findByRole('button', { name: 'Reiniciar impresión automática' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }));
+        expect(enableCalls(calls)).toHaveLength(0);
+    });
+
+    it('drops the admin authorization after a successful save', async () => {
+        const { mount, calls } = setup({ config: cfgSalon });
+        await mount();
+        fireEvent.click(await screen.findByRole('button', { name: 'Cambiar (administrador)' }));
+        fireEvent.change(screen.getByLabelText('Usuario'), { target: { value: 'admin' } });
+        fireEvent.change(screen.getByLabelText('Contraseña'), { target: { value: 'secret' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Continuar' }));
+        fireEvent.click(await screen.findByRole('radio', { name: /POS-80/ }));
+        fireEvent.click(screen.getByRole('button', { name: 'Guardar' }));
+        await screen.findByText('Guardado');
+        expect(screen.queryByRole('button', { name: 'Guardar' })).not.toBeInTheDocument();
+        await waitFor(() => expect(calls.some((c) => pathOf(c) === 'POST /auth/logout')).toBe(true));
     });
 });
