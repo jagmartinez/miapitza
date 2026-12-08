@@ -294,8 +294,8 @@ export function SplitPayment({ ctx }: { ctx: ModeCtx }) {
                     </button>
                 )}
                 {seatAsking && (
-                    <div className="pay-seat-confirm" role="group" aria-label="Cada silla paga lo suyo">
-                        <p className="muted" role="status">
+                    <div className="pay-seat-confirm" role="group" aria-label="Cada silla paga lo suyo" aria-describedby="pay-seat-ask">
+                        <p id="pay-seat-ask" className="muted" role="status">
                             ¿Reemplazar la división actual por sillas?
                         </p>
                         <div className="pay-modal-actions">
