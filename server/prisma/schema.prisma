@@ -17,6 +17,7 @@ datasource db {
 
 model Company {
   id                          Int           @id @default(autoincrement())
+  kitchenPrintJobs KitchenPrintJob[]
   name                        String
   ruc                         String?       @unique // Registro Único de Contribuyente (Nicaragua)
   logo                        String?
@@ -173,6 +174,7 @@ enum CostingMethod {
 
 model Branch {
   id                     Int          @id @default(autoincrement())
+  kitchenPrintJobs KitchenPrintJob[]
   companyId              Int
   name                   String
   code                   String
@@ -4151,6 +4153,7 @@ model ProductCostHistory {
 
 model Order {
   id                      Int                  @id @default(autoincrement())
+  kitchenPrintJobs KitchenPrintJob[]
   companyId               Int
   branchId                Int
   tableId                 Int?
@@ -4283,6 +4286,7 @@ enum KitchenBatchStatus {
 
 model KitchenBatch {
   id           Int                @id @default(autoincrement())
+  kitchenPrintJobs KitchenPrintJob[]
   companyId    Int
   branchId     Int
   orderId      Int
@@ -5507,4 +5511,41 @@ model InventoryCountLine {
   @@index([categoryId])
   @@index([countedById])
   @@index([movementId])
+}
+
+enum KitchenPrintJobKind {
+  COMANDA
+  ANULACION
+  CANCELACION
+  CAMBIO_MESA
+}
+
+enum KitchenPrintJobStatus {
+  PENDING
+  PRINTED
+  SKIPPED
+}
+
+model KitchenPrintJob {
+  id              Int                   @id @default(autoincrement())
+  companyId       Int
+  branchId        Int
+  orderId         Int
+  kitchenBatchId  Int?
+  kind            KitchenPrintJobKind
+  status          KitchenPrintJobStatus @default(PENDING)
+  payload         Json?
+  ticketSnapshot  Json?
+  printClaimToken String?               @db.VarChar(64)
+  printClaimedAt  DateTime?
+  printedAt       DateTime?
+  createdAt       DateTime              @default(now())
+
+  company      Company       @relation(fields: [companyId], references: [id])
+  branch       Branch        @relation(fields: [branchId], references: [id])
+  order        Order         @relation(fields: [orderId], references: [id])
+  kitchenBatch KitchenBatch? @relation(fields: [kitchenBatchId], references: [id])
+
+  @@index([branchId, status, createdAt])
+  @@index([orderId, kind])
 }
