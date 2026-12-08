@@ -1,0 +1,69 @@
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { createPrintQueue } from './printQueue';
+import { PrinterError, printerErrorMessage, type PrinterTransport } from './transport';
+
+afterEach(() => vi.useRealTimers());
+const bytes = new Uint8Array([1]);
+
+describe('printQueue', () => {
+  it('serializa envíos simultáneos', async () => {
+    const log: string[] = [];
+    let n = 0;
+    const transport: PrinterTransport = {
+      isSupported: () => true,
+      send: async () => {
+        const id = ++n;
+        log.push(`start${id}`);
+        await new Promise((r) => setTimeout(r, 5));
+        log.push(`end${id}`);
+      },
+    };
+    const q = createPrintQueue(transport);
+    await Promise.all([q.run(bytes), q.run(bytes)]);
+    expect(log).toEqual(['start1', 'end1', 'start2', 'end2']);
+  });
+
+  it('timeout a los 15 s', async () => {
+    vi.useFakeTimers();
+    const transport: PrinterTransport = { isSupported: () => true, send: () => new Promise(() => {}) };
+    const q = createPrintQueue(transport);
+    const p = q.run(bytes);
+    const assertion = expect(p).rejects.toMatchObject({ kind: 'timeout' });
+    await vi.advanceTimersByTimeAsync(15000);
+    await assertion;
+  });
+
+  it('io reintenta una vez', async () => {
+    const send = vi.fn().mockRejectedValueOnce(new PrinterError('io')).mockResolvedValueOnce(undefined);
+    const q = createPrintQueue({ isSupported: () => true, send });
+    await q.run(bytes);
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it('io falla tras agotar reintentos', async () => {
+    const send = vi.fn().mockRejectedValue(new PrinterError('io'));
+    const q = createPrintQueue({ isSupported: () => true, send });
+    await expect(q.run(bytes)).rejects.toMatchObject({ kind: 'io' });
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it('permission no reintenta', async () => {
+    const send = vi.fn().mockRejectedValue(new PrinterError('permission'));
+    const q = createPrintQueue({ isSupported: () => true, send });
+    await expect(q.run(bytes)).rejects.toMatchObject({ kind: 'permission' });
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('un fallo no bloquea el siguiente trabajo', async () => {
+    const send = vi.fn().mockRejectedValueOnce(new PrinterError('unsupported')).mockResolvedValueOnce(undefined);
+    const q = createPrintQueue({ isSupported: () => true, send });
+    await expect(q.run(bytes)).rejects.toBeInstanceOf(PrinterError);
+    await q.run(bytes);
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it('mensajes en español', () => {
+    expect(printerErrorMessage('unavailable')).toBe('Impresora apagada o fuera de alcance');
+    expect(printerErrorMessage('timeout')).toBe('La impresora no respondió a tiempo');
+  });
+});
