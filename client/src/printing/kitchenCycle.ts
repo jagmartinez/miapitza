@@ -41,23 +41,35 @@ export interface KitchenCycleResult {
 }
 
 function toPrinterError(e: unknown): PrinterError {
-  return e instanceof PrinterError ? e : new PrinterError('io');
+  return e instanceof PrinterError ? e : new PrinterError('io', { cause: e });
 }
 
 export async function runKitchenPrintCycle(deps: KitchenCycleDeps): Promise<KitchenCycleResult> {
   const { api, store, print, render, branchId } = deps;
   const result: KitchenCycleResult = { printed: 0, failed: 0 };
+  // 1) Confirmaciones guardadas: un error de red deja la entrada y sigue con las demás
+  let stored: PendingConfirmEntry[] = [];
   try {
-    // 1) Confirmaciones guardadas
-    for (const e of await store.list()) {
+    stored = await store.list();
+  } catch (e) {
+    result.apiError ??= e;
+  }
+  for (const e of stored) {
+    try {
       // true: confirmado; false: ya no está pendiente. En ambos casos se borra.
       await api.confirm(e.jobId, e.token);
       await store.remove(e.jobId);
+    } catch (err) {
+      result.apiError ??= err;
     }
-    // 2) Pendientes en orden de creación
-    const pending = [...(await api.pending(branchId))].sort((a, b) =>
-      a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : a.id - b.id,
-    );
+  }
+  // 2) Pendientes en orden de creación
+  try {
+    const time = (s: string) => {
+      const t = Date.parse(s);
+      return Number.isNaN(t) ? 0 : t;
+    };
+    const pending = [...(await api.pending(branchId))].sort((a, b) => time(a.createdAt) - time(b.createdAt) || a.id - b.id);
     for (const job of pending) {
       const claim = await api.claim(job.id, branchId);
       if (!claim.claimed) continue;
@@ -70,11 +82,15 @@ export async function runKitchenPrintCycle(deps: KitchenCycleDeps): Promise<Kitc
       }
       result.printed++;
       await store.add({ jobId: job.id, token: claim.token });
-      await api.confirm(job.id, claim.token);
-      await store.remove(job.id);
+      try {
+        await api.confirm(job.id, claim.token);
+        await store.remove(job.id);
+      } catch (err) {
+        result.apiError ??= err; // queda guardada; se reintenta en el próximo ciclo
+      }
     }
   } catch (e) {
-    result.apiError = e;
+    result.apiError ??= e;
   }
   return result;
 }

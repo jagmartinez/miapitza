@@ -31,6 +31,39 @@ describe('printQueue', () => {
     const assertion = expect(p).rejects.toMatchObject({ kind: 'timeout' });
     await vi.advanceTimersByTimeAsync(15000);
     await assertion;
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('timeout no reintenta y bloquea el siguiente hasta que send termine', async () => {
+    vi.useFakeTimers();
+    let release!: () => void;
+    const send = vi
+      .fn()
+      .mockImplementationOnce(() => new Promise<void>((r) => { release = r; }))
+      .mockResolvedValue(undefined);
+    const q = createPrintQueue({ isSupported: () => true, send });
+    const first = q.run(bytes);
+    const firstAssert = expect(first).rejects.toMatchObject({ kind: 'timeout' });
+    const second = q.run(bytes);
+    await vi.advanceTimersByTimeAsync(15000);
+    await firstAssert;
+    expect(send).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(20000);
+    expect(send).toHaveBeenCalledTimes(1);
+    release();
+    await second;
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('limpia el temporizador tras éxito y tras fallo', async () => {
+    vi.useFakeTimers();
+    const ok = createPrintQueue({ isSupported: () => true, send: async () => {} });
+    await ok.run(bytes);
+    expect(vi.getTimerCount()).toBe(0);
+    const bad = createPrintQueue({ isSupported: () => true, send: async () => { throw new PrinterError('permission'); } });
+    await expect(bad.run(bytes)).rejects.toBeDefined();
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('io reintenta una vez', async () => {

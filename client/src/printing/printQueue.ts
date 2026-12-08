@@ -2,7 +2,12 @@ import { PrinterError, type PrinterTransport } from './transport';
 
 const NO_RETRY = new Set(['permission', 'unsupported', 'not-configured', 'timeout']);
 
-function sendWithTimeout(transport: PrinterTransport, bytes: Uint8Array, timeoutMs: number): Promise<void> {
+function sendWithTimeout(
+  transport: PrinterTransport,
+  bytes: Uint8Array,
+  timeoutMs: number,
+  onUnderlying: (settled: Promise<void>) => void,
+): Promise<void> {
   return new Promise<void>((resolve, reject) => {
     const timer = setTimeout(() => reject(new PrinterError('timeout')), timeoutMs);
     let p: Promise<void>;
@@ -13,6 +18,7 @@ function sendWithTimeout(transport: PrinterTransport, bytes: Uint8Array, timeout
       reject(e);
       return;
     }
+    onUnderlying(p.then(() => undefined, () => undefined));
     p.then(
       () => { clearTimeout(timer); resolve(); },
       (e) => { clearTimeout(timer); reject(e); },
@@ -25,14 +31,14 @@ export function createPrintQueue(transport: PrinterTransport, opts: { timeoutMs?
   const retries = opts.retries ?? 1;
   let tail: Promise<unknown> = Promise.resolve();
 
-  async function attempt(bytes: Uint8Array): Promise<void> {
+  async function attempt(bytes: Uint8Array, onUnderlying: (s: Promise<void>) => void): Promise<void> {
     let lastErr: unknown;
     for (let i = 0; i <= retries; i++) {
       try {
-        await sendWithTimeout(transport, bytes, timeoutMs);
+        await sendWithTimeout(transport, bytes, timeoutMs, onUnderlying);
         return;
       } catch (e) {
-        const err = e instanceof PrinterError ? e : new PrinterError('io');
+        const err = e instanceof PrinterError ? e : new PrinterError('io', { cause: e });
         lastErr = err;
         if (NO_RETRY.has(err.kind)) break;
       }
@@ -42,8 +48,10 @@ export function createPrintQueue(transport: PrinterTransport, opts: { timeoutMs?
 
   return {
     run(bytes: Uint8Array): Promise<void> {
-      const job = tail.then(() => attempt(bytes));
-      tail = job.catch(() => undefined);
+      let underlying: Promise<void> = Promise.resolve();
+      const job = tail.then(() => attempt(bytes, (s) => { underlying = s; }));
+      // El siguiente trabajo espera a que el envío real termine, aunque haya vencido el timeout.
+      tail = job.then(() => undefined, () => undefined).then(() => underlying);
       return job;
     },
   };

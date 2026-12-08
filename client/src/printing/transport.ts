@@ -7,8 +7,12 @@ export type PrinterErrorKind = 'unavailable' | 'permission' | 'unsupported' | 't
 
 export class PrinterError extends Error {
   kind: PrinterErrorKind;
-  constructor(kind: PrinterErrorKind, message?: string) {
+  constructor(kind: PrinterErrorKind, messageOrOpts?: string | { cause?: unknown }) {
+    const message = typeof messageOrOpts === 'string' ? messageOrOpts : undefined;
     super(message ?? printerErrorMessage(kind));
+    if (messageOrOpts && typeof messageOrOpts === 'object' && 'cause' in messageOrOpts) {
+      (this as { cause?: unknown }).cause = messageOrOpts.cause;
+    }
     this.name = 'PrinterError';
     this.kind = kind;
   }

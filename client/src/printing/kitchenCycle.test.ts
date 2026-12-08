@@ -31,7 +31,7 @@ describe('runKitchenPrintCycle', () => {
     const printed: number[] = [];
     const api = makeApi({
       pending: async () => [
-        { id: 3, createdAt: '2026-12-08T10:03:00Z' },
+        { id: 3, createdAt: '2026-12-08T10:03:00.000Z' },
         { id: 1, createdAt: '2026-12-08T10:01:00Z' },
         { id: 2, createdAt: '2026-12-08T10:02:00Z' },
       ],
@@ -64,7 +64,7 @@ describe('runKitchenPrintCycle', () => {
   it('claimed:false se salta sin imprimir', async () => {
     const print = vi.fn(async () => {});
     const api = makeApi({
-      pending: async () => [{ id: 1, createdAt: 'a' }, { id: 2, createdAt: 'b' }],
+      pending: async () => [{ id: 1, createdAt: '2026-12-08T10:00:00.000Z' }, { id: 2, createdAt: '2026-12-08T10:00:01.000Z' }],
       claim: async (id) => (id === 1 ? { claimed: false } : { claimed: true, token: 't', payload: payload(id) }),
     });
     const r = await runKitchenPrintCycle({ api, store: memStore(), render, branchId: 1, print });
@@ -76,7 +76,7 @@ describe('runKitchenPrintCycle', () => {
     const confirm = vi.fn(async () => true);
     const print = vi.fn(async () => { throw new PrinterError('unavailable'); });
     const store = memStore();
-    const api = makeApi({ pending: async () => [{ id: 1, createdAt: 'a' }, { id: 2, createdAt: 'b' }], confirm });
+    const api = makeApi({ pending: async () => [{ id: 1, createdAt: '2026-12-08T10:00:00.000Z' }, { id: 2, createdAt: '2026-12-08T10:00:01.000Z' }], confirm });
     const r = await runKitchenPrintCycle({ api, store, render, branchId: 1, print });
     expect(print).toHaveBeenCalledTimes(1);
     expect(confirm).not.toHaveBeenCalled();
@@ -86,7 +86,7 @@ describe('runKitchenPrintCycle', () => {
   });
 
   it('error no-PrinterError se envuelve en io', async () => {
-    const api = makeApi({ pending: async () => [{ id: 1, createdAt: 'a' }] });
+    const api = makeApi({ pending: async () => [{ id: 1, createdAt: '2026-12-08T10:00:00.000Z' }] });
     const r = await runKitchenPrintCycle({ api, store: memStore(), render, branchId: 1, print: async () => { throw new Error('boom'); } });
     expect(r.lastError).toBeInstanceOf(PrinterError);
     expect(r.lastError?.kind).toBe('io');
@@ -94,7 +94,7 @@ describe('runKitchenPrintCycle', () => {
 
   it('error de red en confirm deja la entrada guardada', async () => {
     const store = memStore();
-    const api = makeApi({ pending: async () => [{ id: 1, createdAt: 'a' }], confirm: async () => { throw new Error('net'); } });
+    const api = makeApi({ pending: async () => [{ id: 1, createdAt: '2026-12-08T10:00:00.000Z' }], confirm: async () => { throw new Error('net'); } });
     const r = await runKitchenPrintCycle({ api, store, render, branchId: 1, print: async () => {} });
     expect(store.items).toEqual([{ jobId: 1, token: 't1' }]);
     expect(r.printed).toBe(1);
@@ -103,9 +103,72 @@ describe('runKitchenPrintCycle', () => {
 
   it('confirm false borra la entrada', async () => {
     const store = memStore();
-    const api = makeApi({ pending: async () => [{ id: 1, createdAt: 'a' }], confirm: async () => false });
+    const api = makeApi({ pending: async () => [{ id: 1, createdAt: '2026-12-08T10:00:00.000Z' }], confirm: async () => false });
     await runKitchenPrintCycle({ api, store, render, branchId: 1, print: async () => {} });
     expect(store.items).toEqual([]);
+  });
+});
+
+describe('ciclo resistente', () => {
+  it('confirmación guardada que lanza no bloquea las comandas nuevas', async () => {
+    const store = memStore([{ jobId: 9, token: 'x' }, { jobId: 8, token: 'y' }, { jobId: 7, token: 'z' }]);
+    const printed: number[] = [];
+    const api = makeApi({
+      pending: async () => [{ id: 1, createdAt: '2026-12-08T10:00:00.000Z' }],
+      confirm: async (id) => {
+        if (id === 9) throw new Error('net');
+        return id !== 8; // 8 -> false
+      },
+    });
+    const r = await runKitchenPrintCycle({ api, store, render, branchId: 1, print: async (b) => { printed.push(b[0]); } });
+    expect(printed).toEqual([1]);
+    expect(store.items).toEqual([{ jobId: 9, token: 'x' }]);
+    expect(r.apiError).toBeDefined();
+    expect(r.printed).toBe(1);
+  });
+
+  it('confirm que lanza tras imprimir no aborta los siguientes', async () => {
+    const store = memStore();
+    const printed: number[] = [];
+    const api = makeApi({
+      pending: async () => [{ id: 1, createdAt: '2026-12-08T10:00:00.000Z' }, { id: 2, createdAt: '2026-12-08T10:00:01.000Z' }],
+      confirm: async (id) => { if (id === 1) throw new Error('net'); return true; },
+    });
+    const r = await runKitchenPrintCycle({ api, store, render, branchId: 1, print: async (b) => { printed.push(b[0]); } });
+    expect(printed).toEqual([1, 2]);
+    expect(store.items).toEqual([{ jobId: 1, token: 't1' }]);
+    expect(r.printed).toBe(2);
+    expect(r.apiError).toBeDefined();
+  });
+
+  it('fallo de claim detiene el ciclo con apiError', async () => {
+    const print = vi.fn(async () => {});
+    const api = makeApi({
+      pending: async () => [{ id: 1, createdAt: '2026-12-08T10:00:00.000Z' }, { id: 2, createdAt: '2026-12-08T10:00:01.000Z' }],
+      claim: async () => { throw new Error('net'); },
+    });
+    const r = await runKitchenPrintCycle({ api, store: memStore(), render, branchId: 1, print });
+    expect(print).not.toHaveBeenCalled();
+    expect(r.apiError).toBeDefined();
+  });
+
+  it('ordena por fecha real, no por texto', async () => {
+    const printed: number[] = [];
+    const api = makeApi({
+      pending: async () => [
+        { id: 2, createdAt: '2026-12-08T10:00:00.000+02:00' },
+        { id: 1, createdAt: '2026-12-08T09:30:00.000Z' },
+      ],
+    });
+    await runKitchenPrintCycle({ api, store: memStore(), render, branchId: 1, print: async (b) => { printed.push(b[0]); } });
+    expect(printed).toEqual([2, 1]);
+  });
+
+  it('error no-PrinterError conserva la causa', async () => {
+    const boom = new Error('boom');
+    const api = makeApi({ pending: async () => [{ id: 1, createdAt: '2026-12-08T10:00:00.000Z' }] });
+    const r = await runKitchenPrintCycle({ api, store: memStore(), render, branchId: 1, print: async () => { throw boom; } });
+    expect((r.lastError as any).cause).toBe(boom);
   });
 });
 
