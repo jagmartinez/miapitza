@@ -1,7 +1,7 @@
 import type { Request, Response, NextFunction } from 'express';
 
 const REDACT = new Set(['password', 'code', 'code_verifier', 'refresh_token', 'client_secret', 'secret']);
-const DROP_HEADERS = new Set(['authorization', 'x-spike-key']);
+const DROP_HEADERS = new Set(['authorization', 'x-spike-key', 'cookie']);
 const MAX_BODY = 2048;
 
 function redact(v: unknown, depth = 0): unknown {

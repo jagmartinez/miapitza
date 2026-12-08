@@ -13,6 +13,9 @@ export const REFRESH_TTL_S = 30 * 24 * 3600;
 export const CODE_TTL_MS = 60_000;
 export const CONSENT_TTL_MS = 10 * 60_000;
 const MAX_CONSENT_ATTEMPTS = 5;
+const CIMD_MAX_BYTES = 5 * 1024;
+const CIMD_TTL_MS = 10 * 60_000;
+const SUPPORTED_SCOPES = ['dot:read', 'dot:hr.decide'];
 const DECIDE_SCOPE = 'dot:hr.decide';
 
 const newToken = () => crypto.randomBytes(32).toString('base64url');
@@ -27,6 +30,7 @@ interface RefreshRec { clientId: string; scopes: string[]; resource?: string; ex
 export class SpikeOAuthProvider implements OAuthServerProvider {
   private pending = new Map<string, Pending>();
   private codes = new Map<string, CodeRec>();
+  private cimdCache = new Map<string, { client: OAuthClientInformationFull; expires: number }>();
   readonly clientsStore: OAuthRegisteredClientsStore;
 
   constructor(private readonly store: SpikeStore, private readonly opts: { password: string; baseUrl: string }) {
@@ -50,13 +54,20 @@ export class SpikeOAuthProvider implements OAuthServerProvider {
     if (stored) return stored;
     if (!/^https:\/\//i.test(id)) return undefined;
     // CIMD: el client_id es la URL de un documento de metadatos del cliente.
+    const hit = this.cimdCache.get(id);
+    if (hit && hit.expires > Date.now()) return hit.client;
     try {
-      const r = await fetch(id, { signal: AbortSignal.timeout(5000), headers: { accept: 'application/json' } });
+      const r = await fetch(id, { signal: AbortSignal.timeout(5000), redirect: 'error', headers: { accept: 'application/json' } });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      const doc: any = await r.json();
-      logEvent('cimd_fetched', { client_id: id, doc });
-      if (!Array.isArray(doc.redirect_uris) || !doc.redirect_uris.length) return undefined;
-      return { client_id: id, redirect_uris: doc.redirect_uris, token_endpoint_auth_method: 'none' } as OAuthClientInformationFull;
+      const text = await r.text();
+      if (Buffer.byteLength(text) > CIMD_MAX_BYTES) throw new Error('documento demasiado grande');
+      const doc: any = JSON.parse(text);
+      logEvent('cimd_fetched', { client_id: id, doc: text.length > 2048 ? text.slice(0, 2048) + '…' : text });
+      if (doc.client_id !== id) throw new Error('client_id del documento no coincide');
+      if (!Array.isArray(doc.redirect_uris) || !doc.redirect_uris.length) throw new Error('sin redirect_uris');
+      const client = { client_id: id, redirect_uris: doc.redirect_uris, token_endpoint_auth_method: 'none' } as OAuthClientInformationFull;
+      this.cimdCache.set(id, { client, expires: Date.now() + CIMD_TTL_MS });
+      return client;
     } catch (e) {
       logEvent('cimd_error', { client_id: id, error: String(e) });
       return undefined;
@@ -70,12 +81,15 @@ export class SpikeOAuthProvider implements OAuthServerProvider {
   }
 
   async authorize(client: OAuthClientInformationFull, params: AuthorizationParams, res: Response): Promise<void> {
+    const now = Date.now();
+    for (const [k, v] of this.pending) if (v.expires < now) this.pending.delete(k);
+    const scopes = (params.scopes ?? []).filter(x => SUPPORTED_SCOPES.includes(x));
     const id = newToken();
     this.pending.set(id, {
       clientId: client.client_id,
       redirectUri: params.redirectUri,
       codeChallenge: params.codeChallenge,
-      scopes: params.scopes?.length ? params.scopes : ['dot:read'],
+      scopes: scopes.length ? scopes : ['dot:read'],
       resource: params.resource?.href,
       state: params.state,
       expires: Date.now() + CONSENT_TTL_MS,

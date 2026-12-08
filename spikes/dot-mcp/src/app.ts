@@ -1,5 +1,6 @@
 import express from 'express';
 import { mcpAuthRouter, createOAuthMetadata } from '@modelcontextprotocol/sdk/server/auth/router.js';
+import { rateLimit } from 'express-rate-limit';
 import { SpikeStore } from './store';
 import { SpikeOAuthProvider } from './oauth-provider';
 import { requestLogger } from './request-log';
@@ -17,7 +18,8 @@ export function createApp(opts: { store: SpikeStore; password: string; baseUrl: 
   const issuerUrl = new URL(opts.baseUrl);
   const scopesSupported = ['dot:read', 'dot:hr.decide'];
 
-  app.post('/authorize/consent', (req, res) => provider.consent(req.body, res));
+  const consentLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 20, standardHeaders: true, legacyHeaders: false, message: 'Demasiados intentos. Espera unos minutos.' });
+  app.post('/authorize/consent', consentLimiter, (req, res) => provider.consent(req.body, res));
 
   app.get('/.well-known/oauth-authorization-server', (_req, res) => {
     res.json({ ...createOAuthMetadata({ provider, issuerUrl, scopesSupported }), client_id_metadata_document_supported: true });

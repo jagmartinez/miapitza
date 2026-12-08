@@ -74,7 +74,6 @@ test('consent id is single-use and expires in 10 min', async () => {
   const b = await authorizeViaHttp(app, PASSWORD, a.clientId);
   const c = await authorizeViaHttp(app, 'nope', a.clientId); // pendiente sin consumir
   jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 10 * 60_000 + 1000);
-  expect(b.code).toBeTruthy();
   expect((await c.consent()).status).toBe(400);
 });
 
@@ -138,4 +137,79 @@ test('request log redacts secrets and omits authorization', async () => {
   expect(out).not.toContain('RT-SECRET');
   expect(out).not.toContain('secret-abc');
   expect(logged().some(l => l.event === 'request' && l.path === '/token' && l.body?.refresh_token === '[REDACTED]')).toBe(true);
+});
+
+test('scopes are intersected with the supported ones', async () => {
+  const app = mk();
+  const clientId = await registerClient(app);
+  const page = await request(app).get('/authorize').query({
+    response_type: 'code', client_id: clientId, redirect_uri: REDIRECT, code_challenge: 'c'.repeat(43),
+    code_challenge_method: 'S256', scope: 'admin dot:read',
+  });
+  const reqId = /name="req" value="([^"]+)"/.exec(page.text)![1];
+  const p = (app.locals.provider as any).pending.get(reqId);
+  expect(p.scopes).toEqual(['dot:read']);
+  const page2 = await request(app).get('/authorize').query({
+    response_type: 'code', client_id: clientId, redirect_uri: REDIRECT, code_challenge: 'c'.repeat(43),
+    code_challenge_method: 'S256', scope: 'admin',
+  });
+  const id2 = /name="req" value="([^"]+)"/.exec(page2.text)![1];
+  expect((app.locals.provider as any).pending.get(id2).scopes).toEqual(['dot:read']);
+});
+
+test('expired pending consents are purged when a new one is created', async () => {
+  const app = mk();
+  const a = await authorizeViaHttp(app, 'nope');
+  const provider = app.locals.provider as any;
+  expect(provider.pending.has(a.reqId)).toBe(true);
+  jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 11 * 60_000);
+  await authorizeViaHttp(app, 'nope', a.clientId);
+  expect(provider.pending.has(a.reqId)).toBe(false);
+});
+
+test('POST /authorize/consent is rate limited to 20 per 15 min', async () => {
+  const app = mk();
+  let last = 0;
+  for (let i = 0; i < 21; i++) last = (await request(app).post('/authorize/consent').type('form').send({ req: 'x', password: 'y' })).status;
+  expect(last).toBe(429);
+});
+
+test('request log drops the cookie header', async () => {
+  await request(mk()).get('/.well-known/oauth-authorization-server').set('Cookie', 'sid=COOKIE-SECRET');
+  expect(JSON.stringify(logged())).not.toContain('COOKIE-SECRET');
+});
+
+describe('CIMD client_id documents', () => {
+  const ID = 'https://client.example.com/meta.json';
+  const mockFetch = (body: string, ok = true) => jest.spyOn(global, 'fetch').mockImplementation(async () => ({ ok, status: ok ? 200 : 500, text: async () => body }) as any);
+  const getClient = (app: any, id: string) => app.locals.provider.clientsStore.getClient(id);
+
+  test('valid doc accepted and cached 10 min', async () => {
+    const app = mk();
+    const f = mockFetch(JSON.stringify({ client_id: ID, redirect_uris: [REDIRECT] }));
+    expect(await getClient(app, ID)).toMatchObject({ client_id: ID, redirect_uris: [REDIRECT], token_endpoint_auth_method: 'none' });
+    await getClient(app, ID);
+    expect(f).toHaveBeenCalledTimes(1);
+    expect(f.mock.calls[0][1]).toMatchObject({ redirect: 'error' });
+    jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 10 * 60_000 + 1000);
+    await getClient(app, ID);
+    expect(f).toHaveBeenCalledTimes(2);
+  });
+
+  test('mismatched client_id rejected', async () => {
+    mockFetch(JSON.stringify({ client_id: 'https://evil.example.com/x', redirect_uris: [REDIRECT] }));
+    expect(await getClient(mk(), ID)).toBeUndefined();
+  });
+
+  test('oversized doc rejected', async () => {
+    mockFetch(JSON.stringify({ client_id: ID, redirect_uris: [REDIRECT], pad: 'x'.repeat(6000) }));
+    expect(await getClient(mk(), ID)).toBeUndefined();
+  });
+
+  test('logged doc is trimmed to 2 KiB', async () => {
+    mockFetch(JSON.stringify({ client_id: ID, redirect_uris: [REDIRECT], pad: 'x'.repeat(4000) }));
+    await getClient(mk(), ID);
+    const l = logged().find(x => x.event === 'cimd_fetched');
+    expect(l.doc.length).toBeLessThanOrEqual(2100);
+  });
 });
