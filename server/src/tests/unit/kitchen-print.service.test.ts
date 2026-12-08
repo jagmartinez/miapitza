@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import prisma from '../../utils/prisma';
 import { OrderService } from '../../services/order.service';
-import { KITCHEN_PRINT_CLAIM_LEASE_MS, KitchenPrintService } from '../../services/kitchen-print.service';
+import { KITCHEN_PRINT_CLAIM_LEASE_MS, KitchenPrintEmptyError, KitchenPrintService } from '../../services/kitchen-print.service';
 import type { KitchenNotice, KitchenTicket } from '../../types/kitchen-print';
 
 afterEach(() => {
@@ -52,6 +52,7 @@ function fakeTx(options: {
     batchItems?: Row[];
     since?: Date | null;
     openBatches?: number;
+    lockedRows?: Row[];
 } = {}) {
     const jobs = options.jobs ?? [job()];
     const items = options.batchItems ?? [{
@@ -63,10 +64,19 @@ function fakeTx(options: {
     }];
     const since = options.since === undefined ? SINCE : options.since;
     return {
-        $queryRaw: jest.fn(async () => []),
+        // The COMANDA lock of an order answers with the current rows (hasSnapshot as MySQL 0/1).
+        $queryRaw: jest.fn(async (strings: TemplateStringsArray, ..._values: unknown[]) => (
+            strings.join('?').includes('hasSnapshot')
+                ? options.lockedRows ?? jobs.map((j) => ({
+                    id: j.id, companyId: j.companyId, kitchenBatchId: j.kitchenBatchId, status: j.status,
+                    hasSnapshot: j.ticketSnapshot != null ? 1n : 0n
+                }))
+                : []
+        )),
         kitchenPrintJob: {
             create: jest.fn(async (args: { data: Row }) => ({ id: 77, ...args.data })),
             findFirst: jest.fn(async (args: { where: { id: number } }) => jobs.find((j) => j.id === args.where.id) ?? null),
+            findUnique: jest.fn(async (args: { where: { id: number } }) => jobs.find((j) => j.id === args.where.id) ?? null),
             findMany: jest.fn(async () => jobs),
             update: jest.fn(async (args: unknown) => args),
             updateMany: jest.fn(async (_args: unknown) => ({ count: 1 }))
@@ -85,6 +95,7 @@ function fakeTx(options: {
             })),
             findUnique: jest.fn(async () => ({
                 sequence: 2,
+                sentAt: new Date('2026-12-08T12:30:00Z'),
                 order: {
                     id: 41,
                     tableId: 12,
@@ -174,7 +185,7 @@ describe('KitchenPrintService.claim', () => {
                 orderNumber: '000041',
                 table: '5',
                 waiter: 'Ana',
-                time: '2026-12-08T11:58:00.000Z',
+                time: '2026-12-08T12:30:00.000Z',
                 batchSequence: 2,
                 items: [{ quantity: 2, name: 'Pizza Margarita', modifiers: ['Sin cebolla'], notes: null, originTableNumber: null }],
                 notes: null
@@ -344,6 +355,39 @@ describe('KitchenPrintService.recordVoid', () => {
     });
 });
 
+describe('KitchenPrintService record* decide on the locked row', () => {
+    it('lockOrderJobs reads hasSnapshot in the FOR UPDATE statement and never re-reads with a plain query', async () => {
+        const tx = fakeTx({ lockedRows: [{ id: 50, companyId: 1, kitchenBatchId: 7, status: 'PENDING', hasSnapshot: 1n }] });
+        const jobs = await KitchenPrintService.lockOrderJobs(tx as never, 41);
+        expect(jobs).toEqual([{ id: 50, companyId: 1, kitchenBatchId: 7, status: 'PENDING', hasSnapshot: true }]);
+        expect(sqlOf(tx, 0)).toContain('(ticketSnapshot IS NOT NULL) AS hasSnapshot');
+        expect(sqlOf(tx, 0)).toContain('FOR UPDATE');
+        expect(tx.kitchenPrintJob.findMany).not.toHaveBeenCalled();
+    });
+
+    it('recordVoid notifies when only the locked (current) row shows the snapshot', async () => {
+        // A stale plain read would still see no snapshot.
+        const tx = fakeTx({ lockedRows: [{ id: 50, companyId: 1, kitchenBatchId: 7, status: 'PENDING', hasSnapshot: 1 }] });
+        await KitchenPrintService.recordVoid(tx as never, {
+            companyId: 1, orderId: 41, kitchenBatchId: 7, line: voidedLine, actorName: 'Luis', reason: null
+        });
+        expect((tx.kitchenPrintJob.create.mock.calls[0][0] as { data: Row }).data.kind).toBe('ANULACION');
+    });
+
+    it('recordCancel does not skip a comanda the locked row shows as printed', async () => {
+        const tx = fakeTx({ lockedRows: [{ id: 50, companyId: 1, kitchenBatchId: 7, status: 'PENDING', hasSnapshot: 1n }] });
+        await KitchenPrintService.recordCancel(tx as never, { companyId: 1, orderId: 41, actorName: 'Luis', reason: null });
+        expect(tx.kitchenPrintJob.updateMany).not.toHaveBeenCalled();
+        expect((tx.kitchenPrintJob.create.mock.calls[0][0] as { data: Row }).data.kind).toBe('CANCELACION');
+    });
+
+    it('recordFullTransfer ignores rows of another company', async () => {
+        const tx = fakeTx({ lockedRows: [{ id: 50, companyId: 2, kitchenBatchId: 7, status: 'PRINTED', hasSnapshot: 1n }] });
+        await KitchenPrintService.recordFullTransfer(tx as never, { companyId: 1, orderId: 41, fromTable: '5', toTable: '8', actorName: 'Luis' });
+        expect(tx.kitchenPrintJob.create).not.toHaveBeenCalled();
+    });
+});
+
 describe('KitchenPrintService.recordCancel', () => {
     it('skips every unprinted comanda and creates no notice', async () => {
         const tx = fakeTx({ jobs: [job({ id: 50 }), job({ id: 51, kitchenBatchId: 8 })] });
@@ -424,6 +468,32 @@ describe('KitchenPrintService.reprintBatch', () => {
         const update = tx.kitchenPrintJob.update.mock.calls[0][0] as { data: Row };
         expect(update.data.printClaimToken).toBe(result.token);
         expect(update.data.ticketSnapshot).toBeDefined();
+    });
+
+    it('a PENDING comanda whose lines were all voided becomes SKIPPED, gets no snapshot and throws KitchenPrintEmptyError', async () => {
+        const tx = fakeTx({ jobs: [job()], batchItems: [] });
+        useTx(tx);
+        const error = await KitchenPrintService.reprintBatch(1, 3, 7).catch((e: unknown) => e);
+        expect(error).toBeInstanceOf(KitchenPrintEmptyError);
+        expect((error as Error).message).toBe('La tanda no tiene líneas para imprimir');
+        expect(tx.kitchenPrintJob.update).toHaveBeenCalledTimes(1);
+        expect(tx.kitchenPrintJob.update).toHaveBeenCalledWith({ where: { id: 50 }, data: { status: 'SKIPPED' } });
+        expect(tx.kitchenPrintJob.create).not.toHaveBeenCalled();
+    });
+
+    it('a legacy batch (no job) with no live lines throws and writes no job or snapshot', async () => {
+        const tx = fakeTx({ jobs: [], batchItems: [] });
+        useTx(tx);
+        await expect(KitchenPrintService.reprintBatch(1, 3, 7)).rejects.toBeInstanceOf(KitchenPrintEmptyError);
+        expect(tx.kitchenPrintJob.create).not.toHaveBeenCalled();
+        expect(tx.kitchenPrintJob.update).not.toHaveBeenCalled();
+    });
+
+    it('a PRINTED comanda without snapshot and no live lines throws without writing', async () => {
+        const tx = fakeTx({ jobs: [job({ status: 'PRINTED' })], batchItems: [] });
+        useTx(tx);
+        await expect(KitchenPrintService.reprintBatch(1, 3, 7)).rejects.toBeInstanceOf(KitchenPrintEmptyError);
+        expect(tx.kitchenPrintJob.update).not.toHaveBeenCalled();
     });
 
     it('returns the frozen snapshot and token null for a PRINTED comanda', async () => {
