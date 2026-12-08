@@ -12,7 +12,7 @@ export interface KitchenLine {
     modifiers?: Array<{ name: string; price?: number }>;
     /** Cuentas por silla: null = the table. */
     seat?: number | null;
-    /** Table the line came from (joined or moved); differs from the batch's table only then. */
+    /** Table the line came from. Only a join or a partial transfer stamps it (a full transfer does not); it differs from the batch's table only then. */
     originTableId?: number | null;
 }
 

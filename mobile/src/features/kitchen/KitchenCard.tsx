@@ -14,9 +14,11 @@ interface Props {
     starting: boolean;
     onStart: () => void;
     onReady: () => void;
+    /** Table id -> number, for seats that came from another table; absent or incomplete = "Otra mesa". */
+    tableNumbers?: ReadonlyMap<number, string>;
 }
 
-export function KitchenCard({ batch, config, now, canManage, starting, onStart, onReady }: Props) {
+export function KitchenCard({ batch, config, now, canManage, starting, onStart, onReady, tableNumbers }: Props) {
     const minutes = getKdsWaitMinutes(batch, now);
     const timeClass = config && Number.isFinite(config.warningMinutes) && Number.isFinite(config.urgentMinutes) ? getKdsTimeClass(minutes, config) : 'time-normal';
     const pendingStart = batch.status === 'SENT_TO_KITCHEN';
@@ -50,8 +52,10 @@ export function KitchenCard({ batch, config, now, canManage, starting, onStart, 
             <ul className="kitchen-card-lines" ref={linesRef} onScroll={measure}>
                 {batch.items.map((line) => {
                     const voided = isVoidedOrderLine(line as Parameters<typeof isVoidedOrderLine>[0]);
-                    // Cuentas por silla: the cook has no table map, so a seat that came from another table says "Otra mesa".
-                    const seat = seatLabel(line.seat, foreignTable(line, batch.tableId) != null ? 'Otra mesa' : null);
+                    // Cuentas por silla: a seat that came from another table carries that table's number (as on the web KDS),
+                    // or "Otra mesa" while the numbers are not available.
+                    const origin = foreignTable(line, batch.tableId);
+                    const seat = seatLabel(line.seat, origin != null ? tableNumbers?.get(origin) ?? 'Otra mesa' : null);
                     return (
                     <li key={line.id} className={voided ? 'is-void' : undefined}>
                         <div className="kitchen-line-name">

@@ -35,17 +35,18 @@ function fakeRealtime() {
     };
 }
 
-function setup(over: { branchName?: string | null; queue?: () => Promise<KitchenBatch[]>; recent?: KitchenBatch[]; canManage?: boolean; start?: () => Promise<void>; undoMs?: number } = {}) {
+function setup(over: { branchName?: string | null; queue?: () => Promise<KitchenBatch[]>; recent?: KitchenBatch[]; canManage?: boolean; start?: () => Promise<void>; undoMs?: number; tableNumbers?: () => Promise<Map<number, string>>; sessionReady?: boolean } = {}) {
     const api = {
         queue: vi.fn(over.queue ?? (async () => [mk(1), mk(2)])),
         config: vi.fn(async () => ({ warningMinutes: 5, urgentMinutes: 10 })),
         recent: vi.fn(async () => over.recent ?? []),
+        tableNumbers: vi.fn(over.tableNumbers ?? (async () => new Map<number, string>())),
         start: vi.fn(over.start ?? (async () => {})),
         ready: vi.fn(async () => {}),
         release: vi.fn(async () => {}),
     };
     const realtime = fakeRealtime();
-    const utils = render(<KitchenBoard api={api as never} realtime={realtime} canManage={over.canManage ?? true} branchName={over.branchName} connection="online" undoMs={over.undoMs ?? 60_000} />);
+    const utils = render(<KitchenBoard api={api as never} realtime={realtime} canManage={over.canManage ?? true} branchName={over.branchName} connection="online" undoMs={over.undoMs ?? 60_000} sessionReady={over.sessionReady} />);
     return { api, realtime, ...utils };
 }
 
@@ -221,5 +222,72 @@ describe('KitchenBoard', () => {
         setup();
         await screen.findByText('M1');
         expect(screen.getByTestId('kitchen-toasts')).toBeInTheDocument();
+    });
+
+    describe('cuentas por silla: números de mesa', () => {
+        const line = (id: number, originTableId: number) => ({ id, quantity: 1, sentAt: new Date().toISOString(), menuItem: { name: 'Taco' }, seat: 1, originTableId });
+        const joined = () => mk(1, { tableId: 4, items: [line(10, 7), line(11, 9)] });
+
+        it('loads the table numbers once and labels the seats of joined tables', async () => {
+            const { api, realtime } = setup({ queue: async () => [joined()], tableNumbers: async () => new Map([[7, '7'], [9, '9']]) });
+            expect(await screen.findByText('7 · Silla 1')).toBeInTheDocument();
+            expect(screen.getByText('9 · Silla 1')).toBeInTheDocument();
+            api.queue.mockResolvedValue([joined(), mk(2)]);
+            act(() => realtime.emit('ORDER_SENT_TO_KITCHEN'));
+            await screen.findByText('M2');
+            expect(screen.getByText('7 · Silla 1')).toBeInTheDocument();
+            expect(api.tableNumbers).toHaveBeenCalledTimes(1);
+        });
+
+        it('does not ask for the tables while no seat comes from another table', async () => {
+            const { api } = setup();
+            expect(await screen.findByText('M1')).toBeInTheDocument();
+            expect(api.tableNumbers).not.toHaveBeenCalled();
+        });
+
+        it('a failed load keeps "Otra mesa" and the board working, without asking again', async () => {
+            const clockSpy = vi.spyOn(Date, 'now');
+            try {
+                const t0 = new Date().getTime();
+                clockSpy.mockReturnValue(t0);
+                const { api, realtime } = setup({ queue: async () => [joined()], tableNumbers: async () => Promise.reject(Object.assign(new Error('x'), { response: { status: 403 } })) });
+                expect(await screen.findAllByText('Otra mesa · Silla 1')).toHaveLength(2);
+                await waitFor(() => expect(api.tableNumbers).toHaveBeenCalledTimes(1));
+                // Well past the retry wait: a rejection is final.
+                clockSpy.mockReturnValue(t0 + 10 * 60_000);
+                api.queue.mockResolvedValue([joined(), mk(2)]);
+                act(() => realtime.emit('ORDER_SENT_TO_KITCHEN'));
+                await screen.findByText('M2');
+                expect(screen.getAllByText('Otra mesa · Silla 1')).toHaveLength(2);
+                expect(screen.getAllByRole('button', { name: 'Listo' })[0]).toBeEnabled();
+                expect(api.tableNumbers).toHaveBeenCalledTimes(1);
+            } finally {
+                clockSpy.mockRestore();
+            }
+        });
+
+        it('a load that got no answer (offline) is tried again a minute later', async () => {
+            const tableNumbers = vi.fn<() => Promise<Map<number, string>>>().mockRejectedValueOnce(new Error('Network Error')).mockResolvedValue(new Map([[7, '7'], [9, '9']]));
+            const clockSpy = vi.spyOn(Date, 'now');
+            try {
+                const t0 = new Date().getTime();
+                clockSpy.mockReturnValue(t0);
+                const { api, realtime } = setup({ queue: async () => [joined()], tableNumbers });
+                expect(await screen.findAllByText('Otra mesa · Silla 1')).toHaveLength(2);
+                await waitFor(() => expect(api.tableNumbers).toHaveBeenCalledTimes(1));
+                clockSpy.mockReturnValue(t0 + 30_000);
+                api.queue.mockResolvedValue([joined(), mk(2)]);
+                act(() => realtime.emit('ORDER_SENT_TO_KITCHEN'));
+                await screen.findByText('M2');
+                expect(api.tableNumbers).toHaveBeenCalledTimes(1);
+                api.queue.mockResolvedValue([joined(), mk(2), mk(3)]);
+                clockSpy.mockReturnValue(t0 + 61_000);
+                act(() => realtime.emit('ORDER_SENT_TO_KITCHEN'));
+                expect(await screen.findByText('7 · Silla 1')).toBeInTheDocument();
+                expect(api.tableNumbers).toHaveBeenCalledTimes(2);
+            } finally {
+                clockSpy.mockRestore();
+            }
+        });
     });
 });

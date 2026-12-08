@@ -6,7 +6,7 @@ import { makeApi, makeDrafts, makeRealtime, orderOf, result, serverItem, userSes
 const plan = { tables: [{ id: 2, number: '2', capacity: 3, activeTableGroup: null }] };
 const seatsOn = { values: { 'tables.seatAccounts': { value: 'true' } } };
 
-function setup(over: Record<string, unknown> = {}, orderId = 102, userId = 7) {
+function setup(over: Record<string, unknown> = {}, orderId: number | string = 102, userId = 7, props: Record<string, unknown> = {}) {
     const api = makeApi({
         resolvedSettings: vi.fn().mockResolvedValue(seatsOn),
         floorPlan: vi.fn().mockResolvedValue(result(plan)),
@@ -25,6 +25,7 @@ function setup(over: Record<string, unknown> = {}, orderId = 102, userId = 7) {
             intent="view"
             invalidate={vi.fn().mockResolvedValue(undefined)}
             onBack={vi.fn()}
+            {...props}
         />,
     );
     return { api };
@@ -40,6 +41,7 @@ const ticket = () => screen.getByRole('region', { name: 'Ticket' });
 beforeEach(() => {
     clearSeatAccountsCache();
     clearActiveSeatMemory();
+    localStorage.clear(); // the setting is also kept on the device: "off" must not inherit an earlier "on"
 });
 afterEach(() => {
     cleanup();
@@ -184,5 +186,182 @@ describe('OrderScreen con cuentas por silla', () => {
         setup();
         const again = await screen.findByRole('radiogroup', { name: 'Agregar productos a' });
         expect(within(again).getByRole('radio', { name: 'Mesa' })).toHaveAttribute('aria-checked', 'true');
+    });
+
+    const seated = (id: number, name: string, originTableId: number | null) => serverItem(id, id - 500, name, { sentAt: null, seat: 1, originTableId });
+    const headings = () => within(ticket()).getAllByRole('heading', { level: 4 }).map((h) => h.textContent);
+    const two = { tables: [{ id: 2, number: '2', capacity: 3, activeTableGroup: null }, { id: 7, number: '7', capacity: 2, activeTableGroup: null }] };
+
+    it('la mesa de la orden manda sobre la de la ruta: en un grupo la orden puede estar en otra mesa del grupo', async () => {
+        // The route opened table 2 (primary of the group) but the order sits on table 7.
+        setup({
+            floorPlan: vi.fn().mockResolvedValue(result(two)),
+            orderDetail: vi.fn().mockResolvedValue(orderOf([seated(501, 'Pizza Margarita', 7), seated(502, 'Cola', 2)], { tableId: 7, table: { id: 7, number: '7' } })),
+        });
+        await within(ticket()).findByRole('heading', { name: '2 · Silla 1' });
+        expect(headings()).toEqual(['Silla 1', '2 · Silla 1']);
+    });
+
+    it('la mesa de la orden también sale de order.table.id cuando no trae tableId', async () => {
+        setup({
+            floorPlan: vi.fn().mockResolvedValue(result(two)),
+            orderDetail: vi.fn().mockResolvedValue(orderOf([seated(501, 'Pizza Margarita', 7), seated(502, 'Cola', 2)], { tableId: undefined, table: { id: 7, number: '7' } })),
+        });
+        await within(ticket()).findByRole('heading', { name: '2 · Silla 1' });
+        expect(headings()).toEqual(['Silla 1', '2 · Silla 1']);
+    });
+
+    it('con el ajuste apagado una línea de otra mesa igual lleva el número de su mesa', async () => {
+        const { api } = setup({
+            resolvedSettings: vi.fn().mockResolvedValue({ values: {} }),
+            floorPlan: vi.fn().mockResolvedValue(result(two)),
+            orderDetail: vi.fn().mockResolvedValue(orderOf([seated(501, 'Pizza Margarita', null), seated(502, 'Cola', 7)])),
+        });
+        await within(ticket()).findByRole('heading', { name: '7 · Silla 1' });
+        expect(headings()).toEqual(['Silla 1', '7 · Silla 1']);
+        expect(screen.queryByRole('radiogroup', { name: 'Agregar productos a' })).toBeNull(); // the seat count still needs the setting
+        expect(api.floorPlan).toHaveBeenCalledTimes(1);
+    });
+
+    it('con el ajuste apagado y sin líneas de otra mesa no se pide el plano', async () => {
+        const { api } = setup({
+            resolvedSettings: vi.fn().mockResolvedValue({ values: {} }),
+            orderDetail: vi.fn().mockResolvedValue(orderOf([seated(501, 'Pizza Margarita', 2)])),
+        });
+        await within(ticket()).findByRole('heading', { name: 'Silla 1' });
+        await product('Pizza Margarita');
+        expect(api.floorPlan).not.toHaveBeenCalled();
+    });
+
+    it('con el ajuste encendido y una línea de otra mesa el plano se pide una sola vez', async () => {
+        const { api } = setup({
+            floorPlan: vi.fn().mockResolvedValue(result(two)),
+            orderDetail: vi.fn().mockResolvedValue(orderOf([seated(501, 'Pizza Margarita', null), seated(502, 'Cola', 7)])),
+        });
+        await within(ticket()).findByRole('heading', { name: '7 · Silla 1' });
+        await screen.findByRole('radiogroup', { name: 'Agregar productos a' });
+        expect(api.floorPlan).toHaveBeenCalledTimes(1);
+    });
+
+    it('una mesa con número en blanco se nombra "Otra mesa"', async () => {
+        setup({
+            floorPlan: vi.fn().mockResolvedValue(result({ tables: [two.tables[0], { ...two.tables[1], number: '   ' }] })),
+            orderDetail: vi.fn().mockResolvedValue(orderOf([seated(501, 'Pizza Margarita', null), seated(502, 'Cola', 7)])),
+        });
+        await screen.findByRole('radiogroup', { name: 'Agregar productos a' });
+        await within(ticket()).findByRole('heading', { name: 'Otra mesa · Silla 1' });
+    });
+
+    describe('orden creada sin conexión (id temporal)', () => {
+        const TEMP = 'order-1700-abcd1234';
+        const snap = { pending: 0, failed: 0 };
+        const fakeQueue = (map: Record<string, number | null>) => ({
+            getSnapshot: () => snap,
+            subscribe: () => () => undefined,
+            resolveTemp: vi.fn(async (temp: string) => map[temp] ?? null),
+            onSynced: vi.fn(() => () => undefined),
+        });
+        const real = { orderDetail: vi.fn().mockResolvedValue(orderOf([], { id: 777 })) };
+        const checked = async (name: string) => {
+            const bar = await screen.findByRole('radiogroup', { name: 'Agregar productos a' });
+            await waitFor(() => expect(within(bar).getByRole('radio', { name })).toHaveAttribute('aria-checked', 'true'));
+            return bar;
+        };
+
+        it('la silla elegida sigue a la orden cuando se sincroniza con la pantalla cerrada', async () => {
+            const map: Record<string, number | null> = { [TEMP]: null };
+            setup({}, TEMP, 7, { queue: fakeQueue(map) });
+            fireEvent.click(within(await checked('Mesa')).getByRole('radio', { name: 'Silla 2' }));
+            cleanup();
+
+            map[TEMP] = 777; // synced while the screen was closed
+            setup(real, 777, 7, { queue: fakeQueue(map) });
+            const bar = await checked('Silla 2');
+
+            // One entry per order: going back to Mesa on the real order is not undone by the old temp entry.
+            fireEvent.click(within(bar).getByRole('radio', { name: 'Mesa' }));
+            cleanup();
+            setup(real, 777, 7, { queue: fakeQueue(map) });
+            await checked('Mesa');
+            await new Promise((r) => setTimeout(r, 20));
+            await checked('Mesa');
+        });
+
+        it('la silla de otra orden temporal o de otro mesero no se hereda', async () => {
+            const map: Record<string, number | null> = { [TEMP]: null };
+            setup({}, TEMP, 7, { queue: fakeQueue(map) });
+            fireEvent.click(within(await checked('Mesa')).getByRole('radio', { name: 'Silla 2' }));
+            cleanup();
+
+            map[TEMP] = 778; // it became another order
+            setup(real, 777, 7, { queue: fakeQueue(map) });
+            await checked('Mesa');
+            await new Promise((r) => setTimeout(r, 20));
+            await checked('Mesa');
+            cleanup();
+
+            map[TEMP] = 777;
+            setup(real, 777, 8, { queue: fakeQueue(map) }); // another waiter
+            await checked('Mesa');
+            await new Promise((r) => setTimeout(r, 20));
+            await checked('Mesa');
+        });
+
+        it('elegir antes de que termine la búsqueda gana sobre la silla recordada', async () => {
+            const map: Record<string, number | null> = { [TEMP]: null };
+            setup({}, TEMP, 7, { queue: fakeQueue(map) });
+            fireEvent.click(within(await checked('Mesa')).getByRole('radio', { name: 'Silla 2' }));
+            cleanup();
+
+            let finish: (v: number | null) => void = () => undefined;
+            const slow = { ...fakeQueue(map), resolveTemp: vi.fn(() => new Promise<number | null>((r) => (finish = r))) };
+            setup(real, 777, 7, { queue: slow });
+            const bar = await checked('Mesa');
+            fireEvent.click(within(bar).getByRole('radio', { name: 'Silla 3' }));
+            finish(777);
+            await new Promise((r) => setTimeout(r, 20));
+            await checked('Silla 3');
+        });
+
+        it('si la pantalla se cierra antes de que termine la búsqueda, la silla igual pasa a la orden real', async () => {
+            const map: Record<string, number | null> = { [TEMP]: null };
+            setup({}, TEMP, 7, { queue: fakeQueue(map) });
+            fireEvent.click(within(await checked('Mesa')).getByRole('radio', { name: 'Silla 2' }));
+            cleanup();
+
+            let finish: (v: number | null) => void = () => undefined;
+            const slow = { ...fakeQueue(map), resolveTemp: vi.fn(() => new Promise<number | null>((r) => (finish = r))) };
+            setup(real, 777, 7, { queue: slow });
+            await checked('Mesa');
+            cleanup();
+            finish(777);
+            await new Promise((r) => setTimeout(r, 20));
+
+            map[TEMP] = 777;
+            setup(real, 777, 7, { queue: fakeQueue(map) });
+            await checked('Silla 2');
+        });
+
+        it('sincronizada con la pantalla abierta: al reabrirla por su id real conserva la silla y Mesa se respeta', async () => {
+            const map: Record<string, number | null> = { [TEMP]: null };
+            const listeners = new Set<(item: unknown) => void>();
+            const queue = { ...fakeQueue(map), onSynced: vi.fn((fn: (item: unknown) => void) => (listeners.add(fn), () => listeners.delete(fn))) };
+            setup(real, TEMP, 7, { queue });
+            fireEvent.click(within(await checked('Mesa')).getByRole('radio', { name: 'Silla 2' }));
+            map[TEMP] = 777;
+            listeners.forEach((fn) => fn({ operationType: 'CREATE_ORDER', entityTempId: TEMP }));
+            await waitFor(() => expect(real.orderDetail).toHaveBeenCalledWith(777));
+            cleanup();
+
+            setup(real, 777, 7, { queue: fakeQueue(map) });
+            fireEvent.click(within(await checked('Silla 2')).getByRole('radio', { name: 'Mesa' }));
+            cleanup();
+
+            // Reopened by the temp id (a stale route): the real order's choice (Mesa) wins, the old temp entry is gone.
+            setup(real, TEMP, 7, { queue: fakeQueue(map) });
+            await waitFor(() => expect(real.orderDetail).toHaveBeenCalledWith(777));
+            await new Promise((r) => setTimeout(r, 20));
+            await checked('Mesa');
+        });
     });
 });
