@@ -167,7 +167,8 @@ describe('kitchen print claim concurrency (MySQL)', () => {
         });
         let voidRun: ReturnType<typeof settledFlag> | undefined;
         try {
-            await locked.promise;
+            // A claim that fails before the barrier surfaces here, not as a hang.
+            await Promise.race([locked.promise, claim]);
             voidRun = settledFlag(voidLineA(orderId, lineAId, `kp-it-claim-first-${suffix}`));
             await waitForLockWait();
             // The void is blocked behind the claim's Order lock.
@@ -201,7 +202,8 @@ describe('kitchen print claim concurrency (MySQL)', () => {
         const voidRun = settledFlag(voidLineA(orderId, lineAId, `kp-it-void-first-${suffix}`));
         let claimRun: ReturnType<typeof settledFlag> | undefined;
         try {
-            await locked.promise;
+            // A void that fails before the barrier surfaces here, not as a hang.
+            await Promise.race([locked.promise, voidRun.tracked]);
             claimRun = settledFlag(KitchenPrintService.claim(companyId, branchId, jobId));
             await waitForLockWait();
             // The claim is blocked behind the void's Order lock.

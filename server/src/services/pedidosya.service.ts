@@ -449,7 +449,7 @@ export class PedidosYaService {
         const systemUser = await resolveIntegrationUser(companyId, 'PedidosYa (cancelación)', { allowFallback: false });
 
         try {
-            await OrderService.cancel(
+            const cancelled = await OrderService.cancel(
                 sync.orderId,
                 companyId,
                 systemUser.id,
@@ -465,6 +465,8 @@ export class PedidosYaService {
                     externalRefundReference: `PEDIDOSYA-CANCEL-${externalId}`
                 }
             );
+            // Committed: the cancellation may have created a CANCELACION notice.
+            announceKitchenPrintJob(companyId, cancelled.branchId);
         } catch (err) {
             if ((err as Error).message === ORDER_ALREADY_CANCELLED_MESSAGE) {
                 // Idempotent webhook replay: local and external state already agree.

@@ -99,6 +99,41 @@ describe('PedidosYa outbound operational contract', () => {
         }));
     });
 
+    function arrangeCancel() {
+        jest.spyOn(prisma.pedidosYaWebhookLog, 'create').mockResolvedValue({ id: 23 } as never);
+        jest.spyOn(prisma.pedidosYaWebhookLog, 'update').mockResolvedValue({} as never);
+        jest.spyOn(prisma.pedidosYaOrderSync, 'findFirst').mockResolvedValue({
+            id: 4, orderId: 9, externalId: 'PY-100'
+        } as never);
+        jest.spyOn(prisma.pedidosYaConfig, 'findMany').mockResolvedValue([{
+            id: 2, companyId: 1, branchId: null, active: true, defaultWarehouseId: 5
+        }] as never);
+        jest.spyOn(prisma.user, 'findFirst').mockResolvedValue({ id: 7 } as never);
+        jest.spyOn(prisma.pedidosYaOrderSync, 'update').mockResolvedValue({} as never);
+    }
+
+    it('announces KITCHEN_PRINT_JOB after a channel cancellation commits (possible CANCELACION)', async () => {
+        arrangeCancel();
+        const cancel = jest.spyOn(OrderService, 'cancel').mockResolvedValue({ id: 9, branchId: 3 } as never);
+        const event = jest.spyOn(WebSocketService, 'broadcastKitchenPrintJob').mockImplementation(() => undefined);
+
+        await expect(PedidosYaService.processWebhook(1, 'ORDER_CANCELLED', { id: 'PY-100' }))
+            .resolves.toEqual({ status: 'PROCESSED', logId: 23 });
+
+        expect(event).toHaveBeenCalledWith({ companyId: 1, branchId: 3, roles: ['COCINA', 'CHEF', 'ADMIN', 'SUPERADMIN'] });
+        expect(event.mock.invocationCallOrder[0]).toBeGreaterThan(cancel.mock.invocationCallOrder[0]);
+    });
+
+    it('an already-cancelled replay announces nothing', async () => {
+        arrangeCancel();
+        jest.spyOn(OrderService, 'cancel').mockRejectedValue(new Error('La orden ya está cancelada'));
+        const event = jest.spyOn(WebSocketService, 'broadcastKitchenPrintJob').mockImplementation(() => undefined);
+
+        await PedidosYaService.processWebhook(1, 'ORDER_CANCELLED', { id: 'PY-100' });
+
+        expect(event).not.toHaveBeenCalled();
+    });
+
     it('rejects an unmapped NEW_ORDER before opening the order transaction', async () => {
         jest.spyOn(prisma.pedidosYaWebhookLog, 'create').mockResolvedValue({ id: 22 } as never);
         const logUpdate = jest.spyOn(prisma.pedidosYaWebhookLog, 'update').mockResolvedValue({} as never);

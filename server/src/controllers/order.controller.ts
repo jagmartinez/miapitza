@@ -57,7 +57,7 @@ function forwardKitchenPrintError(error: unknown, next: NextFunction, fallback: 
     if (error instanceof Error && (error.message === 'Tanda de cocina no encontrada' || error.message === 'Sucursal no encontrada')) {
         return next({ statusCode: 404, message: error.message });
     }
-    // Prisma errors (P2034 -> 409) keep their own classification.
+    // Prisma errors keep the errorHandler classification (P2034 -> 503 + Retry-After).
     const bag = error as { statusCode?: unknown; name?: unknown };
     if (typeof bag.statusCode === 'number' || (typeof bag.name === 'string' && bag.name.startsWith('PrismaClient'))) {
         return next(error);
