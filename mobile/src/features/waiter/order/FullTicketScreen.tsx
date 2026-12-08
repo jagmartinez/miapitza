@@ -185,7 +185,8 @@ export function FullTicketScreen({ title, subtitle, total, drafts, serverLines, 
                             </span>
                             <span className="row-price">{money(r.price)}</span>
                             <span className="frow-action">
-                                {seats?.editable && r.line && (
+                                {/* One action per row: a ready line delivers first (the column fits a single button). */}
+                                {seats?.editable && r.line && !(canDeliver && r.state === 'ready') && (
                                     <button
                                         type="button"
                                         className="row-link"

@@ -82,6 +82,16 @@ describe('OrderScreen con cuentas por silla', () => {
         await waitFor(() => expect(api.setItemsSeat).toHaveBeenCalledWith(102, [501], null));
     });
 
+    it('en el ticket completo una línea lista muestra Entregar en vez de Silla', async () => {
+        const sentAt = new Date(Date.now() - 60_000).toISOString();
+        setup({ orderDetail: vi.fn().mockResolvedValue(orderOf([serverItem(501, 1, 'Pizza Margarita', { sentAt, seat: 2, status: 'DONE', finishedAt: sentAt })])) });
+        await screen.findByRole('radiogroup', { name: 'Agregar productos a' });
+        fireEvent.click(within(ticket()).getByRole('button', { name: 'Ver ticket completo' }));
+        const full = await screen.findByRole('region', { name: 'Ticket completo' });
+        expect(within(full).getByRole('button', { name: 'Entregar Pizza Margarita' })).toBeInTheDocument();
+        expect(within(full).queryByRole('button', { name: /Cambiar silla/ })).toBeNull();
+    });
+
     it('con la orden facturada no se cambia la silla', async () => {
         const sentAt = new Date(Date.now() - 60_000).toISOString();
         setup({ orderDetail: vi.fn().mockResolvedValue({ ...orderOf([serverItem(501, 1, 'Pizza Margarita', { sentAt, seat: 2 })]), invoiceNumber: 'F-1' }) });

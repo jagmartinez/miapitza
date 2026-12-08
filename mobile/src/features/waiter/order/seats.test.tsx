@@ -132,3 +132,21 @@ describe('Ajuste sin conexión', () => {
         expect(never.result.current).toBe(false);
     });
 });
+
+describe('Ajuste guardado en el equipo', () => {
+    it('tras reiniciar la app sin conexión recuerda el último valor', async () => {
+        clearSeatAccountsCache();
+        localStorage.clear();
+        const ok = vi.fn().mockResolvedValue({ values: { 'tables.seatAccounts': { value: 'true' } } });
+        const first = renderHook(() => useSeatAccounts(ok, 3));
+        await waitFor(() => expect(first.result.current).toBe(true));
+        first.unmount();
+        clearSeatAccountsCache(); // the app was killed: memory is gone, the device keeps it
+        const down = vi.fn().mockRejectedValue(new Error('Network Error'));
+        const second = renderHook(() => useSeatAccounts(down, 3));
+        expect(second.result.current).toBe(true);
+        await waitFor(() => expect(down).toHaveBeenCalled());
+        await new Promise((r) => setTimeout(r, 10));
+        expect(second.result.current).toBe(true);
+    });
+});

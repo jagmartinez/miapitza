@@ -135,6 +135,7 @@ export function SplitPayment({ ctx }: { ctx: ModeCtx }) {
     };
     const changeStrategy = (next: Strategy) => {
         if (locked) return;
+        seatSeq.current++;
         setStrategy(next);
         setOwners({});
         setSelectedLine(null);
@@ -181,16 +182,27 @@ export function SplitPayment({ ctx }: { ctx: ModeCtx }) {
     const seatTable = ctx.tableId ?? 0;
     const seatPreview = useMemo(() => buildSeatSplitPlan(lines, seatTable, new Map()), [lines, seatTable]);
     const canSeatSplit = !locked && strategy === 'items' && !!seatPreview && seatPreview.payers.length <= MAX_PEOPLE;
+    // The floor plan may take a moment: a later change (strategy, a charge, another tap) makes this answer stale.
+    const seatSeq = useRef(0);
+    const live = useRef({ strategy, locked, lines });
+    live.current = { strategy, locked, lines };
+    const [seatLoading, setSeatLoading] = useState(false);
     const splitBySeat = async () => {
-        if (!canSeatSplit) return;
+        if (!canSeatSplit || seatLoading) return;
+        const mine = ++seatSeq.current;
         const foreign = lines.some((l) => l.seat != null && l.originTableId != null && l.originTableId !== ctx.tableId);
         let numbers = new Map<number, string>();
         if (foreign && ctx.tableNumbers) {
+            setSeatLoading(true);
             try {
                 numbers = await ctx.tableNumbers();
             } catch {
                 /* without the floor plan the seat is named "Mesa #id" */
+            } finally {
+                setSeatLoading(false);
             }
+            const now = live.current;
+            if (mine !== seatSeq.current || now.strategy !== 'items' || now.locked || now.lines !== lines) return;
         }
         const plan = buildSeatSplitPlan(lines, seatTable, numbers);
         if (!plan || plan.payers.length > MAX_PEOPLE) return;
@@ -222,7 +234,7 @@ export function SplitPayment({ ctx }: { ctx: ModeCtx }) {
                     ))}
                 </div>
                 {canSeatSplit && (
-                    <button type="button" className="btn btn-outline pay-seat-split" onClick={() => void splitBySeat()}>
+                    <button type="button" className="btn btn-outline pay-seat-split" disabled={seatLoading} onClick={() => void splitBySeat()}>
                         Cada silla paga lo suyo
                     </button>
                 )}

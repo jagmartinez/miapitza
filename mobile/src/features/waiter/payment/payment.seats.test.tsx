@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { userSession } from '../order/testkit';
 import { makeServer } from './payment.fake';
 import PaymentScreen from './PaymentScreen';
@@ -48,6 +48,25 @@ describe('Cada silla paga lo suyo (app)', () => {
         fireEvent.click(await screen.findByRole('button', { name: 'Cada silla paga lo suyo' }));
         await screen.findByDisplayValue('Silla 1');
         expect(await screen.findByDisplayValue('7 · Silla 1')).toBeInTheDocument();
+    });
+
+    it('si el cajero cambia de forma mientras carga el plano, no pisa lo que hizo', async () => {
+        let release: (v: unknown) => void = () => undefined;
+        const floorPlan = vi.fn(() => new Promise((r) => (release = r)));
+        mount(
+            [
+                { id: 1, name: 'Pizza Margarita', price: 100, seat: 1 },
+                { id: 2, name: 'Cola', price: 50, seat: 1, originTableId: 7 },
+            ],
+            { floorPlan },
+        );
+        const btn = await screen.findByRole('button', { name: 'Cada silla paga lo suyo' });
+        fireEvent.click(btn);
+        await waitFor(() => expect(floorPlan).toHaveBeenCalled());
+        fireEvent.click(screen.getByRole('button', { name: 'Por monto' }));
+        release({ data: { tables: [{ id: 7, number: '7' }] } });
+        await new Promise((r) => setTimeout(r, 20));
+        expect(names()).toEqual(['Persona 1', 'Persona 2']);
     });
 
     it('sin sillas (o una sola) no se ofrece', async () => {

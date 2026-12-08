@@ -548,3 +548,20 @@
     text-transform: uppercase;
     letter-spacing: 0.02em;
 }
+
+/* Four actions (stepper, Nota, Silla, Quitar) must fit the narrowest ticket column (280px). */
+.trow-edit-seat {
+    padding-left: 8px;
+}
+.trow-edit-seat .stepper-btn {
+    min-width: 40px;
+}
+.trow-edit-seat .stepper-n {
+    min-width: 32px;
+}
+.trow-edit-seat .row-link {
+    padding: 0 6px;
+}
+.trow-edit-seat .row-link svg {
+    display: none;
+}

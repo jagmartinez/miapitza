@@ -35,8 +35,27 @@ const fresh = (branchId: number) => {
 /** Test hook: forget the cached setting. */
 export const clearSeatAccountsCache = () => cache.clear();
 
+// The device keeps the last value too: an app restarted without connection still knows the setting.
+const STORE_KEY = (branchId: number) => `mp.seatAccounts.${branchId}`;
+const stored = (branchId: number): boolean | undefined => {
+    try {
+        const raw = globalThis.localStorage?.getItem(STORE_KEY(branchId));
+        return raw === 'true' ? true : raw === 'false' ? false : undefined;
+    } catch {
+        return undefined;
+    }
+};
+const remember = (branchId: number, value: boolean) => {
+    cache.set(branchId, { value, at: Date.now() });
+    try {
+        globalThis.localStorage?.setItem(STORE_KEY(branchId), String(value));
+    } catch {
+        /* storage full or blocked: the memory cache still works */
+    }
+};
+
 /** Last value read for the branch, however old (offline the tablet keeps working with it). */
-const last = (branchId: number) => cache.get(branchId)?.value;
+const last = (branchId: number) => cache.get(branchId)?.value ?? stored(branchId);
 
 /** "Cuentas por silla" on for the branch. Offline or on error keeps the last value read; off if it was never read. */
 export function useSeatAccounts(load: ((branchId: number) => Promise<unknown>) | undefined, branchId: number | null | undefined): boolean {
@@ -57,7 +76,7 @@ export function useSeatAccounts(load: ((branchId: number) => Promise<unknown>) |
             .then(
                 (payload) => {
                     const value = parseSeatAccounts(payload);
-                    cache.set(branchId, { value, at: Date.now() });
+                    remember(branchId, value);
                     if (alive) setEnabled(value);
                 },
                 () => alive && setEnabled(last(branchId) ?? false),

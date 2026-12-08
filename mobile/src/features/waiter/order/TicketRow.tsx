@@ -51,7 +51,7 @@ export function TicketRow({ data, testId, expanded, highlighted, editable, busy,
                 <div className="trow-face">{face}</div>
             )}
             {editable && expanded && (
-                <div className="trow-edit">
+                <div className={`trow-edit${onSeat ? ' trow-edit-seat' : ''}`}>
                     <div className="stepper stepper-big">
                         <button type="button" className="stepper-btn" aria-label="Menos" disabled={busy} onClick={() => onQuantity(data.quantity - 1)}>
                             −
