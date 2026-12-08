@@ -345,14 +345,20 @@ export default function Kitchen({ displayMode = false }: { displayMode?: boolean
 
         const clockInterval = window.setInterval(() => setClockTick((value) => value + 1), 30_000);
 
+        let pollInFlight = false;
+        const pollQueue = () => {
+            if (showHistoryRef.current || pollInFlight) return;
+            pollInFlight = true;
+            void loadOrders().finally(() => { pollInFlight = false; });
+        };
         const refreshQueue = () => {
             if (showHistoryRef.current) return;
             // Revive el socket si se rindió o se cerró; no hace nada si ya está abierto.
             initializeWebSocket();
-            loadOrders();
+            pollQueue();
         };
         const pollInterval = window.setInterval(() => {
-            if (document.visibilityState === 'visible') refreshQueue();
+            if (document.visibilityState === 'visible') pollQueue();
         }, KITCHEN_QUEUE_POLL_MS);
         const handleVisibility = () => {
             if (document.visibilityState === 'visible') refreshQueue();
