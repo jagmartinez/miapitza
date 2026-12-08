@@ -1,0 +1,29 @@
+import express from 'express';
+import { mcpAuthRouter, createOAuthMetadata } from '@modelcontextprotocol/sdk/server/auth/router.js';
+import { SpikeStore } from './store';
+import { SpikeOAuthProvider } from './oauth-provider';
+import { requestLogger } from './request-log';
+
+export function createApp(opts: { store: SpikeStore; password: string; baseUrl: string }): express.Express {
+  const app = express();
+  app.set('trust proxy', 1);
+  const provider = new SpikeOAuthProvider(opts.store, { password: opts.password, baseUrl: opts.baseUrl });
+  app.locals.provider = provider;
+
+  app.use(express.json());
+  app.use(express.urlencoded({ extended: false }));
+  app.use(requestLogger);
+
+  const issuerUrl = new URL(opts.baseUrl);
+  const scopesSupported = ['dot:read', 'dot:hr.decide'];
+
+  app.post('/authorize/consent', (req, res) => provider.consent(req.body, res));
+
+  app.get('/.well-known/oauth-authorization-server', (_req, res) => {
+    res.json({ ...createOAuthMetadata({ provider, issuerUrl, scopesSupported }), client_id_metadata_document_supported: true });
+  });
+
+  app.use(mcpAuthRouter({ provider, issuerUrl, resourceServerUrl: new URL(opts.baseUrl + '/mcp'), scopesSupported }));
+
+  return app;
+}
