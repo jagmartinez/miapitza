@@ -52,6 +52,11 @@ const kitchenItemStatusLabel: Record<OrderItem['status'], string> = {
 
 const kitchenOrderKey = (order: Order) => `${order.id}:${order.kitchenBatchId ?? 'legacy'}`;
 
+// Sin impresora en cocina: marcar "Lista" no abre la ventana de impresión.
+const AUTO_PRINT_ON_READY = false;
+// Respaldo del tiempo real: la cola se vuelve a pedir aunque el socket se caiga en silencio.
+const KITCHEN_QUEUE_POLL_MS = 15_000;
+
 const formatHistoryClock = (value?: string | null) => (value
     ? new Date(value).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' })
     : '--:--');
@@ -213,7 +218,7 @@ export default function Kitchen({ displayMode = false }: { displayMode?: boolean
     const [showHistory, setShowHistory] = useState(false);
     const [timingConfig, setTimingConfig] = useState<{ warningMinutes: number; urgentMinutes: number } | null>(null);
     const [, setClockTick] = useState(0);
-    const previousOrderCount = useRef(0);
+    const previousOrderKeys = useRef<Set<string> | null>(null);
     const loadOrdersRequestRef = useRef(0);
     const [loadError, setLoadError] = useState<string | null>(null);
     const [isFullscreen, setIsFullscreen] = useState(Boolean(document.fullscreenElement));
@@ -272,11 +277,17 @@ export default function Kitchen({ displayMode = false }: { displayMode?: boolean
                     o.status === 'SENT_TO_KITCHEN' || o.status === 'IN_PREPARATION' || o.status === 'READY'
                 );
 
-            if (soundEnabled && kitchenOrders.length > previousOrderCount.current && previousOrderCount.current > 0) {
-                playNotificationSound();
+            if (showHistory) {
+                previousOrderKeys.current = null;
+            } else {
+                const nextKeys = new Set<string>(kitchenOrders.map(kitchenOrderKey));
+                const previousKeys = previousOrderKeys.current;
+                // Suena por cada tanda nueva (también la primera con el tablero vacío), no en la carga inicial.
+                if (soundEnabled && previousKeys && [...nextKeys].some((key) => !previousKeys.has(key))) {
+                    playNotificationSound();
+                }
+                previousOrderKeys.current = nextKeys;
             }
-
-            previousOrderCount.current = kitchenOrders.length;
             setOrders(kitchenOrders);
             setLoadError(null);
         } catch (error: unknown) {
@@ -334,9 +345,27 @@ export default function Kitchen({ displayMode = false }: { displayMode?: boolean
 
         const clockInterval = window.setInterval(() => setClockTick((value) => value + 1), 30_000);
 
+        const refreshQueue = () => {
+            if (showHistoryRef.current) return;
+            // Revive el socket si se rindió o se cerró; no hace nada si ya está abierto.
+            initializeWebSocket();
+            loadOrders();
+        };
+        const pollInterval = window.setInterval(() => {
+            if (document.visibilityState === 'visible') refreshQueue();
+        }, KITCHEN_QUEUE_POLL_MS);
+        const handleVisibility = () => {
+            if (document.visibilityState === 'visible') refreshQueue();
+        };
+        document.addEventListener('visibilitychange', handleVisibility);
+        window.addEventListener('online', refreshQueue);
+
         return () => {
             unsubscribe();
             window.clearInterval(clockInterval);
+            window.clearInterval(pollInterval);
+            document.removeEventListener('visibilitychange', handleVisibility);
+            window.removeEventListener('online', refreshQueue);
             if (historyReloadTimerRef.current !== null) {
                 window.clearTimeout(historyReloadTimerRef.current);
                 historyReloadTimerRef.current = null;
@@ -354,7 +383,7 @@ export default function Kitchen({ displayMode = false }: { displayMode?: boolean
         }
         try {
             await ordersAPI.markKitchenReady(order.id, order.kitchenBatchId);
-            printOrderTicket(order);
+            if (AUTO_PRINT_ON_READY) printOrderTicket(order);
             loadOrders();
         } catch (error) {
             console.error('Error updating order:', error);
@@ -412,7 +441,7 @@ export default function Kitchen({ displayMode = false }: { displayMode?: boolean
         try {
             const res = await ordersAPI.finishItem(orderId, itemId);
             const finished = res.data.data;
-            if (finished?.allDone) {
+            if (AUTO_PRINT_ON_READY && finished?.allDone) {
                 // Print the batch that was just finished, not the first card of the order.
                 const order = orders.find(o => o.id === orderId && finished.kitchenBatchId != null && o.kitchenBatchId === finished.kitchenBatchId)
                     ?? orders.find(o => o.id === orderId && o.items?.some((item) => item.id === itemId))

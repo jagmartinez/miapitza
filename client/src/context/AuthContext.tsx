@@ -56,10 +56,19 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     const resetTimer = useCallback(() => {
         if (inactivityTimer.current) clearTimeout(inactivityTimer.current);
         if (user && sessionTimeout > 0) {
-            inactivityTimer.current = setTimeout(() => {
-                void logout();
-                window.location.href = '/login';
-            }, sessionTimeout * 60 * 1000);
+            const arm = () => {
+                inactivityTimer.current = setTimeout(() => {
+                    // La pantalla de cocina se mira sin tocarla: no se cierra por inactividad.
+                    // Su consulta periódica mantiene viva la sesión del servidor hasta su caducidad.
+                    if (/^\/(kitchen|kds)(\/|$)/.test(window.location.pathname)) {
+                        arm();
+                        return;
+                    }
+                    void logout();
+                    window.location.href = '/login';
+                }, sessionTimeout * 60 * 1000);
+            };
+            arm();
         }
     }, [logout, sessionTimeout, user]);
 
