@@ -58,17 +58,6 @@ export function createKitchenApi(http: AxiosInstance) {
             const res = await http.get('/orders/kitchen/recent', { params: { limit } });
             return res.data?.data ?? [];
         },
-        /** Table id -> number, to name the table a seat came from. Blank numbers are left out. */
-        async tableNumbers(): Promise<Map<number, string>> {
-            const res = await http.get('/tables');
-            const rows: Array<{ id?: unknown; number?: unknown }> = Array.isArray(res.data?.data) ? res.data.data : [];
-            const numbers = new Map<number, string>();
-            for (const row of rows) {
-                const number = row?.number == null ? '' : String(row.number).trim();
-                if (typeof row?.id === 'number' && number) numbers.set(row.id, number);
-            }
-            return numbers;
-        },
         start: (b: BatchRef, key: string) => act('start', b, key),
         ready: (b: BatchRef, key: string) => act('ready', b, key),
         release: (b: BatchRef, key: string) => act('release', b, key),

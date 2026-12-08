@@ -171,6 +171,7 @@ function KitchenHistory({ orders, renderCard }: { orders: Order[]; renderCard: (
 export default function Kitchen({ displayMode = false }: { displayMode?: boolean }) {
     const { user } = useAuth();
     // Cuentas por silla: tras unir o trasladar mesas, "Silla 2" de otra mesa se muestra como "M2 · Silla 2".
+    // El número llega en cada línea (originTableNumber: cocina no puede leer las mesas); el plano queda de respaldo.
     const [tableNumbers, setTableNumbers] = useState<Map<number, string>>(() => new Map());
     useEffect(() => {
         let alive = true;
@@ -184,7 +185,7 @@ export default function Kitchen({ displayMode = false }: { displayMode?: boolean
     }, []);
     const kitchenSeatLabel = (order: Order, item: OrderItem) => {
         const origin = item.originTableId && item.originTableId !== order.tableId
-            ? tableNumbers.get(item.originTableId) ?? 'Otra mesa'
+            ? item.originTableNumber?.trim() || tableNumbers.get(item.originTableId) || 'Otra mesa'
             : null;
         return seatLabel(item.seat, origin);
     };

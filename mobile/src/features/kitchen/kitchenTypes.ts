@@ -14,6 +14,8 @@ export interface KitchenLine {
     seat?: number | null;
     /** Table the line came from. Only a join or a partial transfer stamps it (a full transfer does not); it differs from the batch's table only then. */
     originTableId?: number | null;
+    /** Number of the table in `originTableId`, sent by the server (the kitchen account cannot read the tables). Null or absent: unknown, or an older server. */
+    originTableNumber?: string | null;
 }
 
 /** One kitchen batch (tanda): the unit of the KDS. An order can have several. */

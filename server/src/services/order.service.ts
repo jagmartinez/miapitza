@@ -325,7 +325,46 @@ export class OrderService {
         return 'SENT_TO_KITCHEN' as const;
     }
 
-    private static withPersistentKitchenBatch(batch: KitchenBatchOrderRow) {
+    /**
+     * Cuentas por silla: cocina (COCINA/CHEF) no puede leer /tables, así que cada
+     * línea de la tanda lleva el número de su mesa de origen (`originTableNumber`).
+     * Una sola consulta por respuesta, sin importar cuántas tandas o líneas haya;
+     * dentro de una transacción se pasa el cliente `tx`.
+     */
+    private static async kitchenBatchPayloads(
+        db: Pick<Prisma.TransactionClient, 'table'>,
+        companyId: number,
+        batches: KitchenBatchOrderRow[],
+    ) {
+        const originIds = Array.from(new Set(batches.flatMap((batch) => batch.items
+            .map((item) => item.originTableId)
+            .filter((id): id is number => typeof id === 'number'))));
+        const tables = originIds.length === 0 ? [] : await db.table.findMany({
+            where: { id: { in: originIds }, companyId },
+            select: { id: true, number: true },
+        });
+        const originNumbers = new Map(tables.map((table) => [table.id, table.number?.trim() || null]));
+        return batches.map((batch) => this.withPersistentKitchenBatch(batch, batch.items.map((item) => ({
+            ...item,
+            originTableNumber: typeof item.originTableId === 'number'
+                ? originNumbers.get(item.originTableId) ?? null
+                : null,
+        }))));
+    }
+
+    private static async kitchenBatchPayload(
+        db: Pick<Prisma.TransactionClient, 'table'>,
+        companyId: number,
+        batch: KitchenBatchOrderRow,
+    ) {
+        const [payload] = await this.kitchenBatchPayloads(db, companyId, [batch]);
+        return payload;
+    }
+
+    private static withPersistentKitchenBatch<I extends KitchenBatchOrderRow['items'][number]>(
+        batch: KitchenBatchOrderRow,
+        items: I[],
+    ) {
         return this.withTimeline({
             ...batch.order,
             status: this.kitchenBatchOrderStatus(batch.status),
@@ -336,7 +375,7 @@ export class OrderService {
             kitchenStartedAt: batch.startedAt,
             kitchenReleasedAt: batch.releasedAt,
             kitchenReadyAt: batch.readyAt,
-            items: batch.items,
+            items,
         });
     }
 
@@ -2241,7 +2280,7 @@ export class OrderService {
                 // line was added and removed after the last wave was released).
                 await this.syncOrderKitchenCompatibility(tx, id);
                 return {
-                    ...this.withPersistentKitchenBatch(currentBatch),
+                    ...(await this.kitchenBatchPayload(tx, companyId, currentBatch)),
                     kitchenBatchSent: false,
                 };
             }
@@ -2275,7 +2314,7 @@ export class OrderService {
             });
             if (!createdBatch) throw new Error('No se pudo recuperar la tanda de cocina');
             return {
-                ...this.withPersistentKitchenBatch(createdBatch),
+                ...(await this.kitchenBatchPayload(tx, companyId, createdBatch)),
                 kitchenBatchSent: true,
             };
         });
@@ -2393,9 +2432,14 @@ export class OrderService {
             });
             if (!updatedBatch) throw new Error('Tanda de cocina no encontrada');
 
+            const kitchenOrder = await this.kitchenBatchPayload(tx, companyId, updatedBatch);
             return {
-                item: updatedItem,
-                order: this.withPersistentKitchenBatch(updatedBatch),
+                item: {
+                    ...updatedItem,
+                    originTableNumber: kitchenOrder.items
+                        .find((line) => line.id === updatedItem.id)?.originTableNumber ?? null,
+                },
+                order: kitchenOrder,
                 kitchenBatchId: batch.id,
             };
         });
@@ -2479,10 +2523,15 @@ export class OrderService {
             });
             if (!updatedBatch) throw new Error('Tanda de cocina no encontrada');
 
+            const kitchenOrder = await this.kitchenBatchPayload(tx, companyId, updatedBatch);
             return {
-                item: updatedItem,
+                item: {
+                    ...updatedItem,
+                    originTableNumber: kitchenOrder.items
+                        .find((line) => line.id === updatedItem.id)?.originTableNumber ?? null,
+                },
                 allDone,
-                order: this.withPersistentKitchenBatch(updatedBatch),
+                order: kitchenOrder,
                 kitchenBatchId: batch.id,
             };
         });
@@ -3540,7 +3589,7 @@ export class OrderService {
             include: kitchenBatchOrderInclude,
             orderBy: [{ sentAt: 'asc' }, { id: 'asc' }],
         });
-        return batches.map((batch) => this.withPersistentKitchenBatch(batch));
+        return this.kitchenBatchPayloads(prisma, companyId, batches);
     }
 
     static async startKitchenPreparation(
@@ -3571,7 +3620,7 @@ export class OrderService {
                 return {
                     changed: false,
                     branchId: order.branchId,
-                    order: this.withPersistentKitchenBatch(current),
+                    order: await this.kitchenBatchPayload(tx, companyId, current),
                     kitchenBatchId: batch.id,
                 };
             }
@@ -3621,7 +3670,7 @@ export class OrderService {
             return {
                 changed: true,
                 branchId: order.branchId,
-                order: this.withPersistentKitchenBatch(updatedBatch),
+                order: await this.kitchenBatchPayload(tx, companyId, updatedBatch),
                 kitchenBatchId: batch.id,
             };
         });
@@ -3658,7 +3707,7 @@ export class OrderService {
                 return {
                     changed: false,
                     branchId: order.branchId,
-                    order: this.withPersistentKitchenBatch(current),
+                    order: await this.kitchenBatchPayload(tx, companyId, current),
                     kitchenBatchId: batch.id,
                 };
             }
@@ -3706,7 +3755,7 @@ export class OrderService {
             return {
                 changed: true,
                 branchId: order.branchId,
-                order: this.withPersistentKitchenBatch(updatedBatch),
+                order: await this.kitchenBatchPayload(tx, companyId, updatedBatch),
                 kitchenBatchId: batch.id,
             };
         });
@@ -3754,7 +3803,7 @@ export class OrderService {
                 return {
                     changed: false,
                     branchId: order.branchId,
-                    order: this.withPersistentKitchenBatch(current),
+                    order: await this.kitchenBatchPayload(tx, companyId, current),
                     kitchenBatchId: batch.id,
                 };
             }
@@ -3795,7 +3844,7 @@ export class OrderService {
             return {
                 changed: true,
                 branchId: order.branchId,
-                order: this.withPersistentKitchenBatch(updatedBatch),
+                order: await this.kitchenBatchPayload(tx, companyId, updatedBatch),
                 kitchenBatchId: batch.id,
                 becameReady: nextStatus === 'READY',
             };
@@ -3824,7 +3873,7 @@ export class OrderService {
             orderBy: [{ releasedAt: 'desc' }, { id: 'desc' }],
             take: safeLimit,
         });
-        return batches.map((batch) => this.withPersistentKitchenBatch(batch));
+        return this.kitchenBatchPayloads(prisma, companyId, batches);
     }
 
     static async getKitchenHistory(companyId: number, branchId?: number, limit = 100) {
@@ -3838,7 +3887,7 @@ export class OrderService {
             orderBy: [{ sentAt: 'desc' }, { id: 'desc' }],
             take: safeLimit
         });
-        return batches.map((batch) => this.withPersistentKitchenBatch(batch));
+        return this.kitchenBatchPayloads(prisma, companyId, batches);
     }
 
     /**

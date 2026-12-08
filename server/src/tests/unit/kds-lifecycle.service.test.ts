@@ -439,3 +439,56 @@ describe('KDS migration contract', () => {
         expect(client).toContain("`${order.id}:${order.kitchenBatchId ?? 'legacy'}`");
     });
 });
+
+describe('KDS item actions carry originTableNumber', () => {
+    afterEach(() => {
+        jest.restoreAllMocks();
+    });
+
+    it('finishItem names the origin table on the batch lines and on the standalone item with one tx query', async () => {
+        const doneItems = batchRow().items.map((item) => ({
+            ...item,
+            originTableId: 2,
+            status: 'DONE',
+            startedAt: new Date('2026-07-29T12:31:00.000Z'),
+            finishedAt: new Date('2026-07-29T12:40:00.000Z'),
+        }));
+        const ready = batchRow({ status: 'READY', readyAt: new Date('2026-07-29T12:40:00.000Z'), items: doneItems });
+        const tableFindMany = jest.fn(async (_args: unknown) => [{ id: 2, number: ' 2 ' }]);
+        const tx = {
+            $queryRaw: jest.fn(async () => []),
+            order: {
+                findFirst: jest.fn(async () => ({ status: 'IN_PREPARATION' })),
+                findUnique: jest.fn(async () => compatibilityOrder(['READY'])),
+                update: jest.fn(async (_args: unknown) => ({})),
+            },
+            orderItem: {
+                findFirst: jest.fn(async () => ({ kitchenBatchId: 81 })),
+                updateMany: jest.fn(async (_args: unknown) => ({ count: 1 })),
+                findUnique: jest.fn(async () => doneItems[0]),
+                count: jest.fn(async (_args: unknown) => 0),
+            },
+            kitchenBatch: {
+                findFirst: jest.fn(async () => batchRow({ status: 'IN_PREPARATION' })),
+                update: jest.fn(async (_args: unknown) => ({})),
+                findUnique: jest.fn(async () => ready),
+            },
+            table: { findMany: tableFindMany },
+        };
+        jest.spyOn(prisma, '$transaction')
+            .mockImplementation((async (callback: (db: typeof tx) => unknown) => callback(tx)) as never);
+
+        const result = await OrderService.finishItem(41, 12, 1, 9) as unknown as {
+            item: { id: number; originTableNumber: string | null };
+            order: { items: Array<{ originTableNumber: string | null }> };
+        };
+
+        expect(tableFindMany).toHaveBeenCalledTimes(1);
+        expect(tableFindMany).toHaveBeenCalledWith({
+            where: { id: { in: [2] }, companyId: 1 },
+            select: { id: true, number: true },
+        });
+        expect(result.order.items.map((item) => item.originTableNumber)).toEqual(['2']);
+        expect(result.item).toMatchObject({ id: 12, originTableNumber: '2' });
+    });
+});

@@ -60,16 +60,4 @@ describe('kitchenApi', () => {
         await api.recent();
         expect(get).toHaveBeenLastCalledWith('/orders/kitchen/recent', { params: { limit: 10 } });
     });
-
-    it('tableNumbers: GET /tables as id -> number, without blank numbers', async () => {
-        const get = vi.fn(async () => ({ data: { success: true, data: [{ id: 7, number: '7' }, { id: 9, number: ' T9 ' }, { id: 3, number: '  ' }, { id: 5, number: null }, { id: 6, number: 6 }] } }));
-        const numbers = await createKitchenApi(httpWith(vi.fn(), get)).tableNumbers();
-        expect(get).toHaveBeenCalledWith('/tables');
-        expect([...numbers]).toEqual([[7, '7'], [9, 'T9'], [6, '6']]);
-    });
-
-    it('tableNumbers: a body without rows is an empty map', async () => {
-        const get = vi.fn(async () => ({ data: {} }));
-        expect((await createKitchenApi(httpWith(vi.fn(), get)).tableNumbers()).size).toBe(0);
-    });
 });

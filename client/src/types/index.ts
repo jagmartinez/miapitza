@@ -341,6 +341,8 @@ export interface OrderItem {
   seat?: number | null;
   /** Mesa de la que vino la línea por traslado o unión (null = de esta mesa). */
   originTableId?: number | null;
+  /** Número de la mesa de `originTableId`; lo envía el servidor en las tandas de cocina (null/ausente = desconocido). */
+  originTableNumber?: string | null;
   status: 'PENDING' | 'IN_PROGRESS' | 'DONE';
   sentAt?: string;
   startedAt?: string;

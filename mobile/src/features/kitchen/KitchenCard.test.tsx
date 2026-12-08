@@ -62,21 +62,24 @@ describe('KitchenCard', () => {
         expect(screen.getByText('Otra mesa · Silla 1')).toBeInTheDocument();
     });
 
-    it('cuentas por silla: con los números de mesa, dos mesas unidas se distinguen', () => {
+    it('cuentas por silla: el número de la mesa de origen viene en la línea y distingue dos mesas unidas', () => {
         const joined = mk({ tableId: 4, items: [
-            { id: 1, quantity: 1, sentAt: '2026-11-21T10:05:00.000Z', menuItem: { name: 'Pizza' }, seat: 1, originTableId: 7 },
-            { id: 2, quantity: 1, sentAt: '2026-11-21T10:05:00.000Z', menuItem: { name: 'Cola' }, seat: 1, originTableId: 9 },
-            { id: 3, quantity: 1, sentAt: '2026-11-21T10:05:00.000Z', menuItem: { name: 'Pan' }, seat: 1, originTableId: 4 },
-            { id: 4, quantity: 1, sentAt: '2026-11-21T10:05:00.000Z', menuItem: { name: 'Flan' }, seat: 2, originTableId: 12 },
+            { id: 1, quantity: 1, sentAt: '2026-11-21T10:05:00.000Z', menuItem: { name: 'Pizza' }, seat: 1, originTableId: 7, originTableNumber: '7' },
+            { id: 2, quantity: 1, sentAt: '2026-11-21T10:05:00.000Z', menuItem: { name: 'Cola' }, seat: 1, originTableId: 9, originTableNumber: '9' },
+            { id: 3, quantity: 1, sentAt: '2026-11-21T10:05:00.000Z', menuItem: { name: 'Pan' }, seat: 1, originTableId: 4, originTableNumber: '4' },
+            { id: 4, quantity: 1, sentAt: '2026-11-21T10:05:00.000Z', menuItem: { name: 'Flan' }, seat: 2, originTableId: 12, originTableNumber: null },
+            { id: 5, quantity: 1, sentAt: '2026-11-21T10:05:00.000Z', menuItem: { name: 'Sopa' }, seat: 3, originTableId: 13, originTableNumber: '' },
+            { id: 6, quantity: 1, sentAt: '2026-11-21T10:05:00.000Z', menuItem: { name: 'Agua' }, seat: null, originTableId: 7, originTableNumber: '7' },
         ] });
-        const { rerender } = render(<KitchenCard batch={joined} {...base} tableNumbers={new Map([[7, '7'], [9, '9'], [4, '4']])} />);
+        render(<KitchenCard batch={joined} {...base} />);
         expect(screen.getByText('7 · Silla 1')).toBeInTheDocument();
         expect(screen.getByText('9 · Silla 1')).toBeInTheDocument();
-        // The card's own table needs no prefix; a table missing from the map keeps the fallback.
+        // The card's own table needs no prefix; a table whose number the server does not know keeps the fallback.
         expect(screen.getByText('Silla 1')).toBeInTheDocument();
         expect(screen.getByText('Otra mesa · Silla 2')).toBeInTheDocument();
-        rerender(<KitchenCard batch={joined} {...base} />);
-        expect(screen.getAllByText('Otra mesa · Silla 1')).toHaveLength(2);
+        expect(screen.getByText('Otra mesa · Silla 3')).toBeInTheDocument();
+        // A line of the table (no seat) gets no seat label, whatever its origin.
+        expect(screen.getAllByText(/Silla/)).toHaveLength(5);
     });
 
     it('warning/urgent classes from thresholds', () => {

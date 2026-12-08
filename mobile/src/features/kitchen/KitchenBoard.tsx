@@ -49,12 +49,6 @@ function waitForSession(wake: (resume: () => void) => () => void): Promise<void>
     });
 }
 
-/** Wait before asking for the table numbers again after a request that got no answer. */
-const TABLES_RETRY_MS = 60_000;
-/** True when a seated line of the batch came from another table (joined tables / partial transfer). */
-const hasForeignSeat = (b: KitchenBatch) =>
-    b.tableId != null && b.items.some((l) => l.seat != null && l.originTableId != null && l.originTableId !== b.tableId);
-
 const SOUND_KEY = 'kds.sound';
 const readSound = (): boolean => {
     try {
@@ -105,31 +99,6 @@ export function KitchenBoard({ api, realtime, canManage, branchName, connection,
     useEffect(() => {
         if (lastLoadedAt !== undefined) syncQueue(new Set(batches.map(batchKey)));
     }, [batches, lastLoadedAt, syncQueue]);
-
-    // Cuentas por silla: table numbers to name the table a seat came from, as the web KDS does. Asked for only when a
-    // card needs them and loaded once; a failure is silent (the card says "Otra mesa"). Only a request that got no
-    // answer is tried again, a minute later at the earliest: a rejection (the kitchen account may lack access to the
-    // tables) would just repeat.
-    const [tableNumbers, setTableNumbers] = useState<ReadonlyMap<number, string>>();
-    const tablesLoad = useRef<{ state: 'idle' | 'loading' | 'done'; retryAt: number }>({ state: 'idle', retryAt: 0 });
-    const needsTableNumbers = useMemo(() => batches.some(hasForeignSeat), [batches]);
-    useEffect(() => {
-        const load = tablesLoad.current;
-        if (!sessionReady || !needsTableNumbers || load.state !== 'idle' || Date.now() < load.retryAt) return;
-        load.state = 'loading';
-        api.tableNumbers().then(
-            (numbers) => {
-                load.state = 'done';
-                setTableNumbers(numbers);
-            },
-            (cause) => {
-                // Not allowed (403) or not there (404) is final; offline, a 401 (session renewing), 429 or 5xx can work later.
-                const status = (cause as { response?: { status?: number } } | null)?.response?.status;
-                load.state = status === 403 || status === 404 ? 'done' : 'idle';
-                load.retryAt = Date.now() + TABLES_RETRY_MS;
-            },
-        );
-    }, [api, batches, needsTableNumbers, sessionReady]);
 
     const committedCount = commit.committed.length;
     const refreshRecent = useCallback(() => {
@@ -251,7 +220,6 @@ export function KitchenBoard({ api, realtime, canManage, branchName, connection,
                             starting={starting.has(batchKey(b))}
                             onStart={() => void start(b)}
                             onReady={() => commit.markReady(b)}
-                            tableNumbers={tableNumbers}
                         />
                     ))}
                 </div>
