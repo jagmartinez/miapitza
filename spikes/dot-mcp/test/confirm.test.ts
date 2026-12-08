@@ -86,3 +86,11 @@ test('createConfirmation prunes expired confirmations', () => {
   const recs = Object.values(store.get<Record<string, any>>('confirmations')!);
   expect(recs.map(r => r.summary)).toEqual(['nueva']);
 });
+
+test('request log redacts the token even with a differently-cased path', async () => {
+  const { app, token } = setup();
+  await request(app).get('/Confirmar/' + token).expect(200);
+  const reqs = logged().filter(l => l.event === 'request');
+  expect(reqs.pop()).toMatchObject({ path: '/confirmar/:token' });
+  for (const c of logSpy.mock.calls) expect(String(c[0])).not.toContain(token);
+});

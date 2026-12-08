@@ -35,7 +35,7 @@ export function logRequest(req: Request): void {
   for (const [k, v] of Object.entries(req.headers)) if (!DROP_HEADERS.has(k.toLowerCase())) headers[k] = v;
   const body = req.body && typeof req.body === 'object' && Object.keys(req.body).length ? redact(req.body) : undefined;
   // El token de /confirmar/<token> es una credencial: se registra solo un ref (sha256, 12 hex).
-  const m = /^\/confirmar\/([^/]+)\/?$/.exec(req.path);
+  const m = /^\/confirmar\/([^/]+)\/?$/i.exec(req.path);
   const line: Record<string, unknown> = {
     ts: new Date().toISOString(),
     event: 'request',
