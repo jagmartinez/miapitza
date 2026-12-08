@@ -95,11 +95,13 @@ const PaymentScreen = lazy(() => import('../payment/PaymentScreen'));
 type SheetState = { product: Product; groups: ModifierGroup[] } | null;
 
 // Cuentas por silla: the seat new products go to, per order, so it survives leaving the screen and coming back.
-// Keyed by the order (never the table: the next party must start on Mesa). Only seats are kept; Mesa is the default.
+// Keyed by the order (never the table: the next party must start on Mesa) and by who is signed in: on a shared tablet
+// another waiter must not inherit the seat. Only seats are kept; Mesa is the default.
 const activeSeats = new Map<string, number>();
-const rememberSeat = (order: OrderRef, seat: number | null) => {
-    if (seat == null) activeSeats.delete(String(order));
-    else activeSeats.set(String(order), seat);
+const seatMemoryKey = (owner: string | null, order: OrderRef) => `${owner ?? ''}|${order}`;
+const rememberSeat = (owner: string | null, order: OrderRef, seat: number | null) => {
+    if (seat == null) activeSeats.delete(seatMemoryKey(owner, order));
+    else activeSeats.set(seatMemoryKey(owner, order), seat);
 };
 
 /** Test hook: forget the active seat of every order. */
@@ -348,15 +350,15 @@ export function OrderScreen(props: OrderScreenProps) {
     const [seatCount, setSeatCount] = useState(0);
     const [tableNumbers, setTableNumbers] = useState<Map<number, string>>(NO_TABLES);
     // The raw choice is what is remembered: the clamp below (seatNow) is 0 seats until the floor plan loads.
-    const [activeSeat, setActiveSeat] = useState<number | null>(() => activeSeats.get(String(props.orderId)) ?? null);
+    const [activeSeat, setActiveSeat] = useState<number | null>(() => activeSeats.get(seatMemoryKey(ownerKey, props.orderId)) ?? null);
     const pickSeat = (seat: number | null) => {
         setActiveSeat(seat);
-        rememberSeat(orderId, seat);
-        rememberSeat(props.orderId, seat); // an order opened by its temp id keeps finding it
+        rememberSeat(ownerKey, orderId, seat);
+        rememberSeat(ownerKey, props.orderId, seat); // an order opened by its temp id keeps finding it
     };
     // The order created offline just got its real id: the choice follows it.
     useEffect(() => {
-        if (resolvedId != null && activeSeat != null) rememberSeat(resolvedId, activeSeat);
+        if (resolvedId != null && activeSeat != null) rememberSeat(ownerKey, resolvedId, activeSeat);
         // eslint-disable-next-line react-hooks/exhaustive-deps -- only when the id resolves; later changes go through pickSeat
     }, [resolvedId]);
     useEffect(() => {
@@ -455,8 +457,8 @@ export function OrderScreen(props: OrderScreenProps) {
     };
     const paymentFinished = async () => {
         // Paid in full: the order is over, nothing to remember for it.
-        rememberSeat(orderId, null);
-        rememberSeat(props.orderId, null);
+        rememberSeat(ownerKey, orderId, null);
+        rememberSeat(ownerKey, props.orderId, null);
         await props.invalidate?.(); // the server already freed the table on full payment: only the saved lists are stale
         onBack();
     };
@@ -514,8 +516,10 @@ export function OrderScreen(props: OrderScreenProps) {
     const serverRemove = (l: ServerLine) => void run(async () => void (await api.removeItem(l.id)), editConn);
     const serverSeat = (l: ServerLine, seat: number | null) => void run(async () => void (await api.setItemsSeat?.(orderId, [l.id], seat)), editConn);
     const seats = seatMode
-        ? { count: seatCount, active: seatNow, onActive: pickSeat, editable: seatsEditable, onDraftSeat: draft.setSeat, onServerSeat: serverSeat, tableId, tableNumbers }
+        ? { count: seatCount, active: seatNow, onActive: pickSeat, editable: seatsEditable, onDraftSeat: draft.setSeat, onServerSeat: serverSeat }
         : undefined;
+    // Apart from `seats`: lines that already carry a seat are labelled even while seat mode is off (plan not loaded, offline).
+    const seatTables = useMemo(() => ({ tableId, tableNumbers }), [tableId, tableNumbers]);
 
     /** Discounts need the live order: an unsynced temp order or no connection never opens the sheet. */
     const openDiscount = () => {
@@ -618,6 +622,7 @@ export function OrderScreen(props: OrderScreenProps) {
                     onOpenFull={() => setFull(true)}
                     actions={actions}
                     seats={seats}
+                    seatTables={seatTables}
                 />
             </div>
             {full && (
@@ -639,6 +644,7 @@ export function OrderScreen(props: OrderScreenProps) {
                     onSend={() => void draft.send()}
                     onBack={() => setFull(false)}
                     seats={seats}
+                    seatTables={seatTables}
                 />
             )}
             {discountOpen && (

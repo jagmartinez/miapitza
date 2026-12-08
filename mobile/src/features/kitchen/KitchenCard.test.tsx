@@ -46,7 +46,9 @@ describe('KitchenCard', () => {
         expect(screen.getAllByText(/Silla/)).toHaveLength(2);
     });
 
-    it('cuentas por silla: tras un traslado (todas de la misma mesa de origen) la silla va sin "Otra mesa"', () => {
+    // Replaces the "transfer" test: a full transfer stamps no origin, so a line with another origin is always foreign
+    // (same rule as the web and the printed ticket), even when every line of the card comes from that table.
+    it('cuentas por silla: aunque todas las líneas vengan de la misma otra mesa, lo dice', () => {
         render(
             <KitchenCard
                 batch={mk({ tableId: 4, items: [
@@ -56,9 +58,8 @@ describe('KitchenCard', () => {
                 {...base}
             />,
         );
-        expect(screen.getByText('Silla 2')).toBeInTheDocument();
-        expect(screen.getByText('Silla 1')).toBeInTheDocument();
-        expect(screen.queryByText(/Otra mesa/)).toBeNull();
+        expect(screen.getByText('Otra mesa · Silla 2')).toBeInTheDocument();
+        expect(screen.getByText('Otra mesa · Silla 1')).toBeInTheDocument();
     });
 
     it('warning/urgent classes from thresholds', () => {

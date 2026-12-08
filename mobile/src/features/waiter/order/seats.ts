@@ -29,17 +29,14 @@ interface SeatedLine {
     originTableId?: number | null;
 }
 
-/** Table a line belongs to for its seat: the one it came from (moved or joined) or this one. */
-export const seatOrigin = (line: SeatedLine, tableId: number | null | undefined): number | null => line.originTableId ?? tableId ?? null;
-
 /**
- * Seated lines from more than one table (a join): only then "Silla 1" is ambiguous and needs its table.
- * A transfer moves every line from one table, so its seats stay plain "Silla N".
+ * Table a line came from when it is not the order's own: its id, or null for a line of this table.
+ * Same rule as the web and the printed ticket: the server stamps `originTableId` only on a join or a partial transfer
+ * (a full transfer just moves the order), so a different origin is always another table. Unknown table: nothing is foreign.
  */
-export function seatsMixOrigins(lines: SeatedLine[], tableId: number | null | undefined): boolean {
-    const origins = new Set<number | null>();
-    for (const l of lines) if (l.seat != null) origins.add(seatOrigin(l, tableId));
-    return origins.size > 1;
+export function foreignTable(line: Pick<SeatedLine, 'originTableId'>, tableId: number | null | undefined): number | null {
+    const origin = line.originTableId;
+    return origin != null && tableId != null && origin !== tableId ? origin : null;
 }
 
 // Short cache: an admin switching the setting reaches the tablets within a minute.

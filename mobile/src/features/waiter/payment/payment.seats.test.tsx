@@ -167,7 +167,9 @@ describe('Cada silla paga lo suyo (app)', () => {
         expect(names()).toEqual(['Silla 1', 'Otra mesa · Silla 1']);
     });
 
-    it('tras un traslado (todo viene de una sola mesa) las sillas no llevan mesa ni se pide el plano', async () => {
+    // Was "tras un traslado ... las sillas no llevan mesa": a full transfer stamps no origin, so these lines came from
+    // another table (join or partial transfer) and are named by it, as on the web caja and the printed ticket.
+    it('aunque todas las sillas vengan de la misma otra mesa, llevan el número de esa mesa', async () => {
         const floorPlan = vi.fn().mockResolvedValue({ data: { tables: [{ id: 2, number: '2' }, { id: 5, number: '5' }] } });
         mount(
             [
@@ -178,10 +180,10 @@ describe('Cada silla paga lo suyo (app)', () => {
             { floorPlan },
         );
         fireEvent.click(await screen.findByRole('button', { name: 'Cada silla paga lo suyo' }));
-        await waitFor(() => expect(names()).toEqual(['Silla 1', 'Silla 2']));
+        await waitFor(() => expect(names()).toEqual(['5 · Silla 1', '5 · Silla 2']));
         const people = screen.getByRole('region', { name: 'Personas' });
         expect(within(within(people).getByRole('article', { name: 'Persona 2' })).getByText('Cola ×2')).toBeInTheDocument();
-        expect(floorPlan).not.toHaveBeenCalled();
+        expect(floorPlan).toHaveBeenCalled();
     });
 });
 
@@ -201,6 +203,9 @@ describe('Cada silla paga lo suyo: no pisa el trabajo manual sin preguntar', () 
         expect(prompt()).toBeInTheDocument();
         expect(seatButton()).toBeNull();
         expect(names()).toEqual(['Persona 1', 'Persona 2']);
+        // the tapped button is gone: focus moves into the question, and screen readers hear it
+        expect(screen.getByRole('button', { name: 'Cancelar' })).toHaveFocus();
+        expect(prompt()).toHaveAttribute('role', 'status');
         fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }));
         expect(prompt()).toBeNull();
         expect(names()).toEqual(['Persona 1', 'Persona 2']);
@@ -323,6 +328,7 @@ describe('Cada silla paga lo suyo: no pisa el trabajo manual sin preguntar', () 
             await new Promise((r) => setTimeout(r, 0));
         });
         expect(prompt()).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Cancelar' })).toHaveFocus();
         expect(names()).toEqual(['Persona 1', 'Persona 2']);
         fireEvent.click(screen.getByRole('button', { name: 'Reemplazar' }));
         expect(names()).toEqual(['Silla 1', '7 · Silla 1']);

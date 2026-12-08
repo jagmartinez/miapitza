@@ -3,7 +3,7 @@ import { getApiErrorMessage } from '@web/utils/apiError';
 import { hasUniqueNormalizedPayerNames, moneyToCents, normalizePayerName, summarizePaymentAllocation } from '@web/utils/payment';
 import { IconPlus, IconX } from '../../../ui/Icon';
 import { money, type ServerLine } from '../order/orderModel';
-import { seatOrigin, seatsMixOrigins } from '../order/seats';
+import { foreignTable } from '../order/seats';
 import { buildSeatSplitPlan } from '@web/utils/seatAccounts';
 import { parseTyped } from './controls';
 import { cashChange, isCashType, type Leg, type ModeCtx } from './paymentFlow';
@@ -186,10 +186,10 @@ export function SplitPayment({ ctx }: { ctx: ModeCtx }) {
     };
 
     // Cuentas por silla: one diner per seat with products, each unit on its seat; the table's lines stay for the cashier.
-    // Seats carry a table only when they come from more than one (a join). A plain transfer stamps the old table on every
-    // line: that single origin stands in as "this table", so the names stay "Silla N" and no floor plan is needed.
-    const seatsMixed = seatsMixOrigins(lines, ctx.tableId);
-    const seatTable = (seatsMixed ? null : seatOrigin(lines.find((l) => l.seat != null) ?? {}, ctx.tableId)) ?? ctx.tableId ?? 0;
+    // As on the web caja and the printed ticket, a seat is (origin table, seat): one that came from another table always
+    // carries that table in its name, so the floor plan is needed whenever a seated line is foreign.
+    const seatTable = ctx.tableId ?? 0; // without a table the split by seat is not offered (canSeatSplit)
+    const seatsForeign = ctx.tableId != null && lines.some((l) => l.seat != null && foreignTable(l, ctx.tableId) != null);
     const seatPreview = useMemo(() => buildSeatSplitPlan(lines, seatTable, new Map()), [lines, seatTable]);
     // As on the web caja: only with the branch's setting on, a real table and no plan saved in caja (its diners are charged
     // under their exact names; replacing them would break the match).
@@ -224,7 +224,7 @@ export function SplitPayment({ ctx }: { ctx: ModeCtx }) {
         if (!canSeatSplit || busy || seatLoading || seatAsk) return;
         const mine = ++seatSeq.current;
         const numbers = new Map<number, string>();
-        if (seatsMixed) {
+        if (seatsForeign) {
             if (ctx.tableNumbers) {
                 setSeatLoading(true);
                 try {
@@ -236,12 +236,12 @@ export function SplitPayment({ ctx }: { ctx: ModeCtx }) {
                 }
                 if (seatStale(mine, lines)) return;
             }
-            // A joined table the floor plan does not bring: the shared util would name it by its database id. Several
+            // Another table the floor plan does not bring: the shared util would name it by its database id. Several
             // unknown tables get a counter ("Otra mesa 1", "Otra mesa 2") so the util never falls back to "(#id)".
             const unknown = new Set<number>();
             for (const l of lines) {
-                const origin = seatOrigin(l, seatTable);
-                if (l.seat != null && origin != null && origin !== seatTable && !numbers.get(origin)) unknown.add(origin);
+                const origin = l.seat != null ? foreignTable(l, ctx.tableId) : null;
+                if (origin != null && !numbers.get(origin)) unknown.add(origin);
             }
             [...unknown].sort((a, b) => a - b).forEach((id, i) => numbers.set(id, unknown.size > 1 ? `${UNKNOWN_TABLE} ${i + 1}` : UNKNOWN_TABLE));
         }
@@ -262,6 +262,14 @@ export function SplitPayment({ ctx }: { ctx: ModeCtx }) {
         setSeatAsk(null);
         if (!seatStale(ask.seq, ask.lines)) applySeatPlan(ask.plan);
     };
+
+    // The question replaces the button that was tapped (it unmounts): focus goes to the safe answer instead of the body.
+    // From an effect: the question may open after the floor plan arrived, long after the tap.
+    const seatCancel = useRef<HTMLButtonElement>(null);
+    const seatAsking = canSeatSplit && !!seatAsk;
+    useEffect(() => {
+        if (seatAsking) seatCancel.current?.focus();
+    }, [seatAsking]);
 
     const unassignedLines = lines.filter((l) => ownersOf(l).some((o) => o === null));
 
@@ -285,11 +293,13 @@ export function SplitPayment({ ctx }: { ctx: ModeCtx }) {
                         Cada silla paga lo suyo
                     </button>
                 )}
-                {canSeatSplit && seatAsk && (
+                {seatAsking && (
                     <div className="pay-seat-confirm" role="group" aria-label="Cada silla paga lo suyo">
-                        <p className="muted">¿Reemplazar la división actual por sillas?</p>
+                        <p className="muted" role="status">
+                            ¿Reemplazar la división actual por sillas?
+                        </p>
                         <div className="pay-modal-actions">
-                            <button type="button" className="btn" onClick={() => setSeatAsk(null)}>
+                            <button type="button" className="btn" ref={seatCancel} onClick={() => setSeatAsk(null)}>
                                 Cancelar
                             </button>
                             <button type="button" className="btn btn-primary" disabled={busy} onClick={confirmSeatSplit}>

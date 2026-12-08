@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { isVoidedOrderLine } from '@web/utils/orderLineVoid';
 import { getKdsTimeClass, getKdsWaitMinutes } from '@web/utils/kdsTiming';
 import { seatLabel } from '@web/utils/seatLabel';
-import { seatsMixOrigins } from '../waiter/order/seats';
+import { foreignTable } from '../waiter/order/seats';
 import { kitchenLabel } from './kitchenLabel';
 import type { KitchenBatch, KitchenConfig } from './kitchenTypes';
 
@@ -36,7 +36,6 @@ export function KitchenCard({ batch, config, now, canManage, starting, onStart, 
         ro.observe(el);
         return () => ro.disconnect();
     }, [measure, batch.items]);
-    const mixed = seatsMixOrigins(batch.items, batch.tableId);
     const cls = ['kitchen-card', timeClass, batch.status === 'READY' ? 'is-ready' : ''].filter(Boolean).join(' ');
     return (
         <article className={cls} data-testid="kitchen-card">
@@ -51,10 +50,8 @@ export function KitchenCard({ batch, config, now, canManage, starting, onStart, 
             <ul className="kitchen-card-lines" ref={linesRef} onScroll={measure}>
                 {batch.items.map((line) => {
                     const voided = isVoidedOrderLine(line as Parameters<typeof isVoidedOrderLine>[0]);
-                    // Cuentas por silla: the cook has no table map. Only when the card mixes tables (a join) a seat from
-                    // another one says "Otra mesa"; a transferred table keeps plain "Silla N".
-                    const foreign = mixed && line.originTableId != null && batch.tableId != null && line.originTableId !== batch.tableId;
-                    const seat = seatLabel(line.seat, foreign ? 'Otra mesa' : null);
+                    // Cuentas por silla: the cook has no table map, so a seat that came from another table says "Otra mesa".
+                    const seat = seatLabel(line.seat, foreignTable(line, batch.tableId) != null ? 'Otra mesa' : null);
                     return (
                     <li key={line.id} className={voided ? 'is-void' : undefined}>
                         <div className="kitchen-line-name">
