@@ -149,6 +149,11 @@ describe('DeviceSetupScreen', () => {
         const result = await device.register({ branchId: 1, type: 'SERVICE_TABLET', name: 'x' });
         expect(result).toEqual({ deviceType: 'SERVICE_TABLET' });
         expect(await api.sessions.deviceToken()).toBe('dev-raw');
+        expect(await api.sessions.branchId()).toBe(1);
+        // An earlier pairing's branch is not overwritten.
+        await device.adminLogin('a', 'b');
+        await device.register({ branchId: 2, type: 'SERVICE_TABLET', name: 'x' });
+        expect(await api.sessions.branchId()).toBe(1);
     });
 
     it('Personal needs no admin login and never calls the server', async () => {

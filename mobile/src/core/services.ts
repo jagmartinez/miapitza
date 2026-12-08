@@ -4,6 +4,9 @@ import { createRealtime } from './realtime';
 import { createSessionStore, memoryStore, nativeSecureStore } from './session';
 import { createDeviceApi } from '../features/device/deviceApi';
 import { createPinApi } from '../features/pin/pinApi';
+import { createBluetoothTransport } from '../features/print/bluetoothTransport';
+import { createPrintService } from '../features/print/printService';
+import { setPrintService } from '../features/print/printOut';
 import { createAccountApi } from '../features/account/accountApi';
 
 /** API root, e.g. https://host/api. Set VITE_API_URL at build time. */
@@ -25,8 +28,14 @@ export function createServices() {
         url: wsUrlFor(API_URL),
         getToken: async () => (await sessions.load())?.token ?? null,
     });
+    const printService = createPrintService({
+        store: sessions,
+        transport: createBluetoothTransport(async () => (await sessions.printerConfig())?.address ?? null),
+    });
+    setPrintService(printService);
     return {
         sessions,
+        printService,
         http,
         realtime,
         deviceApi: createDeviceApi({ http, sessions }),

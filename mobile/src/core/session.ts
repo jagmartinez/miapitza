@@ -1,4 +1,6 @@
 import { appEvents } from './events';
+import type { CodePage } from '@web/printing/escpos';
+import type { PendingConfirmEntry, PendingConfirmStore } from '@web/printing/kitchenCycle';
 
 /** Shape of `data.user` returned by POST /api/auth/login, pin-login and device-login. */
 export interface LoginUser {
@@ -87,6 +89,36 @@ const SESSION_KEY = 'session';
 const DEVICE_TOKEN_KEY = 'deviceToken';
 const DEVICE_TYPE_KEY = 'deviceType';
 const BRANCH_NAME_KEY = 'branchName';
+const BRANCH_ID_KEY = 'branchId';
+const PRINTER_CONFIG_KEY = 'printer.config.v1';
+const PRINT_CONFIRM_KEY = 'printer.pendingConfirm.v1';
+
+/** Bluetooth thermal printer paired to this tablet. */
+export interface DevicePrinterConfig {
+    address: string;
+    name: string;
+    role: 'SALON' | 'COCINA';
+    codePage: CodePage;
+    codePageIndex: number;
+}
+
+const CODE_PAGES: readonly string[] = ['CP850', 'CP858', 'WPC1252'];
+
+function parsePrinterConfig(raw: string | null): DevicePrinterConfig | null {
+    if (!raw) return null;
+    try {
+        const c = JSON.parse(raw) as Partial<DevicePrinterConfig>;
+        const ok =
+            typeof c?.address === 'string' && c.address &&
+            typeof c.name === 'string' &&
+            (c.role === 'SALON' || c.role === 'COCINA') &&
+            typeof c.codePage === 'string' && CODE_PAGES.includes(c.codePage) &&
+            typeof c.codePageIndex === 'number' && Number.isInteger(c.codePageIndex);
+        return ok ? (c as DevicePrinterConfig) : null;
+    } catch {
+        return null;
+    }
+}
 
 export type DeviceType = 'SERVICE_TABLET' | 'KITCHEN_TABLET' | 'PERSONAL';
 const DEVICE_TYPES: readonly string[] = ['SERVICE_TABLET', 'KITCHEN_TABLET', 'PERSONAL'];
@@ -130,6 +162,38 @@ export function createSessionStore(store: SecureStore) {
         }
     }
 
+    // Read-modify-write of the pending confirmations must not interleave.
+    let confirmChain: Promise<unknown> = Promise.resolve();
+    const confirmLocked = <T>(fn: () => Promise<T>): Promise<T> => {
+        const next = confirmChain.then(fn, fn);
+        confirmChain = next.catch(() => undefined);
+        return next;
+    };
+    async function readConfirms(): Promise<PendingConfirmEntry[]> {
+        try {
+            const parsed = JSON.parse((await read(PRINT_CONFIRM_KEY)) ?? '[]') as unknown;
+            return Array.isArray(parsed)
+                ? parsed.filter((e): e is PendingConfirmEntry => typeof e?.jobId === 'number' && typeof e?.token === 'string')
+                : [];
+        } catch {
+            return [];
+        }
+    }
+    const confirmStore: PendingConfirmStore = {
+        list: () => confirmLocked(readConfirms),
+        add: (entry) =>
+            confirmLocked(async () => {
+                const list = (await readConfirms()).filter((e) => e.jobId !== entry.jobId);
+                await write(PRINT_CONFIRM_KEY, JSON.stringify([...list, entry]));
+            }),
+        remove: (jobId) =>
+            confirmLocked(async () => {
+                const list = await readConfirms();
+                const next = list.filter((e) => e.jobId !== jobId);
+                if (next.length !== list.length) await write(PRINT_CONFIRM_KEY, JSON.stringify(next));
+            }),
+    };
+
     return {
         async load(): Promise<Session | null> {
             const raw = await read(SESSION_KEY);
@@ -154,9 +218,21 @@ export function createSessionStore(store: SecureStore) {
         /** Branch name of this paired device (display only); null when the server never sent it. */
         branchName: (): Promise<string | null> => read(BRANCH_NAME_KEY),
         saveBranchName: (name: string): Promise<void> => write(BRANCH_NAME_KEY, name),
+        /** Branch id stored at pairing; fallback for when the logged-in user has no branchId. */
+        async branchId(): Promise<number | null> {
+            const n = Number(await read(BRANCH_ID_KEY));
+            return Number.isInteger(n) && n > 0 ? n : null;
+        },
+        saveBranchId: (id: number): Promise<void> => write(BRANCH_ID_KEY, String(id)),
+        async printerConfig(): Promise<DevicePrinterConfig | null> {
+            return parsePrinterConfig(await read(PRINTER_CONFIG_KEY));
+        },
+        savePrinterConfig: (config: DevicePrinterConfig): Promise<void> => write(PRINTER_CONFIG_KEY, JSON.stringify(config)),
+        clearPrinterConfig: (): Promise<void> => remove(PRINTER_CONFIG_KEY),
+        pendingPrintConfirms: (): PendingConfirmStore => confirmStore,
         /** Unpairs the device (revoked or reset): token, type and branch go together. */
         async clearDevice(): Promise<void> {
-            await Promise.all([remove(DEVICE_TOKEN_KEY), remove(DEVICE_TYPE_KEY), remove(BRANCH_NAME_KEY)]);
+            await Promise.all([remove(DEVICE_TOKEN_KEY), remove(DEVICE_TYPE_KEY), remove(BRANCH_NAME_KEY), remove(BRANCH_ID_KEY)]);
         },
     };
 }
