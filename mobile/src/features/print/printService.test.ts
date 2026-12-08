@@ -43,6 +43,15 @@ describe('printService', () => {
         expect(await store.printerConfig()).toBeNull();
     });
 
+    it('clearDevice drops the printer config but keeps pending confirmations', async () => {
+        const store = createSessionStore(memoryStore());
+        await store.savePrinterConfig(cfg);
+        await store.pendingPrintConfirms().add({ jobId: 5, token: 't' });
+        await store.clearDevice();
+        expect(await store.printerConfig()).toBeNull();
+        expect(await store.pendingPrintConfirms().list()).toEqual([{ jobId: 5, token: 't' }]);
+    });
+
     it('persists pending confirmations and branch id', async () => {
         const mem = memoryStore();
         const a = createSessionStore(mem);

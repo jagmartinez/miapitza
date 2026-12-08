@@ -101,8 +101,8 @@ export function createDeviceApi(deps: { http: AxiosInstance; sessions: SessionSt
             // Pair first, then drop the admin session: a failed logout must not unpair the device.
             await sessions.saveDeviceToken(deviceToken);
             await sessions.saveDeviceType(input.type);
-            // Fallback branch for printing when the logged-in user carries none; never overwrites an earlier pairing.
-            if (input.branchId > 0 && (await sessions.branchId()) === null) await sessions.saveBranchId(input.branchId);
+            // Fallback branch for printing when the logged-in user carries none; a re-pair corrects a stale value.
+            if (input.branchId > 0) await sessions.saveBranchId(input.branchId);
             await dropAdminSession();
             return { deviceType: input.type };
         },

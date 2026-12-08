@@ -230,9 +230,9 @@ export function createSessionStore(store: SecureStore) {
         savePrinterConfig: (config: DevicePrinterConfig): Promise<void> => write(PRINTER_CONFIG_KEY, JSON.stringify(config)),
         clearPrinterConfig: (): Promise<void> => remove(PRINTER_CONFIG_KEY),
         pendingPrintConfirms: (): PendingConfirmStore => confirmStore,
-        /** Unpairs the device (revoked or reset): token, type and branch go together. */
+        /** Unpairs the device (revoked or reset): token, type, branch and printer config go together; pending print confirmations stay (idempotent). */
         async clearDevice(): Promise<void> {
-            await Promise.all([remove(DEVICE_TOKEN_KEY), remove(DEVICE_TYPE_KEY), remove(BRANCH_NAME_KEY), remove(BRANCH_ID_KEY)]);
+            await Promise.all([remove(DEVICE_TOKEN_KEY), remove(DEVICE_TYPE_KEY), remove(BRANCH_NAME_KEY), remove(BRANCH_ID_KEY), remove(PRINTER_CONFIG_KEY)]);
         },
     };
 }
