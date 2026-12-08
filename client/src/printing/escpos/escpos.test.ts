@@ -60,4 +60,11 @@ describe('escpos', () => {
         const lines = wrap('x'.repeat(50) + ' ab', 48);
         expect(lines).toEqual(['x'.repeat(48), 'xx ab']);
     });
+    it('extras de revisión: padLine, wrap y páginas', () => {
+        expect(padLine('x'.repeat(60), '1.00')).toBe('x'.repeat(43) + ' 1.00');
+        expect(wrap('')).toEqual([]);
+        expect(wrap('y'.repeat(48))).toEqual(['y'.repeat(48)]);
+        expect([...encode('¿¡ñ', 'CP858')]).toEqual([0xa8, 0xad, 0xa4]);
+        expect([...encode('üÜÑ', 'WPC1252')]).toEqual([0xfc, 0xdc, 0xd1]);
+    });
 });
