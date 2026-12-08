@@ -88,6 +88,8 @@ export function useSeatAccounts(load: ((branchId: number) => Promise<unknown>) |
             setEnabled(hit);
             return undefined;
         }
+        // While reading, the last value of this branch (the branch may arrive after mount, e.g. once the order loads).
+        setEnabled(last(branchId) ?? false);
         let alive = true;
         Promise.resolve()
             .then(() => load(branchId))

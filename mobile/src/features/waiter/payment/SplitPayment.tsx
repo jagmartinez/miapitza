@@ -236,18 +236,21 @@ export function SplitPayment({ ctx }: { ctx: ModeCtx }) {
                 }
                 if (seatStale(mine, lines)) return;
             }
-            // A joined table the floor plan does not bring: the shared util would name it by its database id.
+            // A joined table the floor plan does not bring: the shared util would name it by its database id. Several
+            // unknown tables get a counter ("Otra mesa 1", "Otra mesa 2") so the util never falls back to "(#id)".
+            const unknown = new Set<number>();
             for (const l of lines) {
                 const origin = seatOrigin(l, seatTable);
-                if (l.seat != null && origin != null && origin !== seatTable && !numbers.get(origin)) numbers.set(origin, UNKNOWN_TABLE);
+                if (l.seat != null && origin != null && origin !== seatTable && !numbers.get(origin)) unknown.add(origin);
             }
+            [...unknown].sort((a, b) => a - b).forEach((id, i) => numbers.set(id, unknown.size > 1 ? `${UNKNOWN_TABLE} ${i + 1}` : UNKNOWN_TABLE));
         }
         const plan = buildSeatSplitPlan(lines, seatTable, numbers);
         if (!plan || plan.payers.length > MAX_PEOPLE) return;
         // What is on screen now (the cashier may have kept working while the floor plan loaded).
         const { persons: people, owners: assigned } = live.current;
         const unitsOf = (l: ServerLine) => assigned[l.id] ?? emptyOwners(l);
-        const already = people.length === plan.payers.length && people.every((p, i) => p.name === plan.payers[i].payerName) && lines.every((l) => unitsOf(l).every((o, i) => o === (plan.owners[l.id]?.[i] == null ? null : people[plan.owners[l.id][i] as number].id)));
+        const already = people.length === plan.payers.length && people.every((p, i) => p.name === plan.payers[i].payerName) && lines.every((l) => unitsOf(l).length === l.quantity && unitsOf(l).every((o, i) => o === (plan.owners[l.id]?.[i] == null ? null : people[plan.owners[l.id][i] as number].id)));
         if (already) return; // nothing to do: applying again would only reset each person's method and reference
         const untouched = people.length === 2 && people.every((p, i) => p.name === `Persona ${i + 1}`) && lines.every((l) => unitsOf(l).every((o) => o === null));
         if (untouched) applySeatPlan(plan);

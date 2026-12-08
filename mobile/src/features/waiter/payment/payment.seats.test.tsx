@@ -135,10 +135,11 @@ describe('Cada silla paga lo suyo (app)', () => {
             { floorPlan: vi.fn().mockResolvedValue({ data: { tables: [{ id: 2, number: '2' }] } }) },
         );
         fireEvent.click(await screen.findByRole('button', { name: 'Cada silla paga lo suyo' }));
-        await screen.findByDisplayValue('Otra mesa · Silla 1');
-        expect(names()).toEqual(['Silla 1', 'Otra mesa · Silla 1', 'Otra mesa · Silla 1 (#9)']);
+        // two unknown tables are told apart by a counter, never by their database id
+        await screen.findByDisplayValue('Otra mesa 1 · Silla 1');
+        expect(names()).toEqual(['Silla 1', 'Otra mesa 1 · Silla 1', 'Otra mesa 2 · Silla 1']);
         // the names reach the server as they are shown
-        await waitFor(() => expect(api.splitByItems.mock.calls.slice(-1)[0]?.[1].map((a: { personName: string }) => a.personName)).toEqual(['Silla 1', 'Otra mesa · Silla 1', 'Otra mesa · Silla 1 (#9)']));
+        await waitFor(() => expect(api.splitByItems.mock.calls.slice(-1)[0]?.[1].map((a: { personName: string }) => a.personName)).toEqual(['Silla 1', 'Otra mesa 1 · Silla 1', 'Otra mesa 2 · Silla 1']));
     });
 
     it('una mesa del plano sin número también es «Otra mesa»', async () => {

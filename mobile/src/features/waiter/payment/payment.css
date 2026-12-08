@@ -660,3 +660,18 @@
     border: 1px solid var(--line-strong);
     color: var(--text);
 }
+
+/* "Cada silla paga lo suyo" asks before replacing a manual split: a compact block in place of the button. */
+.pay-seat-confirm {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px;
+    border: var(--hair) solid var(--line);
+    border-radius: 12px;
+    background: var(--surface);
+}
+
+.pay-seat-confirm p {
+    margin: 0;
+}

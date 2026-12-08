@@ -149,4 +149,15 @@ describe('Ajuste guardado en el equipo', () => {
         await new Promise((r) => setTimeout(r, 10));
         expect(second.result.current).toBe(true);
     });
+
+    it('si la sucursal llega después (pantalla de cobro) usa ya el valor guardado mientras lee el ajuste', () => {
+        clearSeatAccountsCache();
+        localStorage.setItem('mp.seatAccounts.4', 'true');
+        const pending = vi.fn(() => new Promise<unknown>(() => undefined)); // slow or hung request
+        const hook = renderHook(({ branch }: { branch: number | null }) => useSeatAccounts(pending, branch), { initialProps: { branch: null as number | null } });
+        expect(hook.result.current).toBe(false);
+        hook.rerender({ branch: 4 });
+        expect(hook.result.current).toBe(true);
+        localStorage.clear();
+    });
 });
