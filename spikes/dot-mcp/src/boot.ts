@@ -15,7 +15,7 @@ export function bootProbe(store: SpikeStore): void {
     console.error(JSON.stringify({ ts: new Date().toISOString(), event: 'arranque_error', error: String(e) }));
     throw e;
   }
-  logEvent('arranque', { clientes: count(store, 'clients'), suscripciones: count(store, 'eventSubscriptions'), tokens: count(store, 'refresh') });
+  logEvent('arranque', { clientes: count(store, 'clients'), clientes_cimd: count(store, 'cimdClients'), suscripciones: count(store, 'eventSubscriptions'), tokens: count(store, 'refresh') });
 }
 
 type Proc = Pick<NodeJS.Process, 'on' | 'exit'>;

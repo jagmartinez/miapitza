@@ -16,10 +16,11 @@ test('bootProbe writes bootAt and logs arranque with counts', () => {
   s.set('clients', { a: {}, b: {} });
   s.set('eventSubscriptions', { x: {} });
   s.set('refresh', { r1: {}, r2: {}, r3: {} });
+  s.set('cimdClients', { 'https://c.example.com/m.json': {} });
   bootProbe(s);
   const again = new SpikeStore(file);
   expect(typeof again.get('bootAt')).toBe('string');
-  expect(logged().find(l => l.event === 'arranque')).toMatchObject({ clientes: 2, suscripciones: 1, tokens: 3 });
+  expect(logged().find(l => l.event === 'arranque')).toMatchObject({ clientes: 2, clientes_cimd: 1, suscripciones: 1, tokens: 3 });
 });
 
 test('bootProbe throws loudly when the data dir is not writable', () => {
