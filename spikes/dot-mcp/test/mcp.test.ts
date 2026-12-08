@@ -4,6 +4,7 @@ import request from 'supertest';
 import { LATEST_PROTOCOL_VERSION } from '@modelcontextprotocol/sdk/types.js';
 import { SpikeStore } from '../src/store';
 import { createApp } from '../src/app';
+import { ELICIT_TIMEOUT_MS } from '../src/mcp';
 import { authorizeViaHttp, codeBody, registerClient, tokenReq, tmpFile, BASE, PASSWORD } from './helpers';
 
 let logSpy: jest.SpyInstance;
@@ -15,13 +16,14 @@ const logged = () => logSpy.mock.calls.map(c => { try { return JSON.parse(c[0]);
 
 beforeEach(async () => {
   logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
-  app = createApp({ store: new SpikeStore(tmpFile()), password: PASSWORD, baseUrl: BASE });
+  app = createApp({ store: new SpikeStore(tmpFile()), password: PASSWORD, baseUrl: BASE, tz: 'America/Managua', elicitTimeoutMs: 300 });
   http = app.listen(0);
   await new Promise<void>(r => http!.once('listening', () => r()));
   url = `http://127.0.0.1:${(http!.address() as AddressInfo).port}/mcp`;
 });
 
 afterEach(async () => {
+  app.locals.mcp.stop();
   http?.closeAllConnections();
   await new Promise<void>(r => http!.close(() => r()));
   jest.restoreAllMocks();
@@ -153,16 +155,19 @@ test('decision_falsa falls back to a link when client has no elicitation', async
   expect(logged().find(l => l.event === 'decision_falsa')).toMatchObject({ via: 'enlace', motivo: 'sin_capability_form' });
 });
 
-async function elicitFlow(caps: Record<string, unknown>, answer: (req: any) => unknown) {
+async function elicitFlow(caps: Record<string, unknown>, answer: ((req: any) => unknown) | null, decision = 'APROBAR') {
   const { c } = await session(true, caps);
-  const { sse } = await c.rpc('tools/call', { name: 'decision_falsa', arguments: { id: 7, decision: 'APROBAR' } });
+  const { sse } = await c.rpc('tools/call', { name: 'decision_falsa', arguments: { id: 7, decision } });
   const req = await sse.next();
   expect(req.method).toBe('elicitation/create');
-  expect(req.params.message).toContain('¿Aprobar');
-  expect(req.params.message).toBe('¿Aprobar 90 min de horas extra a Persona de Prueba?');
+  const verbo = decision === 'APROBAR' ? 'Aprobar' : 'Rechazar';
+  expect(req.params.message).toContain('¿' + verbo);
+  expect(req.params.message).toBe(`¿${verbo} 90 min de horas extra a Persona de Prueba?`);
   expect(req.params.requestedSchema).toEqual({ type: 'object', properties: { confirmar: { type: 'boolean' } }, required: ['confirmar'] });
-  const back = await c.post({ jsonrpc: '2.0', id: req.id, ...(answer(req) as object) });
-  expect(back.status).toBe(202);
+  if (answer) {
+    const back = await c.post({ jsonrpc: '2.0', id: req.id, ...(answer(req) as object) });
+    expect(back.status).toBe(202);
+  }
   return (await sse.nextResponse()).result;
 }
 
@@ -170,6 +175,18 @@ test('decision_falsa sends elicitation/create inside the tools/call SSE response
   const r = await elicitFlow({ elicitation: { form: {} } }, () => ({ result: { action: 'accept', content: { confirmar: true } } }));
   expect(r.structuredContent).toMatchObject({ estado: 'confirmado', id: 7, decision: 'APROBAR' });
   expect(logged().find(l => l.event === 'decision_falsa')).toMatchObject({ via: 'elicitation', resultado: 'confirmado' });
+});
+
+test('RECHAZAR asks ¿Rechazar in the elicitation message', async () => {
+  const r = await elicitFlow({ elicitation: { form: {} } }, () => ({ result: { action: 'accept', content: { confirmar: true } } }), 'RECHAZAR');
+  expect(r.structuredContent).toMatchObject({ estado: 'confirmado', decision: 'RECHAZAR' });
+});
+
+test('elicitation timeout falls back to the link with motivo timeout (default 5 min)', async () => {
+  expect(ELICIT_TIMEOUT_MS).toBe(5 * 60_000);
+  const r = await elicitFlow({ elicitation: { form: {} } }, null);
+  expect(r.structuredContent.confirmUrl).toMatch(/\/confirmar\/[A-Za-z0-9_-]{43}$/);
+  expect(logged().find(l => l.event === 'decision_falsa' && l.via === 'enlace')).toMatchObject({ motivo: 'timeout' });
 });
 
 test('bare elicitation: {} capability is treated as form', async () => {
@@ -208,6 +225,42 @@ test('a session cannot be used with a token from another client', async () => {
   c.useToken(await token(false));
   const r = await c.post({ jsonrpc: '2.0', id: 9, method: 'tools/list' });
   expect(r.status).toBe(404);
+});
+
+test('sweep closes sessions idle more than 1 h and logs the live count', async () => {
+  const { c: idle } = await session(false);
+  const mcp = app.locals.mcp;
+  expect(mcp.size()).toBe(1);
+  mcp.sweep(Date.now() + 30 * 60_000);
+  expect(mcp.size()).toBe(1);
+  expect(logged().filter(l => l.event === 'mcp_sweep').pop()).toMatchObject({ cerradas: 0, vivas: 1 });
+  mcp.sweep(Date.now() + 61 * 60_000);
+  expect(mcp.size()).toBe(0);
+  expect(logged().filter(l => l.event === 'mcp_sweep').pop()).toMatchObject({ cerradas: 1, vivas: 0 });
+  const r = await idle.post({ jsonrpc: '2.0', id: 5, method: 'tools/list' });
+  expect(r.status).toBe(404);
+});
+
+test('activity refreshes lastSeen so an active session survives the sweep', async () => {
+  const { c } = await session(false);
+  const t0 = Date.now();
+  jest.spyOn(Date, 'now').mockReturnValue(t0 + 50 * 60_000);
+  const { sse } = await c.rpc('tools/list');
+  await sse.nextResponse();
+  app.locals.mcp.sweep(t0 + 61 * 60_000);
+  expect(app.locals.mcp.size()).toBe(1);
+});
+
+test('initialize that gets no session id closes its transport and server', async () => {
+  const c = new Client(await token(false));
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { ...c.headers(), accept: 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: LATEST_PROTOCOL_VERSION, capabilities: {}, clientInfo: { name: 't', version: '1' } } }),
+  });
+  expect(res.status).toBe(406);
+  expect(app.locals.mcp.size()).toBe(0);
+  expect(logged().find(l => l.event === 'mcp_initialize_sin_sesion')).toMatchObject({ status: 406 });
 });
 
 test('unknown mcp-session-id answers 404', async () => {

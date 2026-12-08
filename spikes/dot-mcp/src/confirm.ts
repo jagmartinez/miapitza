@@ -23,7 +23,9 @@ const esc = (s: string) => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt
 export function createConfirmation(store: SpikeStore, summary: string, baseUrl = ''): { token: string; url: string } {
   const token = crypto.randomBytes(32).toString('base64url');
   const rec: ConfirmRec = { summary, creadaEn: new Date(Date.now()).toISOString(), expira: Date.now() + CONFIRM_TTL_MS, estado: 'pendiente' };
-  store.set(KEY, { ...(store.get<Record<string, ConfirmRec>>(KEY) ?? {}), [sha(token)]: rec });
+  const now = Date.now();
+  const vivas = Object.fromEntries(Object.entries(store.get<Record<string, ConfirmRec>>(KEY) ?? {}).filter(([, r]) => r.expira >= now));
+  store.set(KEY, { ...vivas, [sha(token)]: rec });
   logEvent('confirmacion_creada', { ref: sha(token).slice(0, 12), summary });
   return { token, url: `${baseUrl}/confirmar/${token}` };
 }

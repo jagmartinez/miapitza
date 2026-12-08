@@ -7,7 +7,7 @@ import { requestLogger } from './request-log';
 import { mcpRouter } from './mcp';
 import { confirmRouter } from './confirm';
 
-export function createApp(opts: { store: SpikeStore; password: string; baseUrl: string }): express.Express {
+export function createApp(opts: { store: SpikeStore; password: string; baseUrl: string; tz?: string; elicitTimeoutMs?: number }): express.Express {
   const app = express();
   app.set('trust proxy', 1);
   const provider = new SpikeOAuthProvider(opts.store, { password: opts.password, baseUrl: opts.baseUrl });
@@ -28,7 +28,9 @@ export function createApp(opts: { store: SpikeStore; password: string; baseUrl: 
   });
 
   app.use(mcpAuthRouter({ provider, issuerUrl, resourceServerUrl: new URL(opts.baseUrl + '/mcp'), scopesSupported }));
-  app.use(mcpRouter({ store: opts.store, baseUrl: opts.baseUrl, verifier: provider }));
+  const mcp = mcpRouter({ store: opts.store, baseUrl: opts.baseUrl, verifier: provider, tz: opts.tz, elicitTimeoutMs: opts.elicitTimeoutMs });
+  app.locals.mcp = mcp;
+  app.use(mcp.router);
   app.use(confirmRouter(opts.store));
 
   return app;

@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import request from 'supertest';
 import { SpikeStore } from '../src/store';
 import { createApp } from '../src/app';
@@ -64,4 +65,24 @@ test('expired token (24 h) answers 410; unknown token 404', async () => {
   await request(app).get(url).expect(410);
   await request(app).post(url).send('accion=confirmar').expect(410);
   await request(app).get('/confirmar/' + 'x'.repeat(43)).expect(404);
+});
+
+test('request log redacts the confirmation token from the path', async () => {
+  const { app, url, token } = setup();
+  await request(app).get(url).expect(200);
+  await request(app).post(url).send('accion=confirmar').expect(200);
+  const reqs = logged().filter(l => l.event === 'request' && String(l.path).startsWith('/confirmar'));
+  expect(reqs).toHaveLength(2);
+  for (const l of reqs) expect(l).toMatchObject({ path: '/confirmar/:token', ref: crypto.createHash('sha256').update(token).digest('hex').slice(0, 12) });
+  for (const c of logSpy.mock.calls) expect(String(c[0])).not.toContain(token);
+});
+
+test('createConfirmation prunes expired confirmations', () => {
+  const store = new SpikeStore(tmpFile());
+  createConfirmation(store, 'vieja');
+  const now = Date.now();
+  jest.spyOn(Date, 'now').mockReturnValue(now + 24 * 3600_000 + 1000);
+  createConfirmation(store, 'nueva');
+  const recs = Object.values(store.get<Record<string, any>>('confirmations')!);
+  expect(recs.map(r => r.summary)).toEqual(['nueva']);
 });

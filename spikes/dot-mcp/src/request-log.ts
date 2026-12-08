@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import type { Request, Response, NextFunction } from 'express';
 
 const REDACT = new Set(['password', 'code', 'code_verifier', 'refresh_token', 'client_secret', 'secret']);
@@ -15,6 +16,8 @@ function redact(v: unknown, depth = 0): unknown {
   return v;
 }
 
+const safeDecode = (s: string) => { try { return decodeURIComponent(s); } catch { return s; } };
+
 function trim(v: unknown): unknown {
   if (v === undefined) return undefined;
   const s = JSON.stringify(v);
@@ -31,11 +34,14 @@ export function logRequest(req: Request): void {
   const headers: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(req.headers)) if (!DROP_HEADERS.has(k.toLowerCase())) headers[k] = v;
   const body = req.body && typeof req.body === 'object' && Object.keys(req.body).length ? redact(req.body) : undefined;
+  // El token de /confirmar/<token> es una credencial: se registra solo un ref (sha256, 12 hex).
+  const m = /^\/confirmar\/([^/]+)\/?$/.exec(req.path);
   const line: Record<string, unknown> = {
     ts: new Date().toISOString(),
     event: 'request',
     method: req.method,
-    path: req.path,
+    path: m ? '/confirmar/:token' : req.path,
+    ref: m ? crypto.createHash('sha256').update(safeDecode(m[1])).digest('hex').slice(0, 12) : undefined,
     query: Object.keys(req.query ?? {}).length ? redact(req.query) : undefined,
     headers,
     body: trim(body),

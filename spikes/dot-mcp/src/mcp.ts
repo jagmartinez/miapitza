@@ -8,18 +8,20 @@ import { requireBearerAuth } from '@modelcontextprotocol/sdk/server/auth/middlew
 import { getOAuthProtectedResourceMetadataUrl } from '@modelcontextprotocol/sdk/server/auth/router.js';
 import type { OAuthTokenVerifier } from '@modelcontextprotocol/sdk/server/auth/provider.js';
 import type { AuthInfo } from '@modelcontextprotocol/sdk/server/auth/types.js';
-import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
+import { ErrorCode, McpError, isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
 import { SpikeStore } from './store';
 import { createConfirmation } from './confirm';
 import { logEvent } from './request-log';
 
 export const INSTRUCTIONS = 'Servidor de prueba de MiaPitza. Responde en español. Nunca decidas sin que el dueño confirme.';
 const DECIDE_SCOPE = 'dot:hr.decide';
-const ELICIT_MESSAGE = '¿Aprobar 90 min de horas extra a Persona de Prueba?';
-const TZ = 'America/Mexico_City';
+export const DEFAULT_TZ = 'America/Managua';
+export const ELICIT_TIMEOUT_MS = 5 * 60_000;
+export const SESSION_IDLE_MS = 60 * 60_000;
+export const SWEEP_EVERY_MS = 10 * 60_000;
 
-const horaLocal = (d: Date) =>
-  new Intl.DateTimeFormat('es-MX', { timeZone: TZ, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(d);
+const horaLocal = (d: Date, tz: string) =>
+  new Intl.DateTimeFormat('es-MX', { timeZone: tz, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(d);
 
 const result = (data: Record<string, unknown>) => ({
   content: [{ type: 'text' as const, text: JSON.stringify(data) }],
@@ -27,7 +29,9 @@ const result = (data: Record<string, unknown>) => ({
 });
 
 /** Un McpServer por sesión: la lista de tools depende de los scopes del token con que se inicializó. */
-export function buildMcpServer(ctx: { store: SpikeStore; baseUrl: string; authInfo: AuthInfo }): McpServer {
+export interface McpCtx { store: SpikeStore; baseUrl: string; authInfo: AuthInfo; tz?: string; elicitTimeoutMs?: number }
+
+export function buildMcpServer(ctx: McpCtx): McpServer {
   const server = new McpServer({ name: 'miapitza-spike', version: '0.0.1' }, { instructions: INSTRUCTIONS });
 
   server.registerTool('hora_servidor', {
@@ -36,7 +40,7 @@ export function buildMcpServer(ctx: { store: SpikeStore; baseUrl: string; authIn
     annotations: { readOnlyHint: true, openWorldHint: false },
   }, async () => {
     const now = new Date();
-    return result({ ahora: now.toISOString(), datosA: horaLocal(now) });
+    return result({ ahora: now.toISOString(), datosA: horaLocal(now, ctx.tz ?? DEFAULT_TZ) });
   });
 
   if (ctx.authInfo.scopes.includes(DECIDE_SCOPE)) {
@@ -50,33 +54,57 @@ export function buildMcpServer(ctx: { store: SpikeStore; baseUrl: string; authIn
         logEvent('decision_falsa', { id, decision, via: 'ninguna', resultado: 'sin_permiso' });
         return { content: [{ type: 'text' as const, text: 'Falta el permiso para proponer decisiones (dot:hr.decide).' }], isError: true };
       }
+      const verbo = decision === 'APROBAR' ? 'Aprobar' : 'Rechazar';
       const link = (motivo: string, error?: string) => {
-        const c = createConfirmation(ctx.store, `${decision === 'APROBAR' ? 'Aprobar' : 'Rechazar'} 90 min de horas extra a Persona de Prueba (solicitud ${id})`, ctx.baseUrl);
+        const c = createConfirmation(ctx.store, `${verbo} 90 min de horas extra a Persona de Prueba (solicitud ${id})`, ctx.baseUrl);
         logEvent('decision_falsa', { id, decision, via: 'enlace', motivo, error });
         return result({ estado: 'pendiente_confirmacion', id, decision, confirmUrl: c.url, mensaje: `Para confirmar, el dueño debe abrir este enlace: ${c.url}` });
       };
       if (!server.server.getClientCapabilities()?.elicitation?.form) return link('sin_capability_form');
       try {
         const r = await server.server.elicitInput({
-          message: ELICIT_MESSAGE,
+          message: `¿${verbo} 90 min de horas extra a Persona de Prueba?`,
           requestedSchema: { type: 'object', properties: { confirmar: { type: 'boolean' } }, required: ['confirmar'] },
-        }, { relatedRequestId: extra.requestId });
+        }, { relatedRequestId: extra.requestId, timeout: ctx.elicitTimeoutMs ?? ELICIT_TIMEOUT_MS });
         const ok = r.action === 'accept' && r.content?.confirmar === true;
         logEvent('decision_falsa', { id, decision, via: 'elicitation', action: r.action, content: r.content, resultado: ok ? 'confirmado' : 'cancelado' });
         return result(ok ? { estado: 'confirmado', id, decision } : { estado: 'cancelado', id, decision });
       } catch (e) {
-        return link('error_elicitation', String(e));
+        const timeout = e instanceof McpError && e.code === ErrorCode.RequestTimeout;
+        return link(timeout ? 'timeout' : 'error_elicitation', String(e));
       }
     });
   }
   return server;
 }
 
-interface Session { transport: StreamableHTTPServerTransport; clientId: string }
+interface Session { transport: StreamableHTTPServerTransport; clientId: string; lastSeen: number }
 
-export function mcpRouter(opts: { store: SpikeStore; baseUrl: string; verifier: OAuthTokenVerifier }): Router {
+export interface McpHandle {
+  router: Router;
+  size(): number;
+  /** Cierra sesiones sin actividad por más de 1 h y registra cuántas quedan vivas. */
+  sweep(now?: number): void;
+  stop(): void;
+}
+
+export function mcpRouter(opts: { store: SpikeStore; baseUrl: string; verifier: OAuthTokenVerifier; tz?: string; elicitTimeoutMs?: number }): McpHandle {
   const r = express.Router();
   const sessions = new Map<string, Session>();
+
+  const sweep = (now = Date.now()) => {
+    let cerradas = 0;
+    for (const [id, s] of sessions) {
+      if (now - s.lastSeen > SESSION_IDLE_MS) {
+        sessions.delete(id);
+        cerradas++;
+        s.transport.close().catch(e => logEvent('mcp_close_error', { sessionId: id, error: String(e) }));
+      }
+    }
+    logEvent('mcp_sweep', { cerradas, vivas: sessions.size });
+  };
+  const timer = setInterval(sweep, SWEEP_EVERY_MS);
+  timer.unref();
   const resourceUrl = new URL(opts.baseUrl + '/mcp');
   const auth = requireBearerAuth({
     verifier: opts.verifier,
@@ -95,6 +123,7 @@ export function mcpRouter(opts: { store: SpikeStore; baseUrl: string; verifier: 
       const s = sessions.get(sid);
       if (!s) { logEvent('mcp_session_unknown', { sessionId: sid }); notFound(res, 'desconocida'); return; }
       if (s.clientId !== authInfo.clientId) { logEvent('mcp_session_client_mismatch', { sessionId: sid, clientId: authInfo.clientId }); notFound(res, 'otro cliente'); return; }
+      s.lastSeen = Date.now();
       await s.transport.handleRequest(req, res, req.body);
       return;
     }
@@ -115,12 +144,17 @@ export function mcpRouter(opts: { store: SpikeStore; baseUrl: string; verifier: 
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: () => crypto.randomUUID(),
       enableJsonResponse: false,
-      onsessioninitialized: id => { sessions.set(id, { transport, clientId: authInfo.clientId }); },
+      onsessioninitialized: id => { sessions.set(id, { transport, clientId: authInfo.clientId, lastSeen: Date.now() }); },
     });
     transport.onclose = () => { if (transport.sessionId) sessions.delete(transport.sessionId); };
-    const server = buildMcpServer({ store: opts.store, baseUrl: opts.baseUrl, authInfo });
+    const server = buildMcpServer({ store: opts.store, baseUrl: opts.baseUrl, authInfo, tz: opts.tz, elicitTimeoutMs: opts.elicitTimeoutMs });
     await server.connect(transport);
     await transport.handleRequest(req, res, req.body);
+    if (!transport.sessionId || !sessions.has(transport.sessionId)) {
+      logEvent('mcp_initialize_sin_sesion', { status: res.statusCode, clientId: authInfo.clientId });
+      await transport.close().catch(() => {});
+      await server.close().catch(() => {});
+    }
   });
-  return r;
+  return { router: r, size: () => sessions.size, sweep, stop: () => clearInterval(timer) };
 }
