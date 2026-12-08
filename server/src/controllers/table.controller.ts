@@ -1,6 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { TableService } from '../services/table.service';
-import { WebSocketService } from '../services/websocket.service';
+import { announceKitchenPrintJob, WebSocketService } from '../services/websocket.service';
 import { getErrorMessage } from '../utils/error';
 import { resolveBranchScope, assertBranchAccess, BranchScopeError } from '../utils/branch-scope';
 import { TableAccountService } from '../services/table-account.service';
@@ -289,6 +289,8 @@ export class TableController {
                 companyId: req.user!.companyId,
                 branchId: result.destinationOrder.branchId
             });
+            // A full transfer of sent lines may have created a CAMBIO_MESA notice.
+            announceKitchenPrintJob(req.user!.companyId, result.destinationOrder.branchId);
             res.json({ success: true, message: 'Consumo trasladado correctamente', data: result });
         } catch (error: unknown) {
             if (error instanceof BranchScopeError) return next(error);

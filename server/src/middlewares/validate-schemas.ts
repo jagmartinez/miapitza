@@ -93,6 +93,31 @@ export const deliverOrderItems: ValidationSchema = {
     },
 };
 
+// Kitchen print jobs. `branchId` is not marked required here on purpose: the
+// controller answers its absence with "Indique la sucursal".
+export const kitchenPrintPending: ValidationSchema = {
+    query: { branchId: { type: 'number', min: 1, integer: true } },
+};
+
+export const kitchenPrintClaim: ValidationSchema = {
+    params: { id: { type: 'number', required: true, min: 1, integer: true } },
+    body: { branchId: { type: 'number', min: 1, integer: true } },
+};
+
+export const kitchenPrintConfirm: ValidationSchema = {
+    params: { id: { type: 'number', required: true, min: 1, integer: true } },
+    body: { token: { type: 'string', required: true, min: 1, max: 64 } },
+};
+
+export const kitchenBatchReprint: ValidationSchema = {
+    params: { batchId: { type: 'number', required: true, min: 1, integer: true } },
+    body: { branchId: { type: 'number', min: 1, integer: true } },
+};
+
+export const kitchenAutoPrintEnable: ValidationSchema = {
+    body: { branchId: { type: 'number', min: 1, integer: true } },
+};
+
 export const voidOrderItem: ValidationSchema = {
     params: {
         id: { type: 'number', required: true, min: 1 },

@@ -190,7 +190,18 @@ export class KitchenPrintService {
         });
     }
 
-    static async claim(companyId: number, branchId: number, jobId: number): Promise<KitchenPrintClaimResult> {
+    /**
+     * `testHooks.afterLock` is for concurrency tests only (never passed by the
+     * API): it runs while the Table -> Order -> job locks are held, before any
+     * read, so a test can hold the locks open deterministically. It may run
+     * again if the transaction is replayed after a deadlock.
+     */
+    static async claim(
+        companyId: number,
+        branchId: number,
+        jobId: number,
+        testHooks?: { afterLock?: () => Promise<void> }
+    ): Promise<KitchenPrintClaimResult> {
         // Order id read with the global client, outside the transaction (same
         // reason as OrderService.readOrderTableIdOutsideTransaction): the first
         // statement through tx must be a locking read.
@@ -204,6 +215,7 @@ export class KitchenPrintService {
         return transactionWithP2034Retry(async (tx) => {
             await OrderService.lockTableThenOrder(tx, companyId, orderId);
             await tx.$queryRaw`SELECT id FROM \`KitchenPrintJob\` WHERE id = ${jobId} AND companyId = ${companyId} FOR UPDATE`;
+            if (testHooks?.afterLock) await testHooks.afterLock();
 
             const job = await tx.kitchenPrintJob.findFirst({ where: { id: jobId, companyId } });
             if (!job || job.orderId !== orderId || job.branchId !== branchId || job.status !== 'PENDING') {

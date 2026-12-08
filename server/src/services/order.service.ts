@@ -31,7 +31,7 @@ import { tableOpenAccountWhere, tableOperationalOrderWhere } from './table-occup
 import { selectLatestKitchenBatch } from './kitchen-batch';
 import { KitchenError } from './kitchen-errors';
 import { KitchenPrintService } from './kitchen-print.service';
-import { isRetryableTransactionError, SETTLEMENT_TRANSACTION_OPTIONS, transactionWithP2034Retry } from '../utils/transaction-retry';
+import { isRetryableTransactionError, SETTLEMENT_TRANSACTION_OPTIONS, transactionWithLockRetry, transactionWithP2034Retry } from '../utils/transaction-retry';
 
 /** User-facing (Spanish) messages other flows compare against. */
 export const PROMOTION_NOT_ACTIVE_MESSAGE = 'El código de promoción no existe o no está activo';
@@ -1773,6 +1773,27 @@ export class OrderService {
             const now = new Date();
             const unitPriceCents = Math.round(Number(item.price) * 100);
             const remainingQuantity = item.quantity - voidQuantity;
+            // Kitchen notice in the same transaction: a failure here rolls the
+            // void back, so a voided line is never left without its notice. It
+            // runs before consumeForOrder: the order's KitchenPrintJob rows are
+            // locked right after the Order (Table -> Order -> KitchenPrintJob)
+            // and before any warehouse lock the waste consumption takes.
+            if (item.kitchenBatchId) {
+                await KitchenPrintService.recordVoid(tx, {
+                    companyId,
+                    orderId,
+                    kitchenBatchId: item.kitchenBatchId,
+                    line: {
+                        name: item.menuItem.name,
+                        modifiers: item.modifiers.map((modifier) => modifier.name),
+                        notes: item.notes || null,
+                        voidedQuantity: voidQuantity,
+                        remainingQuantity
+                    },
+                    actorName: await KitchenPrintService.actorName(tx, actorUserId),
+                    reason
+                });
+            }
             let voidLineId = item.id;
             if (remainingQuantity > 0) {
                 // Partial void: the voided units become their own row so the
@@ -1856,25 +1877,6 @@ export class OrderService {
                     finishedAt: item.finishedAt ?? now
                 }
             });
-
-            // Kitchen notice in the same transaction: a failure here rolls the
-            // void back, so a voided line is never left without its notice.
-            if (item.kitchenBatchId) {
-                await KitchenPrintService.recordVoid(tx, {
-                    companyId,
-                    orderId,
-                    kitchenBatchId: item.kitchenBatchId,
-                    line: {
-                        name: item.menuItem.name,
-                        modifiers: item.modifiers.map((modifier) => modifier.name),
-                        notes: item.notes || null,
-                        voidedQuantity: voidQuantity,
-                        remainingQuantity
-                    },
-                    actorName: await KitchenPrintService.actorName(tx, actorUserId),
-                    reason
-                });
-            }
 
             // A batch whose every line is now voided has nothing left to cook:
             // move it to READY so the kitchen can acknowledge and release it.
@@ -2270,7 +2272,9 @@ export class OrderService {
     static async sendToKitchen(id: number, companyId: number) {
         const now = new Date();
 
-        const result = await prisma.$transaction(async (tx) => {
+        // The body writes only through tx and is idempotent (a replay after a
+        // deadlock finds the lines already sent or sends them once).
+        const result = await transactionWithLockRetry(async (tx) => {
             await tx.$queryRaw`SELECT id FROM \`Order\` WHERE id = ${id} AND companyId = ${companyId} FOR UPDATE`;
             // Re-check status INSIDE the transaction to prevent a TOCTOU race.
             const order = await tx.order.findFirst({
@@ -2959,7 +2963,7 @@ export class OrderService {
         ));
     }
 
-    /** Internal atomic cancellation used by fiscal credit notes. */
+    /** Cancellation inside the caller's transaction (also the fiscal invoice cancellation path). */
     static async cancelWithTransaction(
         tx: Prisma.TransactionClient,
         id: number,
@@ -3628,10 +3632,27 @@ export class OrderService {
                 status: { in: ['PENDING', 'IN_PREPARATION', 'READY'] },
                 order: { status: { notIn: ['CANCELLED', 'DELIVERED'] } },
             },
-            include: kitchenBatchOrderInclude,
+            include: {
+                ...kitchenBatchOrderInclude,
+                // The batch COMANDA: the card shows "Sin imprimir" while printedAt is null.
+                kitchenPrintJobs: {
+                    where: { kind: 'COMANDA' },
+                    orderBy: { id: 'asc' },
+                    take: 1,
+                    select: { id: true, printedAt: true },
+                },
+            },
             orderBy: [{ sentAt: 'asc' }, { id: 'asc' }],
         });
-        return this.kitchenBatchPayloads(prisma, companyId, batches);
+        const payloads = await this.kitchenBatchPayloads(prisma, companyId, batches);
+        return payloads.map((payload, index) => {
+            const comanda = batches[index].kitchenPrintJobs?.[0] ?? null;
+            return {
+                ...payload,
+                printJobId: comanda?.id ?? null,
+                printedAt: comanda?.printedAt ? comanda.printedAt.toISOString() : null,
+            };
+        });
     }
 
     static async startKitchenPreparation(

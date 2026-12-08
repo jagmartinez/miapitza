@@ -488,6 +488,37 @@ describe('OrderService.voidKitchenItem', () => {
             expect(recordVoid.mock.invocationCallOrder[0]).toBeGreaterThan(lockJobs.mock.invocationCallOrder[0]);
         });
 
+        it('records the notice before the waste consumption takes its warehouse locks', async () => {
+            const tx = voidTx();
+            const consume = useTx(tx);
+            jest.spyOn(KitchenPrintService, 'lockOrderJobs').mockResolvedValue([]);
+            const recordVoid = jest.spyOn(KitchenPrintService, 'recordVoid').mockResolvedValue();
+
+            await OrderService.voidKitchenItem(41, 10, 1, 8, { ...baseInput, quantity: 2 });
+
+            expect(recordVoid).toHaveBeenCalledTimes(1);
+            expect(consume).toHaveBeenCalledTimes(1);
+            expect(recordVoid.mock.invocationCallOrder[0]).toBeLessThan(consume.mock.invocationCallOrder[0]);
+        });
+
+        it('a line without kitchenBatchId records no notice', async () => {
+            const tx = voidTx({
+                item: {
+                    id: 10, orderId: 41, menuItemId: 3, kitchenBatchId: null, quantity: 3, price: 12.5, subtotal: 37.5,
+                    notes: null, status: 'IN_PROGRESS', sentAt: new Date('2026-11-18T12:00:00Z'), startedAt: null, finishedAt: null,
+                    originOrderId: null, originTableId: null, voidedAt: null, modifiers: [],
+                    menuItem: { id: 3, name: 'Hamburguesa', recipes: [] }
+                }
+            });
+            useTx(tx);
+            jest.spyOn(KitchenPrintService, 'lockOrderJobs').mockResolvedValue([]);
+            const recordVoid = jest.spyOn(KitchenPrintService, 'recordVoid').mockResolvedValue();
+
+            await OrderService.voidKitchenItem(41, 10, 1, 8, { ...baseInput, quantity: 2 });
+
+            expect(recordVoid).not.toHaveBeenCalled();
+        });
+
         it('a full void reports 0 remaining units and keeps the line notes', async () => {
             const tx = voidTx({
                 item: {

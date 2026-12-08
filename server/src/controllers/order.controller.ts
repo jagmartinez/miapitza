@@ -1,11 +1,12 @@
 import { Request, Response, NextFunction } from 'express';
 import { OrderService, SeatChangeError } from '../services/order.service';
-import { WebSocketService } from '../services/websocket.service';
+import { announceKitchenPrintJob, WebSocketService } from '../services/websocket.service';
 import { resolveBranchScope, assertBranchAccess, BranchScopeError } from '../utils/branch-scope';
 import { parseQueryDateFrom, parseQueryDateTo } from '../utils/date-range';
 import { SettingsScopeService } from '../services/settings-scope.service';
 import { KitchenNotificationService } from '../services/kitchen-notification.service';
 import { KitchenError } from '../services/kitchen-errors';
+import { KitchenPrintEmptyError, KitchenPrintService } from '../services/kitchen-print.service';
 import {
     DISCOUNT_AUTH_ERROR,
     DiscountAuthRejectedError,
@@ -31,7 +32,95 @@ function parseDiscountReason(value: unknown): string | undefined {
     return reason;
 }
 
+class KitchenPrintBranchRequired extends Error {
+    statusCode = 400;
+    constructor() {
+        super('Indique la sucursal');
+    }
+}
+
+/**
+ * Print-job routes always name their branch explicitly (a tablet prints for
+ * one branch); it must be inside the caller's branch scope.
+ */
+function kitchenPrintBranch(req: Request, raw: unknown): number {
+    const branchId = raw === undefined || raw === null || raw === '' ? NaN : Number(raw);
+    if (!Number.isInteger(branchId) || branchId <= 0) throw new KitchenPrintBranchRequired();
+    assertBranchAccess(req.user!, branchId);
+    return branchId;
+}
+
+function forwardKitchenPrintError(error: unknown, next: NextFunction, fallback: string) {
+    if (error instanceof BranchScopeError) return next(error);
+    if (error instanceof KitchenPrintBranchRequired) return next({ statusCode: 400, message: error.message });
+    if (error instanceof KitchenPrintEmptyError) return next({ statusCode: 409, message: error.message });
+    if (error instanceof Error && (error.message === 'Tanda de cocina no encontrada' || error.message === 'Sucursal no encontrada')) {
+        return next({ statusCode: 404, message: error.message });
+    }
+    // Prisma errors (P2034 -> 409) keep their own classification.
+    const bag = error as { statusCode?: unknown; name?: unknown };
+    if (typeof bag.statusCode === 'number' || (typeof bag.name === 'string' && bag.name.startsWith('PrismaClient'))) {
+        return next(error);
+    }
+    next({ statusCode: 400, message: error instanceof Error ? error.message : fallback });
+}
+
 export class OrderController {
+    /** GET /orders/kitchen/print-jobs/pending?branchId= */
+    static async getKitchenPrintJobsPending(req: Request, res: Response, next: NextFunction) {
+        try {
+            const branchId = kitchenPrintBranch(req, req.query.branchId);
+            const data = await KitchenPrintService.pending(req.user!.companyId, branchId);
+            res.json({ success: true, data });
+        } catch (error) {
+            forwardKitchenPrintError(error, next, 'Error al consultar trabajos de impresión');
+        }
+    }
+
+    /** POST /orders/kitchen/print-jobs/:id/claim { branchId } */
+    static async claimKitchenPrintJob(req: Request, res: Response, next: NextFunction) {
+        try {
+            const branchId = kitchenPrintBranch(req, req.body?.branchId);
+            const data = await KitchenPrintService.claim(req.user!.companyId, branchId, Number(req.params.id));
+            res.json({ success: true, data });
+        } catch (error) {
+            forwardKitchenPrintError(error, next, 'Error al reclamar el trabajo de impresión');
+        }
+    }
+
+    /** POST /orders/kitchen/print-jobs/:id/printed { token } — the opaque claim token is the authority. */
+    static async confirmKitchenPrintJob(req: Request, res: Response, next: NextFunction) {
+        try {
+            const token = typeof req.body?.token === 'string' ? req.body.token : '';
+            const ok = await KitchenPrintService.confirm(req.user!.companyId, Number(req.params.id), token);
+            res.json({ success: true, data: { ok } });
+        } catch (error) {
+            forwardKitchenPrintError(error, next, 'Error al confirmar la impresión');
+        }
+    }
+
+    /** POST /orders/kitchen/batches/:batchId/reprint { branchId } */
+    static async reprintKitchenBatch(req: Request, res: Response, next: NextFunction) {
+        try {
+            const branchId = kitchenPrintBranch(req, req.body?.branchId);
+            const data = await KitchenPrintService.reprintBatch(req.user!.companyId, branchId, Number(req.params.batchId));
+            res.json({ success: true, data });
+        } catch (error) {
+            forwardKitchenPrintError(error, next, 'Error al reimprimir la comanda');
+        }
+    }
+
+    /** POST /orders/kitchen/print-settings/enable { branchId } */
+    static async enableKitchenAutoPrint(req: Request, res: Response, next: NextFunction) {
+        try {
+            const branchId = kitchenPrintBranch(req, req.body?.branchId);
+            const since = await KitchenPrintService.enableAutoPrint(req.user!.companyId, branchId, req.user!.userId);
+            res.json({ success: true, data: { since } });
+        } catch (error) {
+            forwardKitchenPrintError(error, next, 'Error al activar la impresión de cocina');
+        }
+    }
+
     /** Load an order and assert the caller's branch may access it. */
     private static async assertOrderBranch(req: Request, orderId: number) {
         const order = await OrderService.getById(orderId, req.user!.companyId);
@@ -391,6 +480,8 @@ export class OrderController {
                     companyId,
                     branchId: result.branchId
                 });
+                // The void may have created an ANULACION notice.
+                announceKitchenPrintJob(companyId, result.branchId);
             }
             res.json({
                 success: true,
@@ -588,6 +679,7 @@ export class OrderController {
                     branchId: order?.branchId || req.user?.branchId,
                     roles: ['COCINA', 'CHEF', 'ADMIN', 'SUPERADMIN']
                 });
+                announceKitchenPrintJob(companyId, order?.branchId);
                 // Waiters do not receive the kitchen-only event above.
                 await OrderController.emitOrderUpdate(id, 'SENT_TO_KITCHEN', companyId);
             }
@@ -959,6 +1051,8 @@ export class OrderController {
                 companyId,
                 branchId: order.branchId
             });
+            // The cancellation may have created a CANCELACION notice.
+            announceKitchenPrintJob(companyId, order.branchId);
 
             res.json({
                 success: true,

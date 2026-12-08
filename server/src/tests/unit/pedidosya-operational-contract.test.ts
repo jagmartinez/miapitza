@@ -5,6 +5,7 @@ import { PedidosYaService } from '../../services/pedidosya.service';
 import { OrderService } from '../../services/order.service';
 import { AuditLogService } from '../../services/audit-log.service';
 import { KitchenPrintService } from '../../services/kitchen-print.service';
+import { WebSocketService } from '../../services/websocket.service';
 
 const originalTimeout = process.env.PEDIDOSYA_HTTP_TIMEOUT_MS;
 
@@ -176,10 +177,30 @@ describe('PedidosYa auto-accepted NEW_ORDER kitchen print job', () => {
 
     it('creates no job when the order waits for manual acceptance', async () => {
         const { tx, createJob } = arrange(false);
+        const event = jest.spyOn(WebSocketService, 'broadcastKitchenPrintJob').mockImplementation(() => undefined);
 
         await PedidosYaService.processWebhook(1, 'NEW_ORDER', payload);
 
         expect(tx.kitchenBatch.create).not.toHaveBeenCalled();
         expect(createJob).not.toHaveBeenCalled();
+        expect(event).not.toHaveBeenCalled();
+    });
+
+    it('announces KITCHEN_PRINT_JOB to the kitchen after the auto-accepted order commits', async () => {
+        const { tx } = arrange(true);
+        const event = jest.spyOn(WebSocketService, 'broadcastKitchenPrintJob').mockImplementation(() => undefined);
+
+        await PedidosYaService.processWebhook(1, 'NEW_ORDER', payload);
+
+        expect(event).toHaveBeenCalledWith({ companyId: 1, branchId: 3, roles: ['COCINA', 'CHEF', 'ADMIN', 'SUPERADMIN'] });
+        expect(event.mock.invocationCallOrder[0]).toBeGreaterThan(tx.pedidosYaOrderSync.create.mock.invocationCallOrder[0]);
+    });
+
+    it('a failing event never fails the processed webhook', async () => {
+        arrange(true);
+        jest.spyOn(WebSocketService, 'broadcastKitchenPrintJob').mockImplementation(() => { throw new Error('ws down'); });
+
+        await expect(PedidosYaService.processWebhook(1, 'NEW_ORDER', payload))
+            .resolves.toEqual({ status: 'PROCESSED', logId: 30 });
     });
 });

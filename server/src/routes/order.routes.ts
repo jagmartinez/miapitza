@@ -32,6 +32,12 @@ router.get('/kitchen/config', requirePermission('kds.view', 'SUPERADMIN', 'ADMIN
 router.get('/kitchen/queue', requirePermission('kds.view', 'SUPERADMIN', 'ADMIN', 'COCINA', 'CHEF'), OrderController.getKitchenQueue);
 router.get('/kitchen/recent', requirePermission('kds.view', 'SUPERADMIN', 'ADMIN', 'COCINA', 'CHEF'), OrderController.getRecentKitchenBatches);
 router.get('/kitchen/history', requirePermission('kds.view', 'SUPERADMIN', 'ADMIN', 'COCINA', 'CHEF'), OrderController.getKitchenHistory);
+// Kitchen print jobs (comandas and notices). The branch is always explicit.
+router.get('/kitchen/print-jobs/pending', requirePermission('kds.view', 'SUPERADMIN', 'ADMIN', 'COCINA', 'CHEF'), validate(s.kitchenPrintPending), OrderController.getKitchenPrintJobsPending);
+router.post('/kitchen/print-jobs/:id/claim', requirePermission('kds.view', 'SUPERADMIN', 'ADMIN', 'COCINA', 'CHEF'), validate(s.kitchenPrintClaim), OrderController.claimKitchenPrintJob);
+router.post('/kitchen/print-jobs/:id/printed', requirePermission('kds.view', 'SUPERADMIN', 'ADMIN', 'COCINA', 'CHEF'), validate(s.kitchenPrintConfirm), OrderController.confirmKitchenPrintJob);
+router.post('/kitchen/batches/:batchId/reprint', requirePermission('kds.view', 'SUPERADMIN', 'ADMIN', 'COCINA', 'CHEF'), validate(s.kitchenBatchReprint), OrderController.reprintKitchenBatch);
+router.post('/kitchen/print-settings/enable', requirePermission('printers.manage', 'SUPERADMIN', 'ADMIN'), validate(s.kitchenAutoPrintEnable), OrderController.enableKitchenAutoPrint);
 router.get('/discount/supervisors', deviceLimiter, requirePermission('orders.edit', 'SUPERADMIN', 'ADMIN', 'MESERO', 'CAJERO'), OrderController.listDiscountSupervisors);
 router.get('/:id', requirePermission('orders.view', ...ORDER_READ_FALLBACK_ROLES), validate(s.idParam), OrderController.getById);
 router.post('/', requirePermission('orders.create', 'SUPERADMIN', 'ADMIN', 'MESERO', 'CAJERO'), validate(s.createOrder), OrderController.create);

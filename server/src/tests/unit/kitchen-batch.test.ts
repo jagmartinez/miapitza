@@ -95,4 +95,19 @@ describe('sendToKitchen creates the batch COMANDA print job in the same transact
         expect(create).not.toHaveBeenCalled();
         expect(tx.kitchenPrintJob.create).not.toHaveBeenCalled();
     });
+
+    it('replays the whole send after a lock deadlock (transactionWithLockRetry)', async () => {
+        const tx = sendTx(true);
+        const deadlock = Object.assign(new Error('Deadlock found when trying to get lock'), {
+            code: 'P2010', meta: { code: '1213' }
+        });
+        const transaction = jest.spyOn(prisma, '$transaction')
+            .mockRejectedValueOnce(deadlock as never)
+            .mockImplementation((async (callback: (db: typeof tx) => unknown) => callback(tx)) as never);
+
+        const result = await OrderService.sendToKitchen(41, 1);
+
+        expect(transaction).toHaveBeenCalledTimes(2);
+        expect(result.kitchenBatchSent).toBe(true);
+    });
 });

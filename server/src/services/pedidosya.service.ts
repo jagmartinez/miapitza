@@ -7,6 +7,7 @@ import { resolveIntegrationUser } from './delivery.service';
 import { encrypt, decrypt, isEncrypted, isLegacyEncryptionCandidate } from '../utils/encryption';
 import { DynamicPricingService } from './dynamic-pricing.service';
 import { KitchenPrintService } from './kitchen-print.service';
+import { announceKitchenPrintJob } from './websocket.service';
 import { externalHttpTimeoutMs, fetchWithTimeout } from '../utils/external-http';
 
 const SECRET_FIELDS = ['clientSecret', 'webhookSecret', 'accessToken', 'refreshToken'] as const;
@@ -425,6 +426,8 @@ export class PedidosYaService {
         }
 
         if (!order) return;
+        // Auto-accepted: its first batch COMANDA is committed, tell the kitchen tablet.
+        if (acceptedAt) announceKitchenPrintJob(companyId, branchId);
 
         AuditLogService.log({
             companyId, userId, entityType: 'Order', entityId: order.id,
