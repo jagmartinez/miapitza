@@ -1,12 +1,12 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { OrderScreen } from './OrderScreen';
+import { clearActiveSeatMemory, OrderScreen } from './OrderScreen';
 import { clearSeatAccountsCache } from './seats';
 import { makeApi, makeDrafts, makeRealtime, orderOf, result, serverItem, userSession, ALL_PERMISSIONS } from './testkit';
 
 const plan = { tables: [{ id: 2, number: '2', capacity: 3, activeTableGroup: null }] };
 const seatsOn = { values: { 'tables.seatAccounts': { value: 'true' } } };
 
-function setup(over: Record<string, unknown> = {}) {
+function setup(over: Record<string, unknown> = {}, orderId = 102) {
     const api = makeApi({
         resolvedSettings: vi.fn().mockResolvedValue(seatsOn),
         floorPlan: vi.fn().mockResolvedValue(result(plan)),
@@ -20,7 +20,7 @@ function setup(over: Record<string, unknown> = {}) {
             drafts={makeDrafts()}
             realtime={makeRealtime()}
             queue={null}
-            orderId={102}
+            orderId={orderId}
             tableId={2}
             intent="view"
             invalidate={vi.fn().mockResolvedValue(undefined)}
@@ -37,7 +37,10 @@ const product = async (name: string) => {
 };
 const ticket = () => screen.getByRole('region', { name: 'Ticket' });
 
-beforeEach(() => clearSeatAccountsCache());
+beforeEach(() => {
+    clearSeatAccountsCache();
+    clearActiveSeatMemory();
+});
 afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
@@ -112,5 +115,47 @@ describe('OrderScreen con cuentas por silla', () => {
         setup({ floorPlan: vi.fn().mockResolvedValue(result({ tables: [{ id: 2, number: '2', capacity: 1 }] })) });
         await product('Pizza Margarita');
         expect(screen.queryByRole('radiogroup', { name: 'Agregar productos a' })).toBeNull();
+    });
+
+    it('con mesas unidas la Silla 1 de la otra mesa va en su propio grupo, con el número de su mesa', async () => {
+        const joined = { tables: [{ id: 2, number: '2', capacity: 3, activeTableGroup: null }, { id: 7, number: '7', capacity: 2, activeTableGroup: null }] };
+        setup({
+            floorPlan: vi.fn().mockResolvedValue(result(joined)),
+            orderDetail: vi.fn().mockResolvedValue(orderOf([serverItem(501, 1, 'Pizza Margarita', { sentAt: null, seat: 1 }), serverItem(502, 2, 'Cola', { sentAt: null, seat: 1, originTableId: 7 })])),
+        });
+        await within(ticket()).findByTestId('unsent-502');
+        await within(ticket()).findByRole('heading', { name: '7 · Silla 1' });
+        expect(within(ticket()).getAllByRole('heading', { level: 4 }).map((h) => h.textContent)).toEqual(['Silla 1', '7 · Silla 1']);
+    });
+
+    it('recuerda la silla activa de la orden al volver a abrirla; otra orden empieza en Mesa', async () => {
+        const first = setup();
+        const bar = await screen.findByRole('radiogroup', { name: 'Agregar productos a' });
+        fireEvent.click(within(bar).getByRole('radio', { name: 'Silla 2' }));
+        expect(within(bar).getByRole('radio', { name: 'Silla 2' })).toHaveAttribute('aria-checked', 'true');
+        cleanup();
+        expect(first.api.floorPlan).toHaveBeenCalled();
+
+        setup();
+        const again = await screen.findByRole('radiogroup', { name: 'Agregar productos a' });
+        expect(within(again).getByRole('radio', { name: 'Silla 2' })).toHaveAttribute('aria-checked', 'true');
+        fireEvent.click(await product('Pizza Margarita'));
+        await within(ticket()).findByRole('heading', { name: 'Silla 2' });
+        cleanup();
+
+        setup({ orderDetail: vi.fn().mockResolvedValue(orderOf([], { id: 103 })) }, 103);
+        const other = await screen.findByRole('radiogroup', { name: 'Agregar productos a' });
+        expect(within(other).getByRole('radio', { name: 'Mesa' })).toHaveAttribute('aria-checked', 'true');
+    });
+
+    it('volver a Mesa también se recuerda', async () => {
+        setup();
+        const bar = await screen.findByRole('radiogroup', { name: 'Agregar productos a' });
+        fireEvent.click(within(bar).getByRole('radio', { name: 'Silla 2' }));
+        fireEvent.click(within(bar).getByRole('radio', { name: 'Mesa' }));
+        cleanup();
+        setup();
+        const again = await screen.findByRole('radiogroup', { name: 'Agregar productos a' });
+        expect(within(again).getByRole('radio', { name: 'Mesa' })).toHaveAttribute('aria-checked', 'true');
     });
 });

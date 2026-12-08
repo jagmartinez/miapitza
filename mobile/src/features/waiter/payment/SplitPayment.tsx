@@ -3,6 +3,7 @@ import { getApiErrorMessage } from '@web/utils/apiError';
 import { hasUniqueNormalizedPayerNames, moneyToCents, normalizePayerName, summarizePaymentAllocation } from '@web/utils/payment';
 import { IconPlus, IconX } from '../../../ui/Icon';
 import { money, type ServerLine } from '../order/orderModel';
+import { seatOrigin, seatsMixOrigins } from '../order/seats';
 import { buildSeatSplitPlan } from '@web/utils/seatAccounts';
 import { parseTyped } from './controls';
 import { cashChange, isCashType, type Leg, type ModeCtx } from './paymentFlow';
@@ -25,6 +26,11 @@ const STRATEGIES: { id: Strategy; label: string }[] = [
     { id: 'items', label: 'Por productos' },
     { id: 'amount', label: 'Por monto' },
 ];
+
+type SeatPlan = NonNullable<ReturnType<typeof buildSeatSplitPlan>>;
+
+/** How a table the floor plan does not bring is named: never by its database id. */
+const UNKNOWN_TABLE = 'Otra mesa';
 
 const emptyOwners = (line: ServerLine): (string | null)[] => Array<string | null>(line.quantity).fill(null);
 
@@ -136,6 +142,7 @@ export function SplitPayment({ ctx }: { ctx: ModeCtx }) {
     const changeStrategy = (next: Strategy) => {
         if (locked) return;
         seatSeq.current++;
+        setSeatAsk(null);
         setStrategy(next);
         setOwners({});
         setSelectedLine(null);
@@ -179,33 +186,31 @@ export function SplitPayment({ ctx }: { ctx: ModeCtx }) {
     };
 
     // Cuentas por silla: one diner per seat with products, each unit on its seat; the table's lines stay for the cashier.
-    const seatTable = ctx.tableId ?? 0;
+    // Seats carry a table only when they come from more than one (a join). A plain transfer stamps the old table on every
+    // line: that single origin stands in as "this table", so the names stay "Silla N" and no floor plan is needed.
+    const seatsMixed = seatsMixOrigins(lines, ctx.tableId);
+    const seatTable = (seatsMixed ? null : seatOrigin(lines.find((l) => l.seat != null) ?? {}, ctx.tableId)) ?? ctx.tableId ?? 0;
     const seatPreview = useMemo(() => buildSeatSplitPlan(lines, seatTable, new Map()), [lines, seatTable]);
-    const canSeatSplit = !locked && strategy === 'items' && !!seatPreview && seatPreview.payers.length <= MAX_PEOPLE;
-    // The floor plan may take a moment: a later change (strategy, a charge, another tap) makes this answer stale.
+    // As on the web caja: only with the branch's setting on, a real table and no plan saved in caja (its diners are charged
+    // under their exact names; replacing them would break the match).
+    const canSeatSplit = !locked && !fromPlan && !ctx.webPlan && ctx.seatAccounts === true && ctx.tableId != null && strategy === 'items' && !!seatPreview && seatPreview.payers.length <= MAX_PEOPLE;
+    // The floor plan may take a moment and the confirmation waits for a tap: a later change (strategy, a charge, another
+    // order read) makes the answer stale.
     const seatSeq = useRef(0);
-    const live = useRef({ strategy, locked, lines });
-    live.current = { strategy, locked, lines };
+    // `busy`: a charge on its way already carries these persons, even before the plan is marked as attempted.
+    const live = useRef({ ok: canSeatSplit && !busy, lines, persons, owners });
+    live.current = { ok: canSeatSplit && !busy, lines, persons, owners };
     const [seatLoading, setSeatLoading] = useState(false);
-    const splitBySeat = async () => {
-        if (!canSeatSplit || seatLoading) return;
-        const mine = ++seatSeq.current;
-        const foreign = lines.some((l) => l.seat != null && l.originTableId != null && l.originTableId !== ctx.tableId);
-        let numbers = new Map<number, string>();
-        if (foreign && ctx.tableNumbers) {
-            setSeatLoading(true);
-            try {
-                numbers = await ctx.tableNumbers();
-            } catch {
-                /* without the floor plan the seat is named "Mesa #id" */
-            } finally {
-                setSeatLoading(false);
-            }
-            const now = live.current;
-            if (mine !== seatSeq.current || now.strategy !== 'items' || now.locked || now.lines !== lines) return;
-        }
-        const plan = buildSeatSplitPlan(lines, seatTable, numbers);
-        if (!plan || plan.payers.length > MAX_PEOPLE) return;
+    /** The seat plan waiting for the cashier's «Reemplazar» (there is manual work it would wipe). */
+    const [seatAsk, setSeatAsk] = useState<{ plan: SeatPlan; lines: ServerLine[]; seq: number } | null>(null);
+    const seatStale = (mine: number, forLines: ServerLine[]) => mine !== seatSeq.current || !live.current.ok || live.current.lines !== forLines;
+    useEffect(() => {
+        // locked, another strategy or a fresh read of the order: whatever was loading or asked no longer applies
+        seatSeq.current++;
+        setSeatAsk(null);
+    }, [canSeatSplit, lines]);
+
+    const applySeatPlan = (plan: SeatPlan) => {
         const next = plan.payers.map((payer, i): Person => ({ id: `s${i + 1}`, name: payer.payerName, methodId: defaultMethod, reference: '', received: '', amountText: '' }));
         setPersons(next);
         setCounter(next.length + 1);
@@ -214,6 +219,45 @@ export function SplitPayment({ ctx }: { ctx: ModeCtx }) {
         setShares({});
         setShareSig('');
         onError(null);
+    };
+    const splitBySeat = async () => {
+        if (!canSeatSplit || busy || seatLoading || seatAsk) return;
+        const mine = ++seatSeq.current;
+        const numbers = new Map<number, string>();
+        if (seatsMixed) {
+            if (ctx.tableNumbers) {
+                setSeatLoading(true);
+                try {
+                    for (const [id, number] of await ctx.tableNumbers()) numbers.set(id, number);
+                } catch {
+                    /* without the floor plan the other tables are "Otra mesa" */
+                } finally {
+                    setSeatLoading(false);
+                }
+                if (seatStale(mine, lines)) return;
+            }
+            // A joined table the floor plan does not bring: the shared util would name it by its database id.
+            for (const l of lines) {
+                const origin = seatOrigin(l, seatTable);
+                if (l.seat != null && origin != null && origin !== seatTable && !numbers.get(origin)) numbers.set(origin, UNKNOWN_TABLE);
+            }
+        }
+        const plan = buildSeatSplitPlan(lines, seatTable, numbers);
+        if (!plan || plan.payers.length > MAX_PEOPLE) return;
+        // What is on screen now (the cashier may have kept working while the floor plan loaded).
+        const { persons: people, owners: assigned } = live.current;
+        const unitsOf = (l: ServerLine) => assigned[l.id] ?? emptyOwners(l);
+        const already = people.length === plan.payers.length && people.every((p, i) => p.name === plan.payers[i].payerName) && lines.every((l) => unitsOf(l).every((o, i) => o === (plan.owners[l.id]?.[i] == null ? null : people[plan.owners[l.id][i] as number].id)));
+        if (already) return; // nothing to do: applying again would only reset each person's method and reference
+        const untouched = people.length === 2 && people.every((p, i) => p.name === `Persona ${i + 1}`) && lines.every((l) => unitsOf(l).every((o) => o === null));
+        if (untouched) applySeatPlan(plan);
+        else setSeatAsk({ plan, lines, seq: mine });
+    };
+    const confirmSeatSplit = () => {
+        const ask = seatAsk;
+        if (!ask) return;
+        setSeatAsk(null);
+        if (!seatStale(ask.seq, ask.lines)) applySeatPlan(ask.plan);
     };
 
     const unassignedLines = lines.filter((l) => ownersOf(l).some((o) => o === null));
@@ -233,10 +277,23 @@ export function SplitPayment({ ctx }: { ctx: ModeCtx }) {
                         </button>
                     ))}
                 </div>
-                {canSeatSplit && (
-                    <button type="button" className="btn btn-outline pay-seat-split" disabled={seatLoading} onClick={() => void splitBySeat()}>
+                {canSeatSplit && !seatAsk && (
+                    <button type="button" className="btn btn-outline pay-seat-split" disabled={seatLoading || busy} onClick={() => void splitBySeat()}>
                         Cada silla paga lo suyo
                     </button>
+                )}
+                {canSeatSplit && seatAsk && (
+                    <div className="pay-seat-confirm" role="group" aria-label="Cada silla paga lo suyo">
+                        <p className="muted">¿Reemplazar la división actual por sillas?</p>
+                        <div className="pay-modal-actions">
+                            <button type="button" className="btn" onClick={() => setSeatAsk(null)}>
+                                Cancelar
+                            </button>
+                            <button type="button" className="btn btn-primary" disabled={busy} onClick={confirmSeatSplit}>
+                                Reemplazar
+                            </button>
+                        </div>
+                    </div>
                 )}
                 {strategy === 'items' && (
                     <div className="pay-unassigned">

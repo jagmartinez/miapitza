@@ -6,7 +6,7 @@ import { TicketList, type ListRow } from './TicketList';
 import { EXPANDED_HEIGHT, ROW_HEIGHT, TicketRow } from './TicketRow';
 import { money, sumQuantity, type LineState, type ServerLine } from './orderModel';
 import { SeatBar, SeatSheet } from './SeatPicker';
-import { seatLabel } from './seats';
+import { seatLabel, seatOrigin, seatsMixOrigins } from './seats';
 import type { QueuedLine } from '../../../data/offlineQueue';
 import type { DraftTicketLine } from './useOrderDraft';
 
@@ -44,6 +44,10 @@ export interface TicketSeats {
     editable: boolean;
     onDraftSeat: (key: string, seat: number | null) => void;
     onServerSeat: (line: ServerLine, seat: number | null) => void;
+    /** Table of the order: tells this table's seats from those of a joined table. */
+    tableId?: number | null;
+    /** Table id → number ("7") from the floor plan, to name the seats of a joined table. */
+    tableNumbers?: Map<number, string>;
 }
 
 /** Seat picker open for one line. */
@@ -102,7 +106,7 @@ export function queuedRows(queued: QueuedLine[]): ListRow[] {
                 height: ROW_HEIGHT,
                 node: (
                     <TicketRow
-                        data={{ key: `q:${l.id}`, quantity: l.quantity, name: l.name, sub: [...l.modifierNames, l.notes, l.status === 'failed' ? NOT_SYNCED : ''].filter(Boolean).join(' · '), price: l.unitPrice * l.quantity }}
+                        data={{ key: `q:${l.id}`, quantity: l.quantity, name: l.name, sub: [seatLabel(l.seat), ...l.modifierNames, l.notes, l.status === 'failed' ? NOT_SYNCED : ''].filter(Boolean).join(' · '), price: l.unitPrice * l.quantity }}
                         testId={`queued-${l.id}`}
                         expanded={false}
                         editable={false}
@@ -281,18 +285,49 @@ const SectionCaption = ({ label, count }: { label: string; count: number }) => (
     </h3>
 );
 
-/** Rows in seat order (Mesa, Silla 1, 2…) with a caption per seat; untouched while no line has a seat. */
-export function groupBySeat(entries: { seat: number | null; row: ListRow }[]): ListRow[] {
+/** Where the seats of a ticket belong: the order's table and the numbers of the other tables. */
+export type SeatTables = Pick<TicketSeats, 'tableId' | 'tableNumbers'>;
+
+/** Name of a joined table in a seat label; its number may not be known (no floor plan). */
+export const OTHER_TABLE = 'Otra mesa';
+
+/**
+ * Seat label of a line. Only when the order mixes seats of several tables (a join) the seats of the
+ * other tables carry their table: "7 · Silla 1", or "Otra mesa · Silla 1" while its number is unknown.
+ */
+export function seatLabelFor(line: { seat?: number | null; originTableId?: number | null }, mixed: boolean, tables?: SeatTables): string | null {
+    if (line.seat == null) return null;
+    const origin = seatOrigin(line, tables?.tableId);
+    if (!mixed || origin === (tables?.tableId ?? null)) return seatLabel(line.seat);
+    return seatLabel(line.seat, (origin != null && tables?.tableNumbers?.get(origin)) || OTHER_TABLE);
+}
+
+/**
+ * Rows in seat order (Mesa, Silla 1, 2…) with a caption per seat; untouched while no line has a seat.
+ * With seats of several tables (a join) each table keeps its own seats: this table first, then the others by table id.
+ */
+export function groupBySeat(entries: { seat: number | null; originTableId?: number | null; row: ListRow }[], tables?: SeatTables): ListRow[] {
     if (!entries.some((e) => e.seat != null)) return entries.map((e) => e.row);
+    const own = tables?.tableId ?? null;
+    const mixed = seatsMixOrigins(entries, own);
+    // Lines without a seat are the table's, wherever they came from: one "Mesa" group.
+    const foreign = (e: { seat: number | null; originTableId?: number | null }) => {
+        const origin = mixed && e.seat != null ? seatOrigin(e, own) : own;
+        return origin === own ? null : origin;
+    };
     const order = (s: number | null) => (s == null ? 0 : s);
-    const sorted = entries.map((e, i) => ({ ...e, i })).sort((a, b) => order(a.seat) - order(b.seat) || a.i - b.i);
+    const table = (from: number | null) => (from == null ? -1 : from); // this table first, then by table id
+    const sorted = entries
+        .map((e, i) => ({ ...e, i, from: foreign(e) }))
+        .sort((a, b) => table(a.from) - table(b.from) || order(a.seat) - order(b.seat) || a.i - b.i);
     const out: ListRow[] = [];
-    let last: number | null | undefined;
+    let last: string | undefined;
     for (const e of sorted) {
-        if (e.seat !== last) {
-            last = e.seat;
-            const label = e.seat == null ? 'Mesa' : (seatLabel(e.seat) ?? `Silla ${e.seat}`);
-            out.push({ key: `h-seat-${e.seat ?? 'mesa'}`, height: 28, node: <h4 className="ticket-seat">{label}</h4> });
+        const group = `${e.from == null ? '' : `t${e.from}-`}${e.seat ?? 'mesa'}`;
+        if (group !== last) {
+            last = group;
+            const label = e.seat == null ? 'Mesa' : (seatLabelFor(e, mixed, tables) ?? `Silla ${e.seat}`);
+            out.push({ key: `h-seat-${group}`, height: 28, node: <h4 className="ticket-seat">{label}</h4> });
         }
         out.push(e.row);
     }
@@ -330,7 +365,7 @@ export function TicketPanel(props: TicketPanelProps) {
             out.push({ key: 'h-new', height: 32, node: <SectionCaption label="Nuevo" count={sumQuantity(unsent) + drafts.reduce((n, d) => n + d.quantity, 0)} /> });
         }
         // New lines, then grouped by seat (Mesa first) once any of them has one.
-        const fresh: { seat: number | null; row: ListRow }[] = [];
+        const fresh: { seat: number | null; originTableId?: number | null; row: ListRow }[] = [];
         for (const l of drafts) {
             const key = `d:${l.key}`;
             const open = canEdit && !sending && expanded === key;
@@ -376,7 +411,7 @@ export function TicketPanel(props: TicketPanelProps) {
             const key = `s:${l.id}`;
             const open = canEdit && expanded === key;
             const seat = l.seat ?? null;
-            fresh.push({ seat, row: {
+            fresh.push({ seat, originTableId: l.originTableId ?? null, row: {
                 key,
                 height: open ? EXPANDED_HEIGHT : ROW_HEIGHT,
                 node: (
@@ -413,7 +448,7 @@ export function TicketPanel(props: TicketPanelProps) {
                 ),
             } });
         }
-        out.push(...groupBySeat(fresh));
+        out.push(...groupBySeat(fresh, seats));
         out.push(...queuedRows(queued));
         if (sent.length > 0) {
             const by = (s: LineState) => sumQuantity(sent.filter((l) => l.state === s));

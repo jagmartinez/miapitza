@@ -2,9 +2,9 @@ import { useEffect, useMemo, useState } from 'react';
 import { TicketList, type ListRow } from './TicketList';
 import { IconCheck, IconDots, IconX } from '../../../ui/Icon';
 import { minutesSince, money, sumQuantity, type LineState, type ServerLine } from './orderModel';
-import { MoreActionsSheet, type SeatTarget, type TicketActions, type TicketSeats } from './TicketPanel';
+import { MoreActionsSheet, seatLabelFor, type SeatTarget, type TicketActions, type TicketSeats } from './TicketPanel';
 import { SeatSheet } from './SeatPicker';
-import { seatLabel } from './seats';
+import { seatsMixOrigins } from './seats';
 import type { QueuedLine } from '../../../data/offlineQueue';
 import type { DraftTicketLine } from './useOrderDraft';
 
@@ -32,6 +32,8 @@ interface FullRow {
     batchId?: number | null;
     /** Cuentas por silla: null = the table. */
     seat?: number | null;
+    /** Table the line came from (moved or joined); absent = this one. */
+    originTableId?: number | null;
     line?: ServerLine;
 }
 
@@ -56,7 +58,7 @@ export interface FullTicketProps {
     onSend: () => void;
     onBack: () => void;
     /** Cuentas por silla on this order: seat of each line, and changing it on server lines. */
-    seats?: Pick<TicketSeats, 'count' | 'editable' | 'onServerSeat'>;
+    seats?: Pick<TicketSeats, 'count' | 'editable' | 'onServerSeat' | 'tableId' | 'tableNumbers'>;
 }
 
 const CLOCK_TICK_MS = 30_000;
@@ -93,6 +95,7 @@ export function FullTicketScreen({ title, subtitle, total, drafts, serverLines, 
                 sub: [subOf(l.modifierNames, l.notes), l.status === 'failed' ? 'No se pudo sincronizar' : 'Pendiente de sincronizar'].filter(Boolean).join(' · '),
                 state: 'new',
                 price: l.unitPrice * l.quantity,
+                seat: l.seat ?? null,
             })),
             ...serverLines.map((l): FullRow => ({
                 key: `s:${l.id}`,
@@ -106,6 +109,7 @@ export function FullTicketScreen({ title, subtitle, total, drafts, serverLines, 
                 sentAt: l.sentAt,
                 finishedAt: l.finishedAt,
                 seat: l.seat ?? null,
+                originTableId: l.originTableId ?? null,
                 line: l,
             })),
         ],
@@ -127,6 +131,8 @@ export function FullTicketScreen({ title, subtitle, total, drafts, serverLines, 
 
     // Groups: unsent lines first, then each send (Envío N, newest first), like the mockup.
     const rows = useMemo<ListRow[]>(() => {
+        // Over every line, not the filtered ones: a label must not change with the filter.
+        const mixed = seatsMixOrigins(all, seats?.tableId);
         const visible = all.filter((r) => filter === 'all' || r.state === filter);
         // One group per kitchen send: its batch id, or (older lines without one) the exact sentAt.
         const groupOf = (r: FullRow) => (r.state === 'new' ? 'new' : r.batchId != null ? `b:${r.batchId}` : r.sentAt ? `t:${r.sentAt}` : 'old');
@@ -174,7 +180,7 @@ export function FullTicketScreen({ title, subtitle, total, drafts, serverLines, 
                                 <span className="row-name">{r.name}</span>
                                 {(r.sub || r.seat != null) && (
                                     <span className="row-sub">
-                                        {r.seat != null && <span className="row-seat">{seatLabel(r.seat)}</span>}
+                                        {r.seat != null && <span className="row-seat">{seatLabelFor(r, mixed, seats)}</span>}
                                         {r.seat != null && r.sub ? ' · ' : ''}
                                         {r.sub}
                                     </span>

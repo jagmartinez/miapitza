@@ -9,6 +9,7 @@ import type { PaymentPlans } from '../../../data/paymentPlans';
 import { isOnline } from '../../../data/useOnline';
 import { dinerInvoicesOf, type Json, type OrderRef, type WaiterApi } from '../../../data/waiterApi';
 import { money, normalizeServerLines, type ServerLine } from '../order/orderModel';
+import { useSeatAccounts } from '../order/seats';
 import { IconArrowLeft } from '../../../ui/Icon';
 import { MixedPayment } from './MixedPayment';
 import { PaymentDone, type DoneData } from './PaymentDone';
@@ -22,7 +23,7 @@ import './payment.css';
 const OpenShiftFlow = lazy(() => import('../../cash/OpenShiftFlow'));
 
 export type PaymentApi = FlowApi & Pick<WaiterApi, 'orderDetail' | 'paymentMethods' | 'cashShiftStatus' | 'settings' | 'splitEvenly' | 'splitByItems' | 'splitByAmount' | 'invoicePdf' | 'splitInvoices' | 'splitInvoicePdf' | 'getSplitPlan'> &
-    Partial<Pick<WaiterApi, 'floorPlan'>>;
+    Partial<Pick<WaiterApi, 'floorPlan' | 'resolvedSettings'>>;
 export type PaymentMode = 'single' | 'mixed' | 'split';
 
 export interface PaymentScreenProps {
@@ -230,6 +231,10 @@ export default function PaymentScreen({ api, user, orderId, initialMode = 'singl
         // eslint-disable-next-line react-hooks/exhaustive-deps -- loads once per order
     }, [allowed, fetchAll, api, id, plans, ownerKey, loadAttempt]);
 
+    // "Cuentas por silla" of the order's branch (as the web caja reads it). Not asked until the order is known.
+    const seatBranch = !allowed || !loaded ? null : typeof loaded.order.branchId === 'number' ? loaded.order.branchId : user.branchId;
+    const seatAccounts = useSeatAccounts(api.resolvedSettings, seatBranch);
+
     if (!allowed) return null; // defence in depth: the entry points already hide Cobrar
 
     const pendingOf = (flow: PaymentFlow) => Object.keys(flow.state().legs).filter((leg) => !flow.isConfirmed(leg));
@@ -396,9 +401,10 @@ export default function PaymentScreen({ api, user, orderId, initialMode = 'singl
         const branch = typeof order.branchId === 'number' ? order.branchId : user.branchId;
         if (!api.floorPlan || branch == null) return new Map<number, string>();
         const tables = ((await api.floorPlan(branch)).data?.tables ?? []) as Json[];
-        return new Map(tables.filter((t) => typeof t?.id === 'number').map((t) => [t.id as number, String(t.number ?? t.id)]));
+        // a table without a number is left out: the split names it "Otra mesa", never by its database id
+        return new Map(tables.filter((t) => typeof t?.id === 'number' && t.number != null && String(t.number).trim() !== '').map((t) => [t.id as number, String(t.number)]));
     };
-    const ctx: ModeCtx = { tableId: orderTableId, tableNumbers, webPlan: loaded.webPlan, methods, shiftOk, payable, charge, busy, locked: attempted, restored: resumed?.mode === mode ? resumed.plan : null, paid, pending, orderId: id, api, lines, onError: setError, onOpenShift: loadCash && isCashier(user) && !shiftBlock ? () => setOpeningShift(true) : undefined,
+    const ctx: ModeCtx = { tableId: orderTableId, tableNumbers, seatAccounts, webPlan: loaded.webPlan, methods, shiftOk, payable, charge, busy, locked: attempted, restored: resumed?.mode === mode ? resumed.plan : null, paid, pending, orderId: id, api, lines, onError: setError, onOpenShift: loadCash && isCashier(user) && !shiftBlock ? () => setOpeningShift(true) : undefined,
         shiftIssue: shiftBlock && isCashier(user) ? (shiftBlock.kind === 'unknown' ? { text: shiftBlock.text, actionLabel: 'Reintentar', onAction: () => void refresh().catch(() => undefined) } : { text: shiftBlock.text, ...(onOpenCash ? { actionLabel: 'Ir a Caja', onAction: onOpenCash } : {}) }) : null,
     };
     const customerName = customer?.customerName || (typeof order.customerName === 'string' && order.customerName ? order.customerName : 'Consumidor final');

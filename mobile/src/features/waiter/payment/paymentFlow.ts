@@ -318,7 +318,9 @@ export interface ModeCtx {
     webPlan?: WebPlan | null;
     /** Table of the order (cuentas por silla: seats of this table carry no table number). */
     tableId?: number | null;
-    /** Table numbers by id (floor plan), to name the seats of a joined table; absent or failing: "Mesa #id". */
+    /** "Cuentas por silla" is on for the order's branch: only then "Cada silla paga lo suyo" is offered. */
+    seatAccounts?: boolean;
+    /** Table numbers by id (floor plan), to name the seats of a joined table; absent, failing or without that table: "Otra mesa". */
     tableNumbers?: () => Promise<Map<number, string>>;
     /** Why cash is blocked although the cashier HAS a shift (another day, another branch, unreadable): never "open a shift". */
     shiftIssue?: { text: string; actionLabel?: string; onAction?: () => void } | null;

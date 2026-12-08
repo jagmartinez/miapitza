@@ -24,6 +24,24 @@ export function tableSeatCount(plan: unknown, tableId: number | null | undefined
     return seatCountFor(table, members ? { memberTableIds: members } : null, tables);
 }
 
+interface SeatedLine {
+    seat?: number | null;
+    originTableId?: number | null;
+}
+
+/** Table a line belongs to for its seat: the one it came from (moved or joined) or this one. */
+export const seatOrigin = (line: SeatedLine, tableId: number | null | undefined): number | null => line.originTableId ?? tableId ?? null;
+
+/**
+ * Seated lines from more than one table (a join): only then "Silla 1" is ambiguous and needs its table.
+ * A transfer moves every line from one table, so its seats stay plain "Silla N".
+ */
+export function seatsMixOrigins(lines: SeatedLine[], tableId: number | null | undefined): boolean {
+    const origins = new Set<number | null>();
+    for (const l of lines) if (l.seat != null) origins.add(seatOrigin(l, tableId));
+    return origins.size > 1;
+}
+
 // Short cache: an admin switching the setting reaches the tablets within a minute.
 const CACHE_MS = 60_000;
 const cache = new Map<number, { value: boolean; at: number }>();
