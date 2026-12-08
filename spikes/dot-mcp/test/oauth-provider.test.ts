@@ -181,7 +181,7 @@ test('request log drops the cookie header', async () => {
 
 describe('CIMD client_id documents', () => {
   const ID = 'https://client.example.com/meta.json';
-  const mockFetch = (body: string, ok = true) => jest.spyOn(global, 'fetch').mockImplementation(async () => ({ ok, status: ok ? 200 : 500, text: async () => body }) as any);
+  const mockFetch = (body: string, ok = true) => jest.spyOn(global, 'fetch').mockImplementation(async () => new Response(body, { status: ok ? 200 : 500 }));
   const getClient = (app: any, id: string) => app.locals.provider.clientsStore.getClient(id);
 
   test('valid doc accepted and cached 10 min', async () => {
@@ -204,6 +204,27 @@ describe('CIMD client_id documents', () => {
   test('oversized doc rejected', async () => {
     mockFetch(JSON.stringify({ client_id: ID, redirect_uris: [REDIRECT], pad: 'x'.repeat(6000) }));
     expect(await getClient(mk(), ID)).toBeUndefined();
+  });
+
+  test('oversized content-length rejected without reading the body', async () => {
+    const pull = jest.fn();
+    const body = new ReadableStream({ pull(c) { pull(); c.enqueue(new Uint8Array(10)); } }, { highWaterMark: 0 });
+    jest.spyOn(global, 'fetch').mockImplementation(async () => new Response(body, { headers: { 'content-length': '999999' } }));
+    expect(await getClient(mk(), ID)).toBeUndefined();
+    expect(pull).not.toHaveBeenCalled();
+  });
+
+  test('streamed body without content-length stops reading past the cap', async () => {
+    const pull = jest.fn();
+    let cancelled = false;
+    const body = new ReadableStream({
+      pull(c) { pull(); c.enqueue(new Uint8Array(1024).fill(120)); },
+      cancel() { cancelled = true; },
+    }, { highWaterMark: 0 });
+    jest.spyOn(global, 'fetch').mockImplementation(async () => new Response(body));
+    expect(await getClient(mk(), ID)).toBeUndefined();
+    expect(pull.mock.calls.length).toBeLessThanOrEqual(7);
+    expect(cancelled).toBe(true);
   });
 
   test('logged doc is trimmed to 2 KiB', async () => {

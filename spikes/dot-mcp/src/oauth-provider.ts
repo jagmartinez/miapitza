@@ -18,6 +18,29 @@ const CIMD_TTL_MS = 10 * 60_000;
 const SUPPORTED_SCOPES = ['dot:read', 'dot:hr.decide'];
 const DECIDE_SCOPE = 'dot:hr.decide';
 
+/** Lee el cuerpo sin pasar de `max` bytes: rechaza por content-length y corta el stream al excederse. */
+async function readCapped(r: globalThis.Response, max: number): Promise<string> {
+  const tooBig = () => new Error('documento demasiado grande');
+  const len = Number(r.headers?.get('content-length'));
+  if (Number.isFinite(len) && len > max) { await r.body?.cancel().catch(() => {}); throw tooBig(); }
+  if (!r.body) {
+    const t = await r.text();
+    if (Buffer.byteLength(t) > max) throw tooBig();
+    return t;
+  }
+  const reader = r.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > max) { await reader.cancel().catch(() => {}); throw tooBig(); }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
 const newToken = () => crypto.randomBytes(32).toString('base64url');
 const sha = (t: string) => crypto.createHash('sha256').update(t).digest('hex');
 const esc = (s: string) => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
@@ -59,8 +82,7 @@ export class SpikeOAuthProvider implements OAuthServerProvider {
     try {
       const r = await fetch(id, { signal: AbortSignal.timeout(5000), redirect: 'error', headers: { accept: 'application/json' } });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      const text = await r.text();
-      if (Buffer.byteLength(text) > CIMD_MAX_BYTES) throw new Error('documento demasiado grande');
+      const text = await readCapped(r, CIMD_MAX_BYTES);
       const doc: any = JSON.parse(text);
       logEvent('cimd_fetched', { client_id: id, doc: text.length > 2048 ? text.slice(0, 2048) + '…' : text });
       if (doc.client_id !== id) throw new Error('client_id del documento no coincide');
