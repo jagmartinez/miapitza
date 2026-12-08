@@ -1,13 +1,15 @@
+import crypto from 'node:crypto';
 import express from 'express';
 import { mcpAuthRouter, createOAuthMetadata } from '@modelcontextprotocol/sdk/server/auth/router.js';
 import { rateLimit } from 'express-rate-limit';
 import { SpikeStore } from './store';
 import { SpikeOAuthProvider } from './oauth-provider';
-import { requestLogger } from './request-log';
+import { requestLogger, logEvent } from './request-log';
+import { emit, EVENT_NAME } from './events';
 import { mcpRouter } from './mcp';
 import { confirmRouter } from './confirm';
 
-export function createApp(opts: { store: SpikeStore; password: string; baseUrl: string; tz?: string; elicitTimeoutMs?: number }): express.Express {
+export function createApp(opts: { store: SpikeStore; password: string; baseUrl: string; tz?: string; elicitTimeoutMs?: number; adminKey?: string }): express.Express {
   const app = express();
   app.set('trust proxy', 1);
   const provider = new SpikeOAuthProvider(opts.store, { password: opts.password, baseUrl: opts.baseUrl });
@@ -32,6 +34,27 @@ export function createApp(opts: { store: SpikeStore; password: string; baseUrl: 
   app.locals.mcp = mcp;
   app.use(mcp.router);
   app.use(confirmRouter(opts.store));
+
+  // Disparador manual de eventos para el spike; sin SPIKE_ADMIN_KEY la ruta no existe (404).
+  if (opts.adminKey) {
+    const keyHash = crypto.createHash('sha256').update(opts.adminKey).digest();
+    app.post('/spike/emitir', async (req, res) => {
+      const got = crypto.createHash('sha256').update(req.get('x-spike-key') ?? '').digest();
+      if (!crypto.timingSafeEqual(got, keyHash)) {
+        logEvent('spike_emitir_rechazado', {});
+        res.status(401).json({ error: 'No autorizado' });
+        return;
+      }
+      const parsed = Number.parseInt(String(req.query.n ?? '1'), 10);
+      const n = Number.isFinite(parsed) ? Math.min(5, Math.max(1, parsed)) : 1;
+      const entregas = [];
+      for (let i = 1; i <= n; i++) {
+        entregas.push(...await emit(opts.store, EVENT_NAME, { secuencia: i, emitidoEn: new Date().toISOString(), mensaje: 'Evento de prueba de MiaPitza' }));
+      }
+      logEvent('spike_emitir', { n, entregas: entregas.length });
+      res.json({ n, entregas });
+    });
+  }
 
   return app;
 }

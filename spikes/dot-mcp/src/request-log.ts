@@ -5,7 +5,7 @@ const REDACT = new Set(['password', 'code', 'code_verifier', 'refresh_token', 'c
 const DROP_HEADERS = new Set(['authorization', 'x-spike-key', 'cookie']);
 const MAX_BODY = 2048;
 
-function redact(v: unknown, depth = 0): unknown {
+export function redact(v: unknown, depth = 0): unknown {
   if (Array.isArray(v)) return depth > 6 ? '[...]' : v.map(x => redact(x, depth + 1));
   if (v && typeof v === 'object') {
     if (depth > 6) return '[...]';

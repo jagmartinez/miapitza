@@ -12,5 +12,6 @@ if (!password || !baseUrl) {
 const dataDir = process.env.SPIKE_DATA_DIR ?? './data';
 const port = Number(process.env.PORT ?? 3000);
 const tz = process.env.SPIKE_TZ || DEFAULT_TZ;
-const app = createApp({ store: new SpikeStore(path.join(dataDir, 'state.json')), password, baseUrl: baseUrl.replace(/\/+$/, ''), tz });
-app.listen(port, () => console.log(JSON.stringify({ event: 'listening', port, baseUrl, tz })));
+const adminKey = process.env.SPIKE_ADMIN_KEY || undefined;
+const app = createApp({ store: new SpikeStore(path.join(dataDir, 'state.json')), password, baseUrl: baseUrl.replace(/\/+$/, ''), tz, adminKey });
+app.listen(port, () => console.log(JSON.stringify({ event: 'listening', port, baseUrl, tz, emitir: adminKey ? 'activo' : 'desactivado' })));

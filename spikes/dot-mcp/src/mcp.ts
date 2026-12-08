@@ -11,7 +11,8 @@ import type { AuthInfo } from '@modelcontextprotocol/sdk/server/auth/types.js';
 import { ErrorCode, McpError, isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
 import { SpikeStore } from './store';
 import { createConfirmation } from './confirm';
-import { logEvent } from './request-log';
+import { logEvent, redact } from './request-log';
+import { registerEventHandlers } from './events';
 
 export const INSTRUCTIONS = 'Servidor de prueba de MiaPitza. Responde en español. Nunca decidas sin que el dueño confirme.';
 const DECIDE_SCOPE = 'dot:hr.decide';
@@ -75,6 +76,13 @@ export function buildMcpServer(ctx: McpCtx): McpServer {
       }
     });
   }
+
+  registerEventHandlers(server, ctx.store);
+  // Métodos no manejados (p. ej. un nombre de eventos distinto al documentado): se registran y se responde -32601.
+  server.server.fallbackRequestHandler = async (req) => {
+    logEvent('jsonrpc_metodo_desconocido', { method: req.method, params: redact(req.params), clientId: ctx.authInfo.clientId });
+    throw new McpError(ErrorCode.MethodNotFound, `Método no soportado: ${req.method}`);
+  };
   return server;
 }
 
