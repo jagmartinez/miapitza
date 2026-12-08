@@ -4,6 +4,8 @@ import { rateLimit } from 'express-rate-limit';
 import { SpikeStore } from './store';
 import { SpikeOAuthProvider } from './oauth-provider';
 import { requestLogger } from './request-log';
+import { mcpRouter } from './mcp';
+import { confirmRouter } from './confirm';
 
 export function createApp(opts: { store: SpikeStore; password: string; baseUrl: string }): express.Express {
   const app = express();
@@ -26,6 +28,8 @@ export function createApp(opts: { store: SpikeStore; password: string; baseUrl: 
   });
 
   app.use(mcpAuthRouter({ provider, issuerUrl, resourceServerUrl: new URL(opts.baseUrl + '/mcp'), scopesSupported }));
+  app.use(mcpRouter({ store: opts.store, baseUrl: opts.baseUrl, verifier: provider }));
+  app.use(confirmRouter(opts.store));
 
   return app;
 }
