@@ -34,6 +34,7 @@ export {
     IconLock,
     IconNote,
     IconPlus,
+    IconPrinter,
     IconSearch,
     IconTrash,
     IconUser,

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { IconHistory, IconVolume, IconVolumeOff } from '../../ui/Icon';
+import { IconHistory, IconPrinter, IconVolume, IconVolumeOff } from '../../ui/Icon';
 import { newIdempotencyKey } from '@web/utils/idempotency';
 import { kitchenAuthStatus } from '../../core/kitchenAuth';
 import { KitchenActionError, type KitchenApi } from './kitchenApi';
@@ -63,6 +63,8 @@ interface Props {
     api: KitchenApi;
     realtime: KitchenRealtime;
     canManage: boolean;
+    /** Opens the Impresora screen; absent = no button. */
+    onOpenPrinter?: () => void;
     /** Device branch shown after "Cocina"; absent with an older server. */
     branchName?: string | null;
     connection: KitchenConnection;
@@ -73,7 +75,7 @@ interface Props {
     sessionKey?: string | null;
 }
 
-export function KitchenBoard({ api, realtime, canManage, branchName, connection, undoMs, sessionReady = true, sessionKey = null }: Props) {
+export function KitchenBoard({ api, realtime, canManage, onOpenPrinter, branchName, connection, undoMs, sessionReady = true, sessionKey = null }: Props) {
     const kiosk = useKioskExit();
     const queue = useKitchenQueue(api, realtime, { enabled: sessionReady });
     const commit = useReadyCommit(api, undoMs === undefined ? { sessionKey } : { undoMs, sessionKey });
@@ -187,6 +189,11 @@ export function KitchenBoard({ api, realtime, canManage, branchName, connection,
                 <button type="button" className="kitchen-link" aria-pressed={sound} aria-label={sound ? 'Sonido: sí' : 'Sonido: no'} onClick={toggleSound}>
                     {sound ? <IconVolume size={20} stroke={1.5} aria-hidden /> : <IconVolumeOff size={20} stroke={1.5} aria-hidden />}
                 </button>
+                {onOpenPrinter && (
+                    <button type="button" className="kitchen-link" aria-label="Impresora" onClick={onOpenPrinter}>
+                        <IconPrinter size={20} stroke={1.5} aria-hidden />
+                    </button>
+                )}
                 <button type="button" className="kitchen-link" onClick={() => {
                         refreshRecent();
                         setShowRecent(true);

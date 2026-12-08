@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { DeviceType, LoginUser } from '../../core/session';
 import { httpCode, httpMessage, httpStatus } from '../../core/httpErrors';
 import type { DeviceApi, SetupBranch } from './deviceApi';
+import { AdminAuthorize } from './AdminAuthorize';
 import './device.css';
 const DEVICE_NAME_MAX = 100;
 
@@ -15,10 +16,6 @@ type Step = 'type' | 'login' | 'details';
 export function DeviceSetupScreen({ api, onDone }: Props) {
     const [step, setStep] = useState<Step>('type');
     const [type, setType] = useState<DeviceType>('SERVICE_TABLET');
-    const [username, setUsername] = useState('');
-    const [password, setPassword] = useState('');
-    const [code, setCode] = useState('');
-    const [needsCode, setNeedsCode] = useState(false);
     const [admin, setAdmin] = useState<LoginUser | null>(null);
     const [name, setName] = useState('');
     const [branches, setBranches] = useState<SetupBranch[] | null>(null);
@@ -27,8 +24,6 @@ export function DeviceSetupScreen({ api, onDone }: Props) {
     const [kitchenSel, setKitchenSel] = useState('');
     const [error, setError] = useState<string | null>(null);
     const [busy, setBusy] = useState(false);
-    // Bumped when the admin leaves the login step; a late login result is then ignored.
-    const loginSeq = useRef(0);
     // Same idea for the setup-options request: bumped on every load and whenever the details step is left.
     const optionsSeq = useRef(0);
 
@@ -49,8 +44,6 @@ export function DeviceSetupScreen({ api, onDone }: Props) {
                 optionsSeq.current++;
                 await api.cancel();
                 setAdmin(null);
-                setNeedsCode(false);
-                setPassword('');
                 setStep('login');
                 setError(status === 403 && httpCode(err) === 'PASSWORD_CHANGE_REQUIRED' ? 'Debes cambiar tu contraseña en la web antes de registrar dispositivos' : status === 403 ? 'Este usuario no puede registrar dispositivos' : 'La sesión expiró, vuelve a iniciar sesión');
                 return;
@@ -89,31 +82,6 @@ export function DeviceSetupScreen({ api, onDone }: Props) {
         setStep('login');
     }
 
-    async function login(e: FormEvent) {
-        e.preventDefault();
-        if (busy) return;
-        const seq = ++loginSeq.current;
-        setBusy(true);
-        setError(null);
-        try {
-            const result = await api.adminLogin(username.trim(), password, needsCode ? code.trim() : undefined);
-            if (seq !== loginSeq.current || result.status === 'cancelled') return;
-            if (result.status === '2fa') {
-                setNeedsCode(true);
-            } else {
-                setAdmin(result.user);
-                setPassword('');
-                setCode('');
-                setStep('details');
-                void loadOptions(result.user.branchId ?? null);
-            }
-        } catch {
-            if (seq === loginSeq.current) setError('No se pudo iniciar sesión');
-        } finally {
-            if (seq === loginSeq.current) setBusy(false);
-        }
-    }
-
     async function register(e: FormEvent) {
         e.preventDefault();
         if (busy || !admin) return;
@@ -136,8 +104,6 @@ export function DeviceSetupScreen({ api, onDone }: Props) {
             optionsSeq.current++;
             await api.cancel();
             setAdmin(null);
-            setNeedsCode(false);
-            setPassword('');
             setStep('login');
             // A 400 is the server telling the admin what to fix (e.g. an inactive kitchen user): show it.
             // Without any HTTP answer the server may still have created the device: say so instead of inviting a blind retry.
@@ -177,26 +143,17 @@ export function DeviceSetupScreen({ api, onDone }: Props) {
 
     if (step === 'login') {
         return (
-            <main className="screen">
-                <form className="form" onSubmit={(e) => void login(e)}>
-                    <h1>Acceso de administrador</h1>
-                    <p className="muted" style={{ margin: 0 }}>Solo para registrar este dispositivo.</p>
-                    <label className="field">Usuario
-                        <input value={username} autoCapitalize="none" autoComplete="off" onChange={(e) => setUsername(e.target.value)} />
-                    </label>
-                    <label className="field">Contraseña
-                        <input type="password" value={password} autoComplete="off" onChange={(e) => setPassword(e.target.value)} />
-                    </label>
-                    {needsCode && (
-                        <label className="field">Código 2FA
-                            <input value={code} inputMode="numeric" autoComplete="off" onChange={(e) => setCode(e.target.value)} />
-                        </label>
-                    )}
-                    {error && <p className="error" role="alert">{error}</p>}
-                    <button type="submit" className="btn btn-primary" disabled={busy || !username.trim() || !password || (needsCode && !code.trim())}>Continuar</button>
-                    <button type="button" className="btn" onClick={() => { loginSeq.current++; setBusy(false); setStep('type'); setNeedsCode(false); setPassword(''); setCode(''); setError(null); void api.cancel(); }}>Atrás</button>
-                </form>
-            </main>
+            <AdminAuthorize
+                api={api}
+                hint="Solo para registrar este dispositivo."
+                error={error}
+                onAuthorized={(user) => {
+                    setAdmin(user);
+                    setStep('details');
+                    void loadOptions(user.branchId ?? null);
+                }}
+                onCancel={() => { setStep('type'); setError(null); }}
+            />
         );
     }
 
@@ -243,7 +200,6 @@ export function DeviceSetupScreen({ api, onDone }: Props) {
                         optionsSeq.current++;
                         void api.cancel();
                         setAdmin(null);
-                        setNeedsCode(false);
                         setError(null);
                         setStep('type');
                     }}

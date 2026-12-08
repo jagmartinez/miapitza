@@ -15,7 +15,7 @@ import { FloorPlan } from './FloorPlan';
 import { OpenTableSheet } from './OpenTableSheet';
 import { ReadyBanner, type ReadyNotice } from './ReadyBanner';
 import { TableActionsSheet, type SheetAction } from './TableActionsSheet';
-import { IconCash, IconClipboardList, IconLock, IconUser, IconX } from '../../../ui/Icon';
+import { IconCash, IconClipboardList, IconLock, IconPrinter, IconUser, IconX } from '../../../ui/Icon';
 import { printOut, type PrintOut } from '../../print/printOut';
 import { useTablePicking } from './useTablePicking';
 import { initialsOf, normalizeOrders, normalizePlan, ordersByTable, tableState, type ActiveOrder, type Plan, type PlanTable, type TableState } from './tableState';
@@ -39,6 +39,7 @@ export interface TablesScreenProps {
     onOpenCash?: () => void;
     /** Opens Inventario (blind count; button in the header, only with `inventory.count`). */
     onOpenInventory?: () => void;
+    onOpenPrinter?: () => void;
     /** "Pedido listo" notices of this session (kept by WaiterHome, so they survive a visit to another order). */
     ready?: ReadyNotice[];
     onDismissReady?: (orderId: number) => void;
@@ -53,7 +54,7 @@ const NO_AREA = -1;
 
 const NO_NOTICES: ReadyNotice[] = [];
 
-export function TablesScreen({ session, api, realtime, queue, invalidate, onOpenOrder, onSwitchUser, onOpenCash, onOpenInventory, ready = NO_NOTICES, onDismissReady, printer = printOut }: TablesScreenProps) {
+export function TablesScreen({ session, api, realtime, queue, invalidate, onOpenOrder, onSwitchUser, onOpenCash, onOpenInventory, onOpenPrinter, ready = NO_NOTICES, onDismissReady, printer = printOut }: TablesScreenProps) {
     const branchId = session.user.branchId;
     const [plan, setPlan] = useState<Plan | null>(null);
     const [orders, setOrders] = useState<ActiveOrder[]>([]);
@@ -302,6 +303,11 @@ export function TablesScreen({ session, api, realtime, queue, invalidate, onOpen
                 {onOpenCash && isCashier(session.user) && (
                     <button type="button" className="ib" aria-label="Caja" onClick={onOpenCash}>
                         <IconCash size={18} stroke={1.5} aria-hidden />
+                    </button>
+                )}
+                {onOpenPrinter && (
+                    <button type="button" className="ib" aria-label="Impresora" onClick={onOpenPrinter}>
+                        <IconPrinter size={18} stroke={1.5} aria-hidden />
                     </button>
                 )}
                 <button type="button" className="ib" aria-label="Cambiar usuario" onClick={onSwitchUser}>

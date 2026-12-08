@@ -20,11 +20,11 @@ export interface SetupBranch {
     kitchenUsers: SetupKitchenUser[];
 }
 
-export type AdminLoginResult = { status: 'ok'; user: LoginUser } | { status: '2fa' } | { status: 'cancelled' };
+export type AdminLoginResult = { status: 'ok'; user: LoginUser; token: string } | { status: '2fa' } | { status: 'cancelled' };
 
 export interface DeviceApi {
     /** Password login of an administrator. The session is held privately, never stored as the app session. */
-    adminLogin(username: string, password: string, twoFactorCode?: string): Promise<AdminLoginResult>;
+    adminLogin(username: string, password: string, twoFactorCode?: string, opts?: { keepSession?: boolean }): Promise<AdminLoginResult>;
     /** Branches the admin may register devices for, with their eligible kitchen users. */
     setupOptions(): Promise<SetupBranch[]>;
     /** Registers the device (PERSONAL only records the type), then drops the admin session. */
@@ -55,12 +55,13 @@ export function createDeviceApi(deps: { http: AxiosInstance; sessions: SessionSt
     }
 
     return {
-        async adminLogin(username, password, twoFactorCode) {
+        async adminLogin(username, password, twoFactorCode, opts) {
             const mine = ++generation;
             await dropAdminSession();
             if (mine !== generation) return { status: 'cancelled' };
             // No app session may shadow the admin token on the next request.
-            await sessions.clear();
+            // Authorizing from inside a running session (Impresora) must not end that session.
+            if (!opts?.keepSession) await sessions.clear();
             const body: Record<string, string> = { username, password };
             if (twoFactorCode) body.twoFactorCode = twoFactorCode;
             const res = await http.post('/auth/login', body);
@@ -73,7 +74,7 @@ export function createDeviceApi(deps: { http: AxiosInstance; sessions: SessionSt
             if (data?.requires2FA) return { status: '2fa' };
             if (typeof data?.token !== 'string' || !data.token) throw new Error('login');
             adminToken = data.token;
-            return { status: 'ok', user: data.user as LoginUser };
+            return { status: 'ok', user: data.user as LoginUser, token: data.token };
         },
 
         async setupOptions() {

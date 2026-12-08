@@ -6,6 +6,7 @@ import { realtimeStatus } from '../../core/realtime';
 import { can } from '../../core/permissions';
 import type { Services } from '../../core/services';
 import type { Session } from '../../core/session';
+import { PrinterScreen } from '../print/PrinterScreen';
 import { KitchenBoard, type KitchenConnection } from './KitchenBoard';
 import { createKitchenApi } from './kitchenApi';
 
@@ -58,9 +59,14 @@ export function KitchenHome(props: { session: Session | null; services: Services
     // Guarded http instance: a 401 triggers the kitchen re-login. Created once so hooks stay stable.
     const api = useMemo(() => createKitchenApi(services.http), [services.http]);
     const user = lastSession.current?.user;
+    const [printerOpen, setPrinterOpen] = useState(false);
     return (
         <main data-testid="kitchen-home" data-has-session={session ? 'true' : 'false'}>
+            {printerOpen && user && <PrinterScreen services={services} user={user} onBack={() => setPrinterOpen(false)} />}
+            {/* Stays mounted while Impresora is open: the queue and its listeners must not reset. */}
+            <div hidden={printerOpen}>
             <KitchenBoard
+                onOpenPrinter={user ? () => setPrinterOpen(true) : undefined}
                 branchName={branchName}
                 api={api}
                 realtime={services.realtime}
@@ -69,6 +75,7 @@ export function KitchenHome(props: { session: Session | null; services: Services
                 sessionReady={lastSession.current !== null}
                 sessionKey={session?.token ?? null}
             />
+            </div>
         </main>
     );
 }
