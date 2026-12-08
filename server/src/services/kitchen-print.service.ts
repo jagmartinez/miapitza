@@ -1,0 +1,483 @@
+import crypto from 'node:crypto';
+import { KitchenPrintJob, OrderStatus, Prisma } from '@prisma/client';
+import prisma from '../utils/prisma';
+import { transactionWithP2034Retry } from '../utils/transaction-retry';
+// Only referenced inside method bodies: order.service will import this module
+// too (Tasks 5/6), and a top-level use would break on the import cycle.
+import { OrderService } from './order.service';
+import type {
+    KitchenNotice,
+    KitchenNoticeKind,
+    KitchenNoticeLine,
+    KitchenPrintPayload,
+    KitchenTicket
+} from '../types/kitchen-print';
+
+/** A claim older than this may be taken over by another tablet (spec §5.5). */
+export const KITCHEN_PRINT_CLAIM_LEASE_MS = 120_000;
+/** BranchSettingOverride name holding the ISO instant auto-print was enabled. */
+export const KITCHEN_AUTO_PRINT_SINCE_SETTING = 'kitchen.autoPrintSince';
+
+export type KitchenPrintClaimResult =
+    | { claimed: true; token: string; payload: KitchenPrintPayload }
+    | { claimed: false };
+
+const NOT_CLAIMED: KitchenPrintClaimResult = { claimed: false };
+const TAKEAWAY_TABLE = 'PARA LLEVAR';
+const SKIPPED_ORDER_STATUSES: OrderStatus[] = ['CANCELLED', 'DELIVERED'];
+
+type SettingReader = Pick<Prisma.TransactionClient, 'branchSettingOverride'>;
+
+function newClaimToken(): string {
+    return crypto.randomBytes(24).toString('hex');
+}
+
+function orderNumber(orderId: number): string {
+    return orderId.toString().padStart(6, '0');
+}
+
+function asJson(value: KitchenTicket | KitchenNotice): Prisma.InputJsonValue {
+    return value as unknown as Prisma.InputJsonValue;
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Kitchen print jobs (spec §5.5): one COMANDA per KitchenBatch plus notices
+ * (ANULACION / CANCELACION / CAMBIO_MESA), claimed by the kitchen tablet with
+ * an expiring lease and confirmed with the claim token.
+ *
+ * Lock order everywhere: Table -> Order -> KitchenPrintJob. The `record*`
+ * helpers run inside the caller's business transaction, which must already
+ * hold the Order lock (taken as its first statement); they then lock the
+ * order's COMANDA jobs. "The comanda went out" == the job has ticketSnapshot.
+ */
+export class KitchenPrintService {
+    static async createComandaJob(
+        tx: Prisma.TransactionClient,
+        a: { companyId: number; branchId: number; orderId: number; kitchenBatchId: number }
+    ): Promise<void> {
+        await tx.kitchenPrintJob.create({
+            data: {
+                companyId: a.companyId,
+                branchId: a.branchId,
+                orderId: a.orderId,
+                kitchenBatchId: a.kitchenBatchId,
+                kind: 'COMANDA',
+                status: 'PENDING'
+            }
+        });
+    }
+
+    /**
+     * Locks the order's COMANDA jobs and returns them. Precondition: the
+     * caller already holds the Order row lock, taken before any plain read of
+     * its transaction. Every writer of ticketSnapshot (claim, reprint) holds
+     * that same Order lock, so the plain read after the row lock cannot miss
+     * a snapshot committed concurrently.
+     */
+    static async lockOrderJobs(tx: Prisma.TransactionClient, orderId: number): Promise<KitchenPrintJob[]> {
+        await tx.$queryRaw`SELECT id FROM \`KitchenPrintJob\` WHERE orderId = ${orderId} AND kind = 'COMANDA' ORDER BY id FOR UPDATE`;
+        return tx.kitchenPrintJob.findMany({ where: { orderId, kind: 'COMANDA' }, orderBy: { id: 'asc' } });
+    }
+
+    static hasPaperOut(job: Pick<KitchenPrintJob, 'ticketSnapshot'>): boolean {
+        return job.ticketSnapshot != null;
+    }
+
+    /** ANULACION notice, only when the line's COMANDA already went out (otherwise its snapshot will exclude the line). */
+    static async recordVoid(
+        tx: Prisma.TransactionClient,
+        a: {
+            companyId: number;
+            orderId: number;
+            kitchenBatchId: number;
+            line: KitchenNoticeLine;
+            actorName: string;
+            reason: string | null;
+        }
+    ): Promise<void> {
+        const jobs = await this.companyJobs(tx, a.companyId, a.orderId);
+        const comanda = jobs.find((job) => job.kitchenBatchId === a.kitchenBatchId);
+        if (!comanda || !this.hasPaperOut(comanda)) return;
+        await this.createNotice(tx, a.companyId, a.orderId, 'ANULACION', {
+            actor: a.actorName,
+            reason: a.reason,
+            lines: [a.line]
+        });
+    }
+
+    /**
+     * Unprinted COMANDA jobs become SKIPPED. The kitchen is told only if some
+     * comanda already went out and some batch is not RELEASED yet. Must run
+     * before the caller changes the order's batches.
+     */
+    static async recordCancel(
+        tx: Prisma.TransactionClient,
+        a: { companyId: number; orderId: number; actorName: string; reason: string | null }
+    ): Promise<void> {
+        const jobs = await this.companyJobs(tx, a.companyId, a.orderId);
+        const unsentIds = jobs
+            .filter((job) => job.status === 'PENDING' && !this.hasPaperOut(job))
+            .map((job) => job.id);
+        if (unsentIds.length > 0) {
+            await tx.kitchenPrintJob.updateMany({
+                where: { id: { in: unsentIds }, status: 'PENDING' },
+                data: { status: 'SKIPPED' }
+            });
+        }
+        if (!jobs.some((job) => this.hasPaperOut(job))) return;
+        const openBatches = await tx.kitchenBatch.count({ where: { orderId: a.orderId, status: { not: 'RELEASED' } } });
+        if (openBatches === 0) return;
+        await this.createNotice(tx, a.companyId, a.orderId, 'CANCELACION', {
+            actor: a.actorName,
+            reason: a.reason,
+            lines: []
+        });
+    }
+
+    /** CAMBIO_MESA notice for a full transfer once any comanda of the order went out. Tables are display numbers. */
+    static async recordFullTransfer(
+        tx: Prisma.TransactionClient,
+        a: { companyId: number; orderId: number; fromTable: string; toTable: string; actorName: string }
+    ): Promise<void> {
+        const jobs = await this.companyJobs(tx, a.companyId, a.orderId);
+        if (!jobs.some((job) => this.hasPaperOut(job))) return;
+        await this.createNotice(tx, a.companyId, a.orderId, 'CAMBIO_MESA', {
+            table: a.toTable,
+            fromTable: a.fromTable,
+            toTable: a.toTable,
+            actor: a.actorName,
+            reason: null,
+            lines: []
+        });
+    }
+
+    /** PENDING jobs since kitchenAutoPrintSince, oldest first; empty while auto-print is off. */
+    static async pending(companyId: number, branchId: number): Promise<{ id: number; createdAt: Date }[]> {
+        const since = await this.autoPrintSince(companyId, branchId);
+        if (!since) return [];
+        return prisma.kitchenPrintJob.findMany({
+            where: { companyId, branchId, status: 'PENDING', createdAt: { gte: since } },
+            orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+            select: { id: true, createdAt: true }
+        });
+    }
+
+    static async claim(companyId: number, branchId: number, jobId: number): Promise<KitchenPrintClaimResult> {
+        // Order id read with the global client, outside the transaction (same
+        // reason as OrderService.readOrderTableIdOutsideTransaction): the first
+        // statement through tx must be a locking read.
+        const preflight = await prisma.kitchenPrintJob.findFirst({
+            where: { id: jobId, companyId, branchId },
+            select: { orderId: true }
+        });
+        if (!preflight) return NOT_CLAIMED;
+        const orderId = preflight.orderId;
+
+        return transactionWithP2034Retry(async (tx) => {
+            await OrderService.lockTableThenOrder(tx, companyId, orderId);
+            await tx.$queryRaw`SELECT id FROM \`KitchenPrintJob\` WHERE id = ${jobId} AND companyId = ${companyId} FOR UPDATE`;
+
+            const job = await tx.kitchenPrintJob.findFirst({ where: { id: jobId, companyId } });
+            if (!job || job.orderId !== orderId || job.branchId !== branchId || job.status !== 'PENDING') {
+                return NOT_CLAIMED;
+            }
+            const order = await tx.order.findFirst({
+                where: { id: orderId, companyId },
+                select: { branchId: true, status: true }
+            });
+            if (!order || order.branchId !== branchId) return NOT_CLAIMED;
+            const since = await this.readAutoPrintSince(tx, companyId, branchId);
+            if (!since || job.createdAt.getTime() < since.getTime()) return NOT_CLAIMED;
+            const now = new Date();
+            if (job.printClaimedAt && now.getTime() - job.printClaimedAt.getTime() <= KITCHEN_PRINT_CLAIM_LEASE_MS) {
+                return NOT_CLAIMED;
+            }
+
+            let payload: KitchenPrintPayload;
+            let freshSnapshot: KitchenTicket | null = null;
+            if (job.kind === 'COMANDA') {
+                if (this.hasPaperOut(job)) {
+                    payload = { kind: 'COMANDA', ticket: job.ticketSnapshot as unknown as KitchenTicket };
+                } else {
+                    const ticket = await this.comandaTicketOrNull(tx, job, order.status);
+                    if (!ticket) {
+                        await tx.kitchenPrintJob.update({ where: { id: job.id }, data: { status: 'SKIPPED' } });
+                        return NOT_CLAIMED;
+                    }
+                    freshSnapshot = ticket;
+                    payload = { kind: 'COMANDA', ticket };
+                }
+            } else {
+                if (!isObject(job.payload)) {
+                    // A notice without payload can never be printed.
+                    await tx.kitchenPrintJob.update({ where: { id: job.id }, data: { status: 'SKIPPED' } });
+                    return NOT_CLAIMED;
+                }
+                payload = { kind: job.kind, notice: job.payload as unknown as KitchenNotice };
+            }
+
+            const token = newClaimToken();
+            await tx.kitchenPrintJob.update({
+                where: { id: job.id },
+                data: {
+                    printClaimToken: token,
+                    printClaimedAt: now,
+                    ...(freshSnapshot ? { ticketSnapshot: asJson(freshSnapshot) } : {})
+                }
+            });
+            return { claimed: true as const, token, payload };
+        });
+    }
+
+    /** PRINTED when the token matches and the job is still PENDING, even after the lease expired. */
+    static async confirm(companyId: number, jobId: number, token: string): Promise<boolean> {
+        if (!token) return false;
+        const result = await prisma.kitchenPrintJob.updateMany({
+            where: { id: jobId, companyId, printClaimToken: token, status: 'PENDING' },
+            data: { status: 'PRINTED', printedAt: new Date() }
+        });
+        return result.count === 1;
+    }
+
+    /**
+     * Reprint of a batch's comanda (same lock order as claim). Batches from
+     * before the migration get a PRINTED job; the first reprint freezes the
+     * snapshot; a still PENDING job is claimed regardless of its lease so the
+     * tablet can confirm it and the automatic cycle does not print it again.
+     * PRINTED and SKIPPED jobs return token null.
+     */
+    static async reprintBatch(
+        companyId: number,
+        branchId: number,
+        batchId: number
+    ): Promise<{ jobId: number; payload: KitchenPrintPayload; token: string | null }> {
+        const preflight = await prisma.kitchenBatch.findFirst({
+            where: { id: batchId, companyId, branchId },
+            select: { orderId: true }
+        });
+        if (!preflight) throw new Error('Tanda de cocina no encontrada');
+        const orderId = preflight.orderId;
+
+        return transactionWithP2034Retry(async (tx) => {
+            await OrderService.lockTableThenOrder(tx, companyId, orderId);
+            const jobs = await this.lockOrderJobs(tx, orderId);
+            const batch = await tx.kitchenBatch.findFirst({
+                where: { id: batchId, companyId },
+                select: { orderId: true, branchId: true }
+            });
+            if (!batch || batch.branchId !== branchId) throw new Error('Tanda de cocina no encontrada');
+            if (batch.orderId !== orderId) {
+                throw new Prisma.PrismaClientKnownRequestError(
+                    'La tanda cambió de orden mientras se procesaba; reintente la operación',
+                    { code: 'P2034', clientVersion: Prisma.prismaVersion.client }
+                );
+            }
+
+            const now = new Date();
+            const job = jobs.find((candidate) => candidate.kitchenBatchId === batchId && candidate.companyId === companyId);
+            if (!job) {
+                const ticket = await this.kitchenTicketForBatch(tx, batchId);
+                const created = await tx.kitchenPrintJob.create({
+                    data: {
+                        companyId,
+                        branchId,
+                        orderId,
+                        kitchenBatchId: batchId,
+                        kind: 'COMANDA',
+                        status: 'PRINTED',
+                        ticketSnapshot: asJson(ticket),
+                        printedAt: now
+                    },
+                    select: { id: true }
+                });
+                return { jobId: created.id, payload: { kind: 'COMANDA' as const, ticket }, token: null };
+            }
+
+            const hadSnapshot = this.hasPaperOut(job);
+            const ticket = hadSnapshot
+                ? job.ticketSnapshot as unknown as KitchenTicket
+                : await this.kitchenTicketForBatch(tx, batchId);
+            const data: Prisma.KitchenPrintJobUpdateInput = {};
+            if (!hadSnapshot) data.ticketSnapshot = asJson(ticket);
+            let token: string | null = null;
+            if (job.status === 'PENDING') {
+                token = newClaimToken();
+                data.printClaimToken = token;
+                data.printClaimedAt = now;
+            }
+            if (Object.keys(data).length > 0) {
+                await tx.kitchenPrintJob.update({ where: { id: job.id }, data });
+            }
+            return { jobId: job.id, payload: { kind: 'COMANDA' as const, ticket }, token };
+        });
+    }
+
+    static async autoPrintSince(companyId: number, branchId: number): Promise<Date | null> {
+        return this.readAutoPrintSince(prisma, companyId, branchId);
+    }
+
+    /** Sets (or resets) kitchen.autoPrintSince to now; only jobs created from now on print automatically. */
+    static async enableAutoPrint(companyId: number, branchId: number, userId: number): Promise<Date> {
+        const branch = await prisma.branch.findFirst({ where: { id: branchId, companyId }, select: { id: true } });
+        if (!branch) throw new Error('Sucursal no encontrada');
+        const since = new Date();
+        const value = since.toISOString();
+        await prisma.$transaction(async (tx) => {
+            const existing = await tx.branchSettingOverride.findUnique({
+                where: { branchId_name: { branchId, name: KITCHEN_AUTO_PRINT_SINCE_SETTING } },
+                select: { value: true }
+            });
+            await tx.branchSettingOverride.upsert({
+                where: { branchId_name: { branchId, name: KITCHEN_AUTO_PRINT_SINCE_SETTING } },
+                update: { value, updatedById: userId },
+                create: { companyId, branchId, name: KITCHEN_AUTO_PRINT_SINCE_SETTING, value, updatedById: userId }
+            });
+            await tx.settingAudit.create({
+                data: {
+                    companyId,
+                    branchId,
+                    name: KITCHEN_AUTO_PRINT_SINCE_SETTING,
+                    oldValue: existing?.value ?? null,
+                    newValue: value,
+                    userId
+                }
+            });
+        });
+        return since;
+    }
+
+    /** Ticket of one batch: its live lines (quantity > 0, not voided), same sources as generateKitchenTicket. */
+    static async kitchenTicketForBatch(tx: Prisma.TransactionClient, batchId: number): Promise<KitchenTicket> {
+        const batch = await tx.kitchenBatch.findUnique({
+            where: { id: batchId },
+            select: {
+                sequence: true,
+                order: {
+                    select: {
+                        id: true,
+                        tableId: true,
+                        createdAt: true,
+                        customerName: true,
+                        table: { select: { number: true } },
+                        user: { select: { name: true } }
+                    }
+                },
+                items: {
+                    where: { quantity: { gt: 0 }, voidedAt: null },
+                    orderBy: { id: 'asc' },
+                    select: {
+                        quantity: true,
+                        notes: true,
+                        originTableId: true,
+                        menuItem: { select: { name: true } },
+                        modifiers: { orderBy: { id: 'asc' }, select: { name: true } }
+                    }
+                }
+            }
+        });
+        if (!batch) throw new Error('Tanda de cocina no encontrada');
+        const { order } = batch;
+
+        const originIds = [...new Set(batch.items
+            .map((item) => item.originTableId)
+            .filter((id): id is number => id != null && id !== order.tableId))];
+        const originTables = originIds.length > 0
+            ? await tx.table.findMany({ where: { id: { in: originIds } }, select: { id: true, number: true } })
+            : [];
+        const tableNumbers = new Map(originTables.map((table) => [table.id, table.number]));
+
+        return {
+            orderNumber: orderNumber(order.id),
+            table: order.table?.number || TAKEAWAY_TABLE,
+            waiter: order.user?.name || '',
+            time: order.createdAt.toISOString(),
+            batchSequence: batch.sequence,
+            items: batch.items.map((item) => ({
+                quantity: item.quantity,
+                name: item.menuItem.name,
+                modifiers: item.modifiers.map((modifier) => modifier.name),
+                notes: item.notes || null,
+                originTableNumber: item.originTableId != null && item.originTableId !== order.tableId
+                    ? tableNumbers.get(item.originTableId) ?? null
+                    : null
+            })),
+            notes: order.customerName ? `Cliente: ${order.customerName}` : null
+        };
+    }
+
+    static async actorName(tx: Prisma.TransactionClient, userId?: number): Promise<string> {
+        if (!userId) return 'Sistema';
+        const user = await tx.user.findUnique({ where: { id: userId }, select: { name: true } });
+        return user?.name || 'Sistema';
+    }
+
+    private static async companyJobs(tx: Prisma.TransactionClient, companyId: number, orderId: number) {
+        const jobs = await this.lockOrderJobs(tx, orderId);
+        return jobs.filter((job) => job.companyId === companyId);
+    }
+
+    /** Snapshot for an unprinted COMANDA, or null when it must be SKIPPED. */
+    private static async comandaTicketOrNull(
+        tx: Prisma.TransactionClient,
+        job: KitchenPrintJob,
+        orderStatus: OrderStatus
+    ): Promise<KitchenTicket | null> {
+        if (SKIPPED_ORDER_STATUSES.includes(orderStatus) || job.kitchenBatchId == null) return null;
+        const batch = await tx.kitchenBatch.findFirst({
+            where: { id: job.kitchenBatchId, orderId: job.orderId },
+            select: { status: true }
+        });
+        if (!batch || batch.status === 'RELEASED') return null;
+        const ticket = await this.kitchenTicketForBatch(tx, job.kitchenBatchId);
+        return ticket.items.length > 0 ? ticket : null;
+    }
+
+    private static async readAutoPrintSince(db: SettingReader, companyId: number, branchId: number): Promise<Date | null> {
+        const row = await db.branchSettingOverride.findFirst({
+            where: { companyId, branchId, name: KITCHEN_AUTO_PRINT_SINCE_SETTING },
+            select: { value: true }
+        });
+        if (!row) return null;
+        const since = new Date(row.value);
+        return Number.isNaN(since.getTime()) ? null : since;
+    }
+
+    private static async createNotice(
+        tx: Prisma.TransactionClient,
+        companyId: number,
+        orderId: number,
+        kind: KitchenNoticeKind,
+        fields: Pick<KitchenNotice, 'actor' | 'reason' | 'lines'> & Partial<Pick<KitchenNotice, 'table' | 'fromTable' | 'toTable'>>
+    ): Promise<void> {
+        const order = await tx.order.findFirst({
+            where: { id: orderId, companyId },
+            select: { id: true, branchId: true, table: { select: { number: true } } }
+        });
+        if (!order) throw new Error('Orden no encontrada');
+        const notice: KitchenNotice = {
+            kind,
+            orderNumber: orderNumber(order.id),
+            table: fields.table ?? (order.table?.number || TAKEAWAY_TABLE),
+            ...(fields.fromTable !== undefined ? { fromTable: fields.fromTable } : {}),
+            ...(fields.toTable !== undefined ? { toTable: fields.toTable } : {}),
+            at: new Date().toISOString(),
+            actor: fields.actor,
+            reason: fields.reason,
+            lines: fields.lines
+        };
+        await tx.kitchenPrintJob.create({
+            data: {
+                companyId,
+                branchId: order.branchId,
+                orderId: order.id,
+                kind,
+                status: 'PENDING',
+                payload: asJson(notice)
+            }
+        });
+    }
+}
