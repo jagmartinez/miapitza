@@ -5,6 +5,8 @@ import { ReadyCard } from './ReadyCard';
 import { TicketList, type ListRow } from './TicketList';
 import { EXPANDED_HEIGHT, ROW_HEIGHT, TicketRow } from './TicketRow';
 import { money, sumQuantity, type LineState, type ServerLine } from './orderModel';
+import { SeatBar, SeatSheet } from './SeatPicker';
+import { seatLabel } from './seats';
 import type { QueuedLine } from '../../../data/offlineQueue';
 import type { DraftTicketLine } from './useOrderDraft';
 
@@ -29,6 +31,26 @@ export interface TicketPricing {
     label: string | null;
     /** Company tax rate in percent (settings); used while the order has no tax of its own. */
     companyRate?: number | null;
+}
+
+/** Cuentas por silla on this table: where new products go and changing the seat of a line. */
+export interface TicketSeats {
+    /** Seats of the table (> 1). */
+    count: number;
+    /** Seat the next product goes to; null = the table. */
+    active: number | null;
+    onActive: (seat: number | null) => void;
+    /** Lines can change seat (no invoice or payment on the order yet). */
+    editable: boolean;
+    onDraftSeat: (key: string, seat: number | null) => void;
+    onServerSeat: (line: ServerLine, seat: number | null) => void;
+}
+
+/** Seat picker open for one line. */
+export interface SeatTarget {
+    name: string;
+    current: number | null;
+    apply: (seat: number | null) => void;
 }
 
 export interface TicketPanelProps {
@@ -63,6 +85,8 @@ export interface TicketPanelProps {
     onDeliver: (itemIds: number[]) => void;
     onSend: () => void;
     onOpenFull: () => void;
+    /** Absent: the order does not use cuentas por silla. */
+    seats?: TicketSeats;
 }
 
 const NOT_SYNCED = 'No se pudo sincronizar';
@@ -257,6 +281,24 @@ const SectionCaption = ({ label, count }: { label: string; count: number }) => (
     </h3>
 );
 
+/** Rows in seat order (Mesa, Silla 1, 2…) with a caption per seat; untouched while no line has a seat. */
+export function groupBySeat(entries: { seat: number | null; row: ListRow }[]): ListRow[] {
+    if (!entries.some((e) => e.seat != null)) return entries.map((e) => e.row);
+    const order = (s: number | null) => (s == null ? 0 : s);
+    const sorted = entries.map((e, i) => ({ ...e, i })).sort((a, b) => order(a.seat) - order(b.seat) || a.i - b.i);
+    const out: ListRow[] = [];
+    let last: number | null | undefined;
+    for (const e of sorted) {
+        if (e.seat !== last) {
+            last = e.seat;
+            const label = e.seat == null ? 'Mesa' : (seatLabel(e.seat) ?? `Silla ${e.seat}`);
+            out.push({ key: `h-seat-${e.seat ?? 'mesa'}`, height: 28, node: <h4 className="ticket-seat">{label}</h4> });
+        }
+        out.push(e.row);
+    }
+    return out;
+}
+
 const subOf =(modifiers: string[], notes: string) => [...modifiers, notes].filter(Boolean).join(' · ');
 
 export function TicketPanel(props: TicketPanelProps) {
@@ -264,6 +306,9 @@ export function TicketPanel(props: TicketPanelProps) {
     const queued = props.queued ?? EMPTY_QUEUED;
     const [expanded, setExpanded] = useState<string | null>(null); // one row open at a time
     const [noteFor, setNoteFor] = useState<NoteTarget | null>(null);
+    const [seatFor, setSeatFor] = useState<SeatTarget | null>(null);
+    const seats = props.seats;
+    const seatEdit = !!seats && seats.editable;
     // Where the list should scroll: an expanded row, or the line just added (a counter, so the same key can repeat).
     const [scrollReq, setScrollReq] = useState<{ key: string | null; n: number }>({ key: null, n: 0 });
     useEffect(() => {
@@ -284,10 +329,13 @@ export function TicketPanel(props: TicketPanelProps) {
         if (drafts.length + unsent.length > 0) {
             out.push({ key: 'h-new', height: 32, node: <SectionCaption label="Nuevo" count={sumQuantity(unsent) + drafts.reduce((n, d) => n + d.quantity, 0)} /> });
         }
+        // New lines, then grouped by seat (Mesa first) once any of them has one.
+        const fresh: { seat: number | null; row: ListRow }[] = [];
         for (const l of drafts) {
             const key = `d:${l.key}`;
             const open = canEdit && !sending && expanded === key;
-            out.push({
+            const seat = l.seat ?? null;
+            fresh.push({ seat, row: {
                 key,
                 height: open ? EXPANDED_HEIGHT : ROW_HEIGHT,
                 node: (
@@ -307,14 +355,28 @@ export function TicketPanel(props: TicketPanelProps) {
                             setExpanded(null);
                             props.onQuantity(l.key, 0);
                         }}
+                        onSeat={
+                            seatEdit
+                                ? () =>
+                                      setSeatFor({
+                                          name: l.name,
+                                          current: seat,
+                                          apply: (to) => {
+                                              setExpanded(null);
+                                              seats!.onDraftSeat(l.key, to);
+                                          },
+                                      })
+                                : undefined
+                        }
                     />
                 ),
-            });
+            } });
         }
         for (const l of unsent) {
             const key = `s:${l.id}`;
             const open = canEdit && expanded === key;
-            out.push({
+            const seat = l.seat ?? null;
+            fresh.push({ seat, row: {
                 key,
                 height: open ? EXPANDED_HEIGHT : ROW_HEIGHT,
                 node: (
@@ -334,10 +396,24 @@ export function TicketPanel(props: TicketPanelProps) {
                             setExpanded(null);
                             props.onServerRemove(l);
                         }}
+                        onSeat={
+                            seatEdit
+                                ? () =>
+                                      setSeatFor({
+                                          name: l.name,
+                                          current: seat,
+                                          apply: (to) => {
+                                              setExpanded(null);
+                                              seats!.onServerSeat(l, to);
+                                          },
+                                      })
+                                : undefined
+                        }
                     />
                 ),
-            });
+            } });
         }
+        out.push(...groupBySeat(fresh));
         out.push(...queuedRows(queued));
         if (sent.length > 0) {
             const by = (s: LineState) => sumQuantity(sent.filter((l) => l.state === s));
@@ -369,7 +445,7 @@ export function TicketPanel(props: TicketPanelProps) {
         }
         return out;
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [drafts, unsent, sent, queued, expanded, highlightKey, canEdit, sending, busy, props.onOpenFull]);
+    }, [drafts, unsent, sent, queued, expanded, highlightKey, canEdit, sending, busy, props.onOpenFull, seats, seatEdit]);
 
     const saveNote = (text: string) => {
         if (!noteFor) return;
@@ -391,6 +467,7 @@ export function TicketPanel(props: TicketPanelProps) {
                     <IconArrowsMaximize size={20} stroke={1.5} aria-hidden />
                 </button>
             </header>
+            {seats && canEdit && seats.count > 1 && <SeatBar count={seats.count} active={seats.active} onSelect={seats.onActive} />}
             {canDeliver && <ReadyCard lines={ready} now={now} busy={busy} onDeliver={props.onDeliver} />}
             {rows.length > 0 ? <TicketList rows={rows} scrollTarget={scrollReq} /> : <p className="muted ticket-empty">Toca un producto para agregarlo.</p>}
             {error && (
@@ -400,6 +477,18 @@ export function TicketPanel(props: TicketPanelProps) {
             )}
             <TicketFooter {...props} />
             {noteFor && <NoteSheet initial={noteFor.initial} onSave={saveNote} onClose={() => setNoteFor(null)} />}
+            {seatFor && seats && (
+                <SeatSheet
+                    name={seatFor.name}
+                    count={Math.max(seats.count, seatFor.current ?? 0)}
+                    current={seatFor.current}
+                    onClose={() => setSeatFor(null)}
+                    onPick={(to) => {
+                        setSeatFor(null);
+                        seatFor.apply(to);
+                    }}
+                />
+            )}
         </section>
     );
 }

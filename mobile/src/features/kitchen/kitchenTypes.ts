@@ -10,6 +10,10 @@ export interface KitchenLine {
     voidedAt?: string | null;
     menuItem?: { name?: string; categoryId?: number | null } | null;
     modifiers?: Array<{ name: string; price?: number }>;
+    /** Cuentas por silla: null = the table. */
+    seat?: number | null;
+    /** Table the line came from (joined or moved); differs from the batch's table only then. */
+    originTableId?: number | null;
 }
 
 /** One kitchen batch (tanda): the unit of the KDS. An order can have several. */
@@ -18,6 +22,7 @@ export interface KitchenBatch {
     kitchenBatchId: number;
     status: KitchenBatchStatus;
     table?: { number: number | string } | null;
+    tableId?: number | null;
     user?: { id: number; name: string; color?: string | null } | null;
     orderType: string;
     customerName?: string | null;

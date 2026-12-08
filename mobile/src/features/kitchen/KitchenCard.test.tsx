@@ -30,6 +30,22 @@ describe('KitchenCard', () => {
         expect(screen.getByText('Tanda 2')).toBeInTheDocument();
     });
 
+    it('cuentas por silla: la silla de cada línea; la de otra mesa unida lo dice', () => {
+        render(
+            <KitchenCard
+                batch={mk({ tableId: 4, items: [
+                    { id: 1, quantity: 1, sentAt: '2026-11-21T10:05:00.000Z', menuItem: { name: 'Pizza' }, seat: 2 },
+                    { id: 2, quantity: 1, sentAt: '2026-11-21T10:05:00.000Z', menuItem: { name: 'Cola' }, seat: 1, originTableId: 9 },
+                    { id: 3, quantity: 1, sentAt: '2026-11-21T10:05:00.000Z', menuItem: { name: 'Pan' }, seat: null },
+                ] })}
+                {...base}
+            />,
+        );
+        expect(screen.getByText('Silla 2')).toBeInTheDocument();
+        expect(screen.getByText('Otra mesa · Silla 1')).toBeInTheDocument();
+        expect(screen.getAllByText(/Silla/)).toHaveLength(2);
+    });
+
     it('warning/urgent classes from thresholds', () => {
         const { rerender } = render(<KitchenCard batch={mk()} {...base} />);
         expect(screen.getByTestId('kitchen-card')).toHaveClass('time-warning');

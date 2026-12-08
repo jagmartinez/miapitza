@@ -35,6 +35,7 @@ import {
     type ServerLine,
 } from './orderModel';
 import { useOrderDraft } from './useOrderDraft';
+import { tableSeatCount, useSeatAccounts } from './seats';
 import './order.css';
 import './ticket.css';
 import '../tables/sheets.css';
@@ -43,6 +44,8 @@ export type OrderApi = Pick<
     WaiterApi,
     'menu' | 'menuItem' | 'categories' | 'topSellers' | 'promotions' | 'orderDetail' | 'activeOrders' | 'addItem' | 'sendToKitchen' | 'createOrder' | 'updateItem' | 'removeItem' | 'deliverItems' | 'pricing' | 'authorizeDiscount' | 'supervisors' | 'discountLimit' | 'validateCoupon' | 'settings'
 > &
+    // Cuentas por silla: without them the order screen simply has no seats.
+    Partial<Pick<WaiterApi, 'resolvedSettings' | 'floorPlan' | 'setItemsSeat'>> &
     PaymentApi;
 
 export interface OrderScreenProps {
@@ -315,6 +318,30 @@ export function OrderScreen(props: OrderScreenProps) {
         onChanged: () => void loadOrder(), // a failed send may have left lines on the server
     });
 
+    // ---- cuentas por silla ----
+    const seatsOn = useSeatAccounts(api.resolvedSettings, branchId);
+    const [seatCount, setSeatCount] = useState(0);
+    const [activeSeat, setActiveSeat] = useState<number | null>(null);
+    useEffect(() => {
+        if (!seatsOn || branchId == null || tableId == null || !api.floorPlan) {
+            setSeatCount(0);
+            return undefined;
+        }
+        let live = true;
+        const apply = (plan: unknown) => live && setSeatCount(tableSeatCount(plan, tableId));
+        api.floorPlan(branchId, apply).then((r) => apply(r.data), () => undefined);
+        return () => {
+            live = false;
+        };
+    }, [api, seatsOn, branchId, tableId]);
+    const dineIn = !order?.orderType || order.orderType === 'DINE_IN';
+    const seatMode = seatsOn && tableId != null && seatCount > 1 && dineIn;
+    // A seat beyond the table (capacity lowered, tables split) falls back to the table.
+    const seatNow = seatMode && activeSeat != null && activeSeat <= seatCount ? activeSeat : null;
+    // Seats are fixed once the order is invoiced or a payment went in (the server refuses it too).
+    const seatsEditable = canEdit && !order?.invoiceNumber && (!order?.financialStatus || order.financialStatus === 'UNPAID');
+    const addOpts = seatNow != null ? { seat: seatNow } : undefined;
+
     const quantities = useMemo(() => {
         const map = new Map<number, number>();
         for (const l of draft.lines) map.set(l.menuItemId, (map.get(l.menuItemId) ?? 0) + l.quantity);
@@ -350,17 +377,17 @@ export function OrderScreen(props: OrderScreenProps) {
     };
     const tap = async (product: Product) => {
         if (product.modifierGroups === 0) {
-            if (draft.loaded) draft.add(product);
+            if (draft.loaded) draft.add(product, addOpts);
             return;
         }
         await withGroups(product, (groups) => {
             if (groups.some((g) => g.minSelect >= 1)) setSheet({ product, groups });
-            else draft.add(product);
+            else draft.add(product, addOpts);
         });
     };
     const hold = (product: Product) => withGroups(product, (groups) => setSheet({ product, groups }));
     const confirmSheet = (choice: ModifierChoice) => {
-        if (sheet) draft.add(sheet.product, choice);
+        if (sheet) draft.add(sheet.product, { ...choice, ...addOpts });
         setSheet(null);
     };
 
@@ -440,6 +467,10 @@ export function OrderScreen(props: OrderScreenProps) {
     const serverQuantity = (l: ServerLine, q: number) => void run(async () => void (await (q <= 0 ? api.removeItem(l.id) : api.updateItem(l.id, { quantity: q }))), editConn);
     const serverNote = (l: ServerLine, note: string) => void run(async () => void (await api.updateItem(l.id, { notes: note.trim() })), editConn);
     const serverRemove = (l: ServerLine) => void run(async () => void (await api.removeItem(l.id)), editConn);
+    const serverSeat = (l: ServerLine, seat: number | null) => void run(async () => void (await api.setItemsSeat?.(orderId, [l.id], seat)), editConn);
+    const seats = seatMode
+        ? { count: seatCount, active: seatNow, onActive: setActiveSeat, editable: seatsEditable, onDraftSeat: draft.setSeat, onServerSeat: serverSeat }
+        : undefined;
 
     /** Discounts need the live order: an unsynced temp order or no connection never opens the sheet. */
     const openDiscount = () => {
@@ -541,6 +572,7 @@ export function OrderScreen(props: OrderScreenProps) {
                     onSend={() => void draft.send()}
                     onOpenFull={() => setFull(true)}
                     actions={actions}
+                    seats={seats}
                 />
             </div>
             {full && (
@@ -561,6 +593,7 @@ export function OrderScreen(props: OrderScreenProps) {
                     onDeliver={deliver}
                     onSend={() => void draft.send()}
                     onBack={() => setFull(false)}
+                    seats={seats}
                 />
             )}
             {discountOpen && (

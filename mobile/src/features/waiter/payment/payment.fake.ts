@@ -16,7 +16,7 @@ const SHIFT = { hasActiveShift: true, requiresClose: false, shift: { cashRegiste
  * A server with memory: the remaining balance shrinks as payments are applied, payments are listed on the order, and a repeated
  * idempotency key replays the first answer (a different body under the same key is rejected, like the real one).
  */
-export function makeServer(opts: { lines?: { id: number; name: string; price: number; quantity?: number }[]; taxRate?: number; /** Settles per diner: one diner invoice per name, no order invoice. */ diners?: string[]; /** A split plan saved on the web (GET /orders/:id/split-plan). */ webPlan?: { payerName: string; amount: number }[] } = {}) {
+export function makeServer(opts: { lines?: { id: number; name: string; price: number; quantity?: number; seat?: number | null; originTableId?: number | null }[]; taxRate?: number; /** Settles per diner: one diner invoice per name, no order invoice. */ diners?: string[]; /** A split plan saved on the web (GET /orders/:id/split-plan). */ webPlan?: { payerName: string; amount: number }[] } = {}) {
     const lines = opts.lines ?? [
         { id: 1, name: 'Pizza Margarita', price: 100 },
         { id: 2, name: 'Cola', price: 100 },
@@ -51,7 +51,7 @@ export function makeServer(opts: { lines?: { id: number; name: string; price: nu
     const api = {
         orderDetail: vi.fn(async () =>
             orderOf(
-                lines.map((l) => serverItem(l.id, l.id, l.name, { price: l.price.toFixed(2), quantity: l.quantity ?? 1, subtotal: (l.price * (l.quantity ?? 1)).toFixed(2) })),
+                lines.map((l) => serverItem(l.id, l.id, l.name, { price: l.price.toFixed(2), quantity: l.quantity ?? 1, subtotal: (l.price * (l.quantity ?? 1)).toFixed(2), seat: l.seat ?? null, originTableId: l.originTableId ?? null })),
                 { branchId: 1, tax: ((totalCents - subtotalCents) / 100).toFixed(2), total: (totalCents / 100).toFixed(2), discount: '0.00', tipAmount: state.tip.toFixed(2), preInvoicedAt: state.preinvoiced ? '2026-11-20T10:00:00Z' : null, invoiceNumber: invoiceNumber(), invoiceFiscalStatus: fiscalStatus(), payments: state.payments.map((p) => ({ ...p })) },
             ),
         ),

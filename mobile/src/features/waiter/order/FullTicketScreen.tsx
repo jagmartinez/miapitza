@@ -2,7 +2,9 @@ import { useEffect, useMemo, useState } from 'react';
 import { TicketList, type ListRow } from './TicketList';
 import { IconCheck, IconDots, IconX } from '../../../ui/Icon';
 import { minutesSince, money, sumQuantity, type LineState, type ServerLine } from './orderModel';
-import { MoreActionsSheet, type TicketActions } from './TicketPanel';
+import { MoreActionsSheet, type SeatTarget, type TicketActions, type TicketSeats } from './TicketPanel';
+import { SeatSheet } from './SeatPicker';
+import { seatLabel } from './seats';
 import type { QueuedLine } from '../../../data/offlineQueue';
 import type { DraftTicketLine } from './useOrderDraft';
 
@@ -28,6 +30,9 @@ interface FullRow {
     /** Server id; only these can be delivered. */
     itemId?: number;
     batchId?: number | null;
+    /** Cuentas por silla: null = the table. */
+    seat?: number | null;
+    line?: ServerLine;
 }
 
 export interface FullTicketProps {
@@ -50,6 +55,8 @@ export interface FullTicketProps {
     onDeliver: (itemIds: number[]) => void;
     onSend: () => void;
     onBack: () => void;
+    /** Cuentas por silla on this order: seat of each line, and changing it on server lines. */
+    seats?: Pick<TicketSeats, 'count' | 'editable' | 'onServerSeat'>;
 }
 
 const CLOCK_TICK_MS = 30_000;
@@ -57,9 +64,10 @@ const CLOCK_TICK_MS = 30_000;
 const subOf = (modifiers: string[], notes: string) => [...modifiers, notes].filter(Boolean).join(' · ');
 
 /** Landscape, two panels: filters (with counts) and Dividir/Cobrar on the left; fixed-column list and footer on the right. */
-export function FullTicketScreen({ title, subtitle, total, drafts, serverLines, queued = [], canEdit, canDeliver, busy, sendCount, sending, error, actions, onDeliver, onSend, onBack }: FullTicketProps) {
+export function FullTicketScreen({ title, subtitle, total, drafts, serverLines, queued = [], canEdit, canDeliver, busy, sendCount, sending, error, actions, onDeliver, onSend, onBack, seats }: FullTicketProps) {
     const [filter, setFilter] = useState<Filter>('all');
     const [moreOpen, setMoreOpen] = useState(false);
+    const [seatFor, setSeatFor] = useState<SeatTarget | null>(null);
     const [now, setNow] = useState(() => Date.now());
     useEffect(() => {
         const id = setInterval(() => setNow(Date.now()), CLOCK_TICK_MS);
@@ -76,6 +84,7 @@ export function FullTicketScreen({ title, subtitle, total, drafts, serverLines, 
                 sub: subOf(l.modifierNames, l.notes),
                 state: 'new',
                 price: l.unitPrice * l.quantity,
+                seat: l.seat ?? null,
             })),
             ...queued.map((l): FullRow => ({
                 key: `q:${l.id}`,
@@ -96,6 +105,8 @@ export function FullTicketScreen({ title, subtitle, total, drafts, serverLines, 
                 batchId: l.kitchenBatchId ?? null,
                 sentAt: l.sentAt,
                 finishedAt: l.finishedAt,
+                seat: l.seat ?? null,
+                line: l,
             })),
         ],
         [drafts, serverLines, queued],
@@ -161,13 +172,33 @@ export function FullTicketScreen({ title, subtitle, total, drafts, serverLines, 
                             <span className="qty-badge">{r.quantity}</span>
                             <span className="row-main">
                                 <span className="row-name">{r.name}</span>
-                                {r.sub && <span className="row-sub">{r.sub}</span>}
+                                {(r.sub || r.seat != null) && (
+                                    <span className="row-sub">
+                                        {r.seat != null && <span className="row-seat">{seatLabel(r.seat)}</span>}
+                                        {r.seat != null && r.sub ? ' · ' : ''}
+                                        {r.sub}
+                                    </span>
+                                )}
                             </span>
                             <span className="frow-state" data-state={r.state}>
                                 {stateText}
                             </span>
                             <span className="row-price">{money(r.price)}</span>
                             <span className="frow-action">
+                                {seats?.editable && r.line && (
+                                    <button
+                                        type="button"
+                                        className="row-link"
+                                        aria-label={`Cambiar silla de ${r.name}`}
+                                        disabled={busy}
+                                        onClick={() => {
+                                            const line = r.line as ServerLine;
+                                            setSeatFor({ name: r.name, current: r.seat ?? null, apply: (to) => seats.onServerSeat(line, to) });
+                                        }}
+                                    >
+                                        Silla
+                                    </button>
+                                )}
                                 {canDeliver && r.state === 'ready' && r.itemId != null && (
                                     <button type="button" className="ready-deliver deliver-btn" aria-label={`Entregar ${r.name}`} disabled={busy} onClick={() => onDeliver([r.itemId as number])}>
                                         <IconCheck size={18} stroke={1.5} aria-hidden />
@@ -181,7 +212,7 @@ export function FullTicketScreen({ title, subtitle, total, drafts, serverLines, 
             }
         }
         return out;
-    }, [all, filter, canDeliver, busy, onDeliver, now]);
+    }, [all, filter, canDeliver, busy, onDeliver, now, seats]);
 
     return (
         <section className="full" aria-label="Ticket completo">
@@ -225,6 +256,18 @@ export function FullTicketScreen({ title, subtitle, total, drafts, serverLines, 
                     )}
                 </aside>
                 {moreOpen && <MoreActionsSheet actions={actions} onClose={() => setMoreOpen(false)} />}
+                {seatFor && seats && (
+                    <SeatSheet
+                        name={seatFor.name}
+                        count={Math.max(seats.count, seatFor.current ?? 0)}
+                        current={seatFor.current}
+                        onClose={() => setSeatFor(null)}
+                        onPick={(to) => {
+                            setSeatFor(null);
+                            seatFor.apply(to);
+                        }}
+                    />
+                )}
                 <div className="full-main">
                     <TicketList rows={rows} testId="full-list" />
                     {error && (

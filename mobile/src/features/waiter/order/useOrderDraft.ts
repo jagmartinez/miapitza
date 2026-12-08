@@ -21,6 +21,8 @@ export interface DraftTicketLine {
     notes: string;
     modifierIds: number[];
     modifierNames: string[];
+    /** Cuentas por silla: null = the table (shared), N = seat N. */
+    seat: number | null;
 }
 
 export interface AddOptions {
@@ -29,6 +31,8 @@ export interface AddOptions {
     modifierNames?: string[];
     /** Sum of the chosen modifiers' prices (per unit). */
     modifierTotal?: number;
+    /** Seat the line goes to (cuentas por silla); absent or null = the table. */
+    seat?: number | null;
 }
 
 export interface UseOrderDraftOptions {
@@ -53,9 +57,13 @@ export type SendOutcome = 'sent' | 'nothing' | 'busy' | 'failed';
 
 const normNote = (s: string | undefined) => (s ?? '').trim().replace(/\s+/g, ' ');
 
-export function lineKey(menuItemId: number, modifierIds: number[], notes: string): string {
-    return `${menuItemId}|${[...modifierIds].sort((a, b) => a - b).join(',')}|${normNote(notes).toLowerCase()}`;
+/** Equal product + modifiers + note + seat share one line. Without a seat the key is the one drafts always had. */
+export function lineKey(menuItemId: number, modifierIds: number[], notes: string, seat: number | null = null): string {
+    const base = `${menuItemId}|${[...modifierIds].sort((a, b) => a - b).join(',')}|${normNote(notes).toLowerCase()}`;
+    return seat == null ? base : `${base}|s${seat}`;
 }
+
+const validSeat = (value: unknown): number | null => (typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 50 ? value : null);
 
 /** Stored shape: DraftLine plus the display fields (extras pass through the drafts store). */
 interface StoredLine {
@@ -67,6 +75,7 @@ interface StoredLine {
     unitPrice?: number;
     modifierNames?: string[];
     uid?: string;
+    seat?: number | null;
 }
 
 const newUid = () => newIdempotencyKey().replace(/[^A-Za-z0-9]/g, '').slice(0, 16);
@@ -77,8 +86,9 @@ function fromStored(data: DraftData | null): DraftTicketLine[] {
         if (!raw || typeof raw.menuItemId !== 'number' || !(raw.quantity > 0)) continue;
         const notes = normNote(raw.notes);
         const modifierIds = Array.isArray(raw.modifierIds) ? raw.modifierIds : [];
+        const seat = validSeat(raw.seat);
         out.push({
-            key: lineKey(raw.menuItemId, modifierIds, notes),
+            key: lineKey(raw.menuItemId, modifierIds, notes, seat),
             uid: typeof raw.uid === 'string' && raw.uid ? raw.uid : newUid(),
             menuItemId: raw.menuItemId,
             name: raw.name ?? 'Producto',
@@ -87,6 +97,7 @@ function fromStored(data: DraftData | null): DraftTicketLine[] {
             notes,
             modifierIds,
             modifierNames: raw.modifierNames ?? [],
+            seat,
         });
     }
     return out;
@@ -94,7 +105,7 @@ function fromStored(data: DraftData | null): DraftTicketLine[] {
 
 const toStored = (lines: DraftTicketLine[]): DraftData => ({
     items: lines.map(
-        (l): StoredLine => ({ menuItemId: l.menuItemId, quantity: l.quantity, notes: l.notes || undefined, modifierIds: l.modifierIds, name: l.name, unitPrice: l.unitPrice, modifierNames: l.modifierNames, uid: l.uid }),
+        (l): StoredLine => ({ menuItemId: l.menuItemId, quantity: l.quantity, notes: l.notes || undefined, modifierIds: l.modifierIds, name: l.name, unitPrice: l.unitPrice, modifierNames: l.modifierNames, uid: l.uid, ...(l.seat != null ? { seat: l.seat } : {}) }),
     ),
 });
 
@@ -103,6 +114,7 @@ export const toOrderLine = (l: DraftTicketLine): NewOrderLine => ({
     quantity: l.quantity,
     ...(l.notes ? { notes: l.notes } : {}),
     ...(l.modifierIds.length ? { modifierIds: l.modifierIds } : {}),
+    ...(l.seat != null ? { seat: l.seat } : {}),
 });
 
 const realOrderId = (orderId: OrderRef | null): number | null => (typeof orderId === 'number' ? orderId : typeof orderId === 'string' && /^\d+$/.test(orderId) ? Number(orderId) : null);
@@ -263,12 +275,13 @@ export function useOrderDraft(opts: UseOrderDraftOptions) {
             if (sendingRef.current || live.current.scope == null || live.current.scope !== scopeRef.current) return;
             const notes = normNote(extra.notes);
             const modifierIds = extra.modifierIds ?? [];
-            const key = lineKey(product.id, modifierIds, notes);
+            const seat = validSeat(extra.seat);
+            const key = lineKey(product.id, modifierIds, notes, seat);
             const current = live.current.lines;
             const found = current.find((l) => l.key === key);
             const next = found
                 ? current.map((l) => (l.key === key ? { ...l, quantity: l.quantity + 1 } : l))
-                : [...current, { key, uid: newUid(), menuItemId: product.id, name: product.name, unitPrice: product.price + (extra.modifierTotal ?? 0), quantity: 1, notes, modifierIds, modifierNames: extra.modifierNames ?? [] }];
+                : [...current, { key, uid: newUid(), menuItemId: product.id, name: product.name, unitPrice: product.price + (extra.modifierTotal ?? 0), quantity: 1, notes, modifierIds, modifierNames: extra.modifierNames ?? [], seat }];
             commit(next);
             flash(key);
         },
@@ -292,13 +305,33 @@ export function useOrderDraft(opts: UseOrderDraftOptions) {
             const target = current.find((l) => l.key === key);
             if (!target) return;
             const notes = normNote(note);
-            const newKey = lineKey(target.menuItemId, target.modifierIds, notes);
+            const newKey = lineKey(target.menuItemId, target.modifierIds, notes, target.seat);
             const twin = newKey !== key ? current.find((l) => l.key === newKey) : undefined;
             const next = twin
                 ? current.filter((l) => l.key !== key).map((l) => (l.key === newKey ? { ...l, quantity: l.quantity + target.quantity } : l))
                 : current.map((l) => (l.key === key ? { ...l, notes, key: newKey } : l));
             commit(next);
             return newKey;
+        },
+        [commit],
+    );
+
+    /** Moving a line to another seat can make it identical to one already there: they merge. */
+    const setSeat = useCallback(
+        (key: string, seat: number | null) => {
+            if (sendingRef.current) return;
+            const current = live.current.lines;
+            const target = current.find((l) => l.key === key);
+            if (!target) return;
+            const next = validSeat(seat);
+            const newKey = lineKey(target.menuItemId, target.modifierIds, target.notes, next);
+            if (newKey === key) return;
+            const twin = current.find((l) => l.key === newKey);
+            commit(
+                twin
+                    ? current.filter((l) => l.key !== key).map((l) => (l.key === newKey ? { ...l, quantity: l.quantity + target.quantity } : l))
+                    : current.map((l) => (l.key === key ? { ...l, seat: next, key: newKey } : l)),
+            );
         },
         [commit],
     );
@@ -385,5 +418,5 @@ export function useOrderDraft(opts: UseOrderDraftOptions) {
     const total = lines.reduce((sum, l) => sum + l.unitPrice * l.quantity, 0);
     const count = lines.reduce((n, l) => n + l.quantity, 0);
 
-    return { lines, loaded, total, count, sendCount: count + serverUnsent + createdUnits, add, setQuantity, setNote, remove, send, sending, error, clearError: () => setError(null), highlightKey, highlightSeq };
+    return { lines, loaded, total, count, sendCount: count + serverUnsent + createdUnits, add, setQuantity, setNote, setSeat, remove, send, sending, error, clearError: () => setError(null), highlightKey, highlightSeq };
 }

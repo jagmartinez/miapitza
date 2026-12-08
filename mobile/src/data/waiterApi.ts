@@ -25,6 +25,8 @@ export interface NewOrderLine {
     quantity: number;
     notes?: string;
     modifierIds?: number[];
+    /** Cuentas por silla: the seat the line goes to; absent = the table. */
+    seat?: number;
 }
 export interface CreateOrderBody {
     tableId?: number;
@@ -275,6 +277,8 @@ export function createWaiterApi(deps: WaiterApiDeps) {
         /** `remaining` is what is still owed after active payments and credit notes: the authority for the next leg. */
         paymentSummary: (orderId: number) => get<Json>(`/payments/order/${orderId}/summary`),
         settings: () => get<Json>('/settings'),
+        /** Settings with branch overrides applied (cuentas por silla lives here, not in /settings). */
+        resolvedSettings: (branchId: number) => get<Json>('/settings/resolved', { branchId }),
         cashShiftStatus: () => get<Json>('/cash-shifts/active-status'),
         kitchenNotifications: (params: { includeAttended?: boolean; limit?: number } = {}) => get<Json[]>('/kitchen-notifications', params),
 
@@ -378,6 +382,11 @@ export function createWaiterApi(deps: WaiterApiDeps) {
         // ---- mutations (online only) ----
         updateItem: (itemId: number, body: { quantity?: number; notes?: string }) => mutate<Json>({ method: 'PATCH', url: `/orders/items/${itemId}`, data: body, invalidates: true }),
         removeItem: (itemId: number) => mutate<Json>({ method: 'DELETE', url: `/orders/items/${itemId}`, invalidates: true }),
+        /** Cuentas por silla: move lines to a seat (null = back to the table). */
+        async setItemsSeat(orderId: OrderRef, itemIds: number[], seat: number | null) {
+            const id = await syncedOrderId(orderId);
+            return mutate<Json>({ method: 'PATCH', url: `/orders/${id}/items/seat`, data: { itemIds, seat }, invalidates: true });
+        },
         async deliverItems(orderId: OrderRef, itemIds: number[]) {
             const id = await syncedOrderId(orderId);
             return mutate<{ delivered: number[]; skipped: number[]; alreadyDelivered: number[] }>({ method: 'POST', url: `/orders/${id}/items/deliver`, data: { itemIds }, invalidates: true });

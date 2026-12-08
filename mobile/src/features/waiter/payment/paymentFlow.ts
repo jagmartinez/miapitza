@@ -316,6 +316,10 @@ export interface ModeCtx {
      * names and amounts, locked. Absent: the split is built on the tablet as always.
      */
     webPlan?: WebPlan | null;
+    /** Table of the order (cuentas por silla: seats of this table carry no table number). */
+    tableId?: number | null;
+    /** Table numbers by id (floor plan), to name the seats of a joined table; absent or failing: "Mesa #id". */
+    tableNumbers?: () => Promise<Map<number, string>>;
     /** Why cash is blocked although the cashier HAS a shift (another day, another branch, unreadable): never "open a shift". */
     shiftIssue?: { text: string; actionLabel?: string; onAction?: () => void } | null;
 }

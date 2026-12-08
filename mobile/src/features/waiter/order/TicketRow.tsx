@@ -25,10 +25,12 @@ export interface TicketRowProps {
     onQuantity: (quantity: number) => void;
     onNote: () => void;
     onRemove: () => void;
+    /** Cuentas por silla: opens the seat picker for this line. */
+    onSeat?: () => void;
 }
 
 /** Uniform row: 26 dp quantity badge, name with a dim second line, price right-aligned in tabular figures. */
-export function TicketRow({ data, testId, expanded, highlighted, editable, busy, onToggle, onQuantity, onNote, onRemove }: TicketRowProps) {
+export function TicketRow({ data, testId, expanded, highlighted, editable, busy, onToggle, onQuantity, onNote, onRemove, onSeat }: TicketRowProps) {
     const face = (
         <>
             <span className="qty-badge">{data.quantity}</span>
@@ -63,6 +65,11 @@ export function TicketRow({ data, testId, expanded, highlighted, editable, busy,
                         <IconNote size={18} stroke={1.5} aria-hidden />
                         Nota
                     </button>
+                    {onSeat && (
+                        <button type="button" className="row-link" disabled={busy} onClick={onSeat}>
+                            Silla
+                        </button>
+                    )}
                     <button type="button" className="row-link" disabled={busy} onClick={onRemove}>
                         <IconTrash size={18} stroke={1.5} aria-hidden />
                         Quitar

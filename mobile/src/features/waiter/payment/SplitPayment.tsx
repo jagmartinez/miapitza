@@ -3,6 +3,7 @@ import { getApiErrorMessage } from '@web/utils/apiError';
 import { hasUniqueNormalizedPayerNames, moneyToCents, normalizePayerName, summarizePaymentAllocation } from '@web/utils/payment';
 import { IconPlus, IconX } from '../../../ui/Icon';
 import { money, type ServerLine } from '../order/orderModel';
+import { buildSeatSplitPlan } from '@web/utils/seatAccounts';
 import { parseTyped } from './controls';
 import { cashChange, isCashType, type Leg, type ModeCtx } from './paymentFlow';
 import { firstUsable } from './SinglePayment';
@@ -176,6 +177,33 @@ export function SplitPayment({ ctx }: { ctx: ModeCtx }) {
         });
     };
 
+    // Cuentas por silla: one diner per seat with products, each unit on its seat; the table's lines stay for the cashier.
+    const seatTable = ctx.tableId ?? 0;
+    const seatPreview = useMemo(() => buildSeatSplitPlan(lines, seatTable, new Map()), [lines, seatTable]);
+    const canSeatSplit = !locked && strategy === 'items' && !!seatPreview && seatPreview.payers.length <= MAX_PEOPLE;
+    const splitBySeat = async () => {
+        if (!canSeatSplit) return;
+        const foreign = lines.some((l) => l.seat != null && l.originTableId != null && l.originTableId !== ctx.tableId);
+        let numbers = new Map<number, string>();
+        if (foreign && ctx.tableNumbers) {
+            try {
+                numbers = await ctx.tableNumbers();
+            } catch {
+                /* without the floor plan the seat is named "Mesa #id" */
+            }
+        }
+        const plan = buildSeatSplitPlan(lines, seatTable, numbers);
+        if (!plan || plan.payers.length > MAX_PEOPLE) return;
+        const next = plan.payers.map((payer, i): Person => ({ id: `s${i + 1}`, name: payer.payerName, methodId: defaultMethod, reference: '', received: '', amountText: '' }));
+        setPersons(next);
+        setCounter(next.length + 1);
+        setOwners(Object.fromEntries(Object.entries(plan.owners).map(([lineId, units]) => [lineId, units.map((o) => (o == null ? null : next[o].id))])));
+        setSelectedLine(null);
+        setShares({});
+        setShareSig('');
+        onError(null);
+    };
+
     const unassignedLines = lines.filter((l) => ownersOf(l).some((o) => o === null));
 
     return (
@@ -193,6 +221,11 @@ export function SplitPayment({ ctx }: { ctx: ModeCtx }) {
                         </button>
                     ))}
                 </div>
+                {canSeatSplit && (
+                    <button type="button" className="btn btn-outline pay-seat-split" onClick={() => void splitBySeat()}>
+                        Cada silla paga lo suyo
+                    </button>
+                )}
                 {strategy === 'items' && (
                     <div className="pay-unassigned">
                         <h3 className="pay-h">Sin asignar</h3>

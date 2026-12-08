@@ -132,6 +132,7 @@
 .kitchen-card-lines li.is-void .kitchen-line-name { text-decoration: line-through; color: var(--muted); }
 .kitchen-line-void { text-decoration: none; display: inline-block; color: var(--alert); font-size: 14px; }
 .kitchen-line-mod { padding-left: 14px; color: var(--muted); font-size: 16px; }
+.kitchen-line-seat { padding-left: 14px; font-size: 15px; font-weight: 700; color: var(--primary, #1d4ed8); }
 .kitchen-line-note { color: var(--ready); font-size: 16px; }
 
 .kitchen-card-foot { flex: none; margin-top: auto; display: flex; flex-direction: column; gap: 6px; }

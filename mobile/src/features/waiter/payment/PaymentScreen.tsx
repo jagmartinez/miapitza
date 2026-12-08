@@ -21,7 +21,8 @@ import './payment.css';
 // "Abrir turno" from the payment: the cash chunk loads only when a cashier without a shift taps it.
 const OpenShiftFlow = lazy(() => import('../../cash/OpenShiftFlow'));
 
-export type PaymentApi = FlowApi & Pick<WaiterApi, 'orderDetail' | 'paymentMethods' | 'cashShiftStatus' | 'settings' | 'splitEvenly' | 'splitByItems' | 'splitByAmount' | 'invoicePdf' | 'splitInvoices' | 'splitInvoicePdf' | 'getSplitPlan'>;
+export type PaymentApi = FlowApi & Pick<WaiterApi, 'orderDetail' | 'paymentMethods' | 'cashShiftStatus' | 'settings' | 'splitEvenly' | 'splitByItems' | 'splitByAmount' | 'invoicePdf' | 'splitInvoices' | 'splitInvoicePdf' | 'getSplitPlan'> &
+    Partial<Pick<WaiterApi, 'floorPlan'>>;
 export type PaymentMode = 'single' | 'mixed' | 'split';
 
 export interface PaymentScreenProps {
@@ -390,7 +391,14 @@ export default function PaymentScreen({ api, user, orderId, initialMode = 'singl
     const { order, lines, methods, shiftOk, shiftBlock, tipRate } = loaded;
     const subtotal = lines.reduce((n, l) => n + l.subtotal, 0);
     const tableLabel = order.table?.number ? `Mesa ${order.table.number}` : 'Mesa';
-    const ctx: ModeCtx = { webPlan: loaded.webPlan, methods, shiftOk, payable, charge, busy, locked: attempted, restored: resumed?.mode === mode ? resumed.plan : null, paid, pending, orderId: id, api, lines, onError: setError, onOpenShift: loadCash && isCashier(user) && !shiftBlock ? () => setOpeningShift(true) : undefined,
+    const orderTableId = typeof order.tableId === 'number' ? order.tableId : typeof order.table?.id === 'number' ? order.table.id : null;
+    const tableNumbers = async () => {
+        const branch = typeof order.branchId === 'number' ? order.branchId : user.branchId;
+        if (!api.floorPlan || branch == null) return new Map<number, string>();
+        const tables = ((await api.floorPlan(branch)).data?.tables ?? []) as Json[];
+        return new Map(tables.filter((t) => typeof t?.id === 'number').map((t) => [t.id as number, String(t.number ?? t.id)]));
+    };
+    const ctx: ModeCtx = { tableId: orderTableId, tableNumbers, webPlan: loaded.webPlan, methods, shiftOk, payable, charge, busy, locked: attempted, restored: resumed?.mode === mode ? resumed.plan : null, paid, pending, orderId: id, api, lines, onError: setError, onOpenShift: loadCash && isCashier(user) && !shiftBlock ? () => setOpeningShift(true) : undefined,
         shiftIssue: shiftBlock && isCashier(user) ? (shiftBlock.kind === 'unknown' ? { text: shiftBlock.text, actionLabel: 'Reintentar', onAction: () => void refresh().catch(() => undefined) } : { text: shiftBlock.text, ...(onOpenCash ? { actionLabel: 'Ir a Caja', onAction: onOpenCash } : {}) }) : null,
     };
     const customerName = customer?.customerName || (typeof order.customerName === 'string' && order.customerName ? order.customerName : 'Consumidor final');
