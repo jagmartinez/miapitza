@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { isVoidedOrderLine } from '@web/utils/orderLineVoid';
 import { getKdsTimeClass, getKdsWaitMinutes } from '@web/utils/kdsTiming';
+import { seatLabel } from '@web/utils/seatLabel';
+import { foreignTable } from '../waiter/order/seats';
 import { kitchenLabel } from './kitchenLabel';
 import type { KitchenBatch, KitchenConfig } from './kitchenTypes';
 
@@ -48,12 +50,17 @@ export function KitchenCard({ batch, config, now, canManage, starting, onStart, 
             <ul className="kitchen-card-lines" ref={linesRef} onScroll={measure}>
                 {batch.items.map((line) => {
                     const voided = isVoidedOrderLine(line as Parameters<typeof isVoidedOrderLine>[0]);
+                    // Cuentas por silla: a seat that came from another table carries that table's number (as on the web KDS).
+                    // The server sends it on the line (a kitchen account cannot read the tables); "Otra mesa" when it does not.
+                    const foreign = foreignTable(line, batch.tableId) != null;
+                    const seat = seatLabel(line.seat, foreign ? String(line.originTableNumber ?? '').trim() || 'Otra mesa' : null);
                     return (
                     <li key={line.id} className={voided ? 'is-void' : undefined}>
                         <div className="kitchen-line-name">
                             {`${voided ? Number(line.voidedQuantity) || line.quantity : line.quantity} × ${line.menuItem?.name ?? ''}`}
                             {voided && <span className="kitchen-line-void"> Anulado</span>}
                         </div>
+                        {seat && <div className="kitchen-line-seat">{seat}</div>}
                         {(line.modifiers ?? []).map((m, i) => (
                             <div className="kitchen-line-mod" key={i}>
                                 {m.name}

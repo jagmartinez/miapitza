@@ -65,6 +65,13 @@ server {
         expires -1;
     }
 
+    # La app consulta este archivo para saber si hay una versión nueva: nunca debe quedar en caché.
+    location = /version.json {
+        try_files $uri =404;
+        add_header Cache-Control "no-store, no-cache, must-revalidate" always;
+        expires -1;
+    }
+
     # This self-retiring worker exists only to clean installations controlled by
     # restaurant-v1. It must always be revalidated during the migration.
     location = /sw.js {

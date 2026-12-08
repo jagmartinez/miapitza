@@ -1,5 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
-import { PurchaseOrderService } from '../services/purchase-order.service';
+import { PurchaseOrderService, PURCHASE_ORDER_STATUSES, type PurchaseOrderStatusFilter } from '../services/purchase-order.service';
+import { buildPagination, parsePagination, sendPaged } from '../utils/pagination';
+import { InvalidQueryDateError, parseOptionalQueryDateFrom, parseOptionalQueryDateTo } from '../utils/date-range';
 import { getErrorMessage } from '../utils/error';
 import { resolveBranchScope, assertBranchAccess, BranchScopeError } from '../utils/branch-scope';
 import path from 'path';
@@ -65,6 +67,34 @@ export class PurchaseOrderController {
                 filters.search = req.query.search as string;
             }
 
+            const pg = parsePagination(req.query as Record<string, unknown>);
+            if (pg) {
+                // Paginado opt-in (web): búsqueda/fechas/pago/conteos en el servidor.
+                const tz = req.user!.timezone;
+                const rawStatus = typeof req.query.status === 'string' ? req.query.status : '';
+                const status = (PURCHASE_ORDER_STATUSES as readonly string[]).includes(rawStatus)
+                    ? rawStatus as PurchaseOrderStatusFilter
+                    : undefined;
+                // Igual que GET /products: `search` gana sobre `q` si llegan ambos.
+                const rawQ = typeof req.query.search === 'string' && req.query.search.trim()
+                    ? req.query.search
+                    : typeof req.query.q === 'string' ? req.query.q : '';
+                const payment = req.query.payment === 'due' || req.query.payment === 'overdue' ? req.query.payment : undefined;
+                const supplierId = filters.supplierId && Number.isInteger(filters.supplierId) && filters.supplierId > 0
+                    ? filters.supplierId
+                    : undefined;
+                const result = await PurchaseOrderService.getPaged(companyId, {
+                    branchId: filters.branchId,
+                    supplierId,
+                    status,
+                    search: rawQ,
+                    startDate: parseOptionalQueryDateFrom(typeof req.query.startDate === 'string' ? req.query.startDate : undefined, tz),
+                    endDate: parseOptionalQueryDateTo(typeof req.query.endDate === 'string' ? req.query.endDate : undefined, tz),
+                    payment,
+                }, pg);
+                return sendPaged(res, result.items, buildPagination(pg.page, pg.limit, result.total), { counts: result.counts });
+            }
+
             const orders = await PurchaseOrderService.getAll(companyId, filters);
             res.json({
                 success: true,
@@ -72,6 +102,7 @@ export class PurchaseOrderController {
             });
         } catch (error: unknown) {
             if (error instanceof BranchScopeError) return next(error);
+            if (error instanceof InvalidQueryDateError) return next({ statusCode: 400, message: error.message });
             next({ statusCode: 500, message: getErrorMessage(error) });
         }
     }

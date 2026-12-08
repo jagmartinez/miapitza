@@ -1,7 +1,9 @@
 import { Request, Response, NextFunction } from 'express';
 import { SupplierService } from '../services/supplier.service';
 import { getErrorMessage } from '../utils/error';
+import { buildPagination, parsePagination, sendPaged } from '../utils/pagination';
 import { parseOptionalQueryDateFrom, parseOptionalQueryDateTo } from '../utils/date-range';
+import { BranchScopeError, resolveBranchScope } from '../utils/branch-scope';
 
 export class SupplierController {
 
@@ -9,6 +11,15 @@ export class SupplierController {
         try {
             const companyId = req.user!.companyId;
             const active = req.query.active !== undefined ? req.query.active === 'true' : undefined;
+            const pg = parsePagination(req.query as Record<string, unknown>);
+            if (pg) {
+                const search = typeof req.query.search === 'string' && req.query.search.trim()
+                    ? req.query.search
+                    : typeof req.query.q === 'string' ? req.query.q : undefined;
+                const supplyType = typeof req.query.supplyType === 'string' ? req.query.supplyType : undefined;
+                const { items, total } = await SupplierService.getPaged(companyId, { active, search, supplyType }, pg);
+                return sendPaged(res, items, buildPagination(pg.page, pg.limit, total));
+            }
             const suppliers = await SupplierService.getAll(companyId, active);
             res.json({
                 success: true,
@@ -70,10 +81,14 @@ export class SupplierController {
             if (req.query.productId) filters.productId = parseInt(req.query.productId as string);
             filters.dateFrom = parseOptionalQueryDateFrom(req.query.dateFrom as string | undefined, req.user!.timezone);
             filters.dateTo = parseOptionalQueryDateTo(req.query.dateTo as string | undefined, req.user!.timezone);
+            // Un usuario limitado a una sucursal solo ve las compras de su sucursal.
+            const requestedBranch = req.query.branchId ? parseInt(req.query.branchId as string, 10) : undefined;
+            filters.branchId = resolveBranchScope(req.user!, Number.isFinite(requestedBranch) ? requestedBranch : undefined);
 
             const history = await SupplierService.getPriceHistory(id, companyId, filters);
             res.json({ success: true, data: history });
         } catch (error: unknown) {
+            if (error instanceof BranchScopeError) return next(error);
             next({ statusCode: 500, message: getErrorMessage(error) });
         }
     }

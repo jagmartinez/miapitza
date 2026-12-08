@@ -43,7 +43,8 @@ describe('RH migrado al design system (@/ui)', () => {
     for (const name of TABLE_PAGES) {
       const source = pages.find((page) => page.name === name)!.source;
       expect(source, name).toContain('<DataTable');
-      expect(source, name).toMatch(/pagination=\{\{ mode: '(client|server)'/);
+      // mode 'server' llega por usePagedQuery(...).tableProps.
+      expect(source, name).toMatch(/pagination=\{\{ mode: '(client|server)'|\.tableProps\}/);
     }
   });
 
@@ -56,11 +57,14 @@ describe('RH migrado al design system (@/ui)', () => {
     }
   });
 
-  it('nómina muestra KPI accionables, el avance de la corrida y no reserva un panel de detalle vacío', () => {
+  it('los KPI accionables de nómina viven en el tablero de RH; nómina muestra el avance de la corrida sin panel vacío', () => {
     const payroll = read(pagesDir, 'PayrollManagement.tsx');
-    expect(payroll).toContain('<StatCard');
-    expect(payroll).toContain("label: 'Resolver'");
-    expect(payroll).toContain("'N/D'");
+    const dashboard = read(pagesDir, 'HrDashboard.tsx');
+    expect(dashboard).toContain('<StatCard');
+    expect(dashboard).toContain("label: 'Ver pendientes'");
+    expect(dashboard).toContain("'N/D'");
+    expect(dashboard).toContain("hasPermission(user, 'hr.payroll.read'");
+    expect(payroll).not.toContain('<StatCard');
     expect(payroll).toContain('<PayrollRunStepper');
     expect(payroll).not.toContain('payroll-operation-placeholder');
   });

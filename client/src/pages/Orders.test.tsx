@@ -4,9 +4,10 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 
 const getAll = vi.fn();
+const getInvoiceData = vi.fn();
 vi.mock('../services/api', () => ({
     ordersAPI: { getAll: (...a: unknown[]) => getAll(...a), getById: vi.fn() },
-    invoicesAPI: {},
+    invoicesAPI: { getData: (...a: unknown[]) => getInvoiceData(...a) },
     cashShiftsAPI: { getActiveStatus: vi.fn().mockResolvedValue({ data: { data: { hasActiveShift: false, requiresClose: false } } }) },
     warehousesAPI: { getAll: vi.fn() },
 }));
@@ -37,6 +38,7 @@ const order = (id: number, total: number, extra: Record<string, unknown> = {}) =
 describe('Orders (design system)', () => {
     beforeEach(() => {
         getAll.mockReset();
+        getInvoiceData.mockReset();
     });
 
     it('usa PageHeader, DataTable con total alineado a la derecha y formato 1,234.50', async () => {
@@ -49,18 +51,22 @@ describe('Orders (design system)', () => {
         expect(within(table).getAllByRole('columnheader').some((h) => h.textContent === 'Total (C$)')).toBe(true);
     });
 
-    it('filtra por estado con el control segmentado', async () => {
+    it('filtra por estado con las pestañas', async () => {
         getAll.mockResolvedValue({ data: { data: [order(1, 100), order(2, 50, { status: 'CANCELLED' })] } });
         render(<Orders />);
         await screen.findByRole('table', { name: 'Órdenes' });
-        await userEvent.click(screen.getByRole('button', { name: 'Cancelada' }));
+        await userEvent.click(screen.getByRole('tab', { name: /^Cancelada/ }));
         const table = screen.getByRole('table', { name: 'Órdenes' });
         expect(within(table).queryByText('#1')).toBeNull();
         expect(within(table).getByText('#2')).toBeInTheDocument();
     });
 
     it('avisa y permite reintentar cuando la carga falla', async () => {
-        getAll.mockRejectedValueOnce(new Error('boom')).mockResolvedValue({ data: { data: [order(3, 5)] } });
+        let failMain = true;
+        getAll.mockImplementation((params: { limit?: number }) => {
+            if (params?.limit !== 1 && failMain) { failMain = false; return Promise.reject(new Error('boom')); }
+            return Promise.resolve({ data: { data: [order(3, 5)] } });
+        });
         render(<Orders />);
         const alert = await screen.findByRole('alert');
         expect(alert).toHaveTextContent('No se pudieron cargar las órdenes');
@@ -74,6 +80,23 @@ describe('Orders (design system)', () => {
         render(<Orders />);
         await userEvent.click(await screen.findByText('#7'));
         expect(await screen.findByRole('dialog')).toBeInTheDocument();
-        expect(screen.getByRole('tab', { name: /Productos/ })).toBeInTheDocument();
+        expect(screen.queryByRole('tab', { name: /Productos/ })).toBeNull();
+        expect(screen.getByRole('table', { name: 'Productos de la orden' })).toBeInTheDocument();
+        expect(screen.getByLabelText('Totales')).toBeInTheDocument();
+    });
+
+    it('ofrece Descargar PDF e Imprimir ticket en órdenes facturadas y abre la ventana en el clic', async () => {
+        getAll.mockResolvedValue({ data: { data: [order(9, 50, { invoiceNumber: 'F-0009', financialStatus: 'PAID' })] } });
+        getInvoiceData.mockResolvedValue({ data: { data: { invoiceNumber: 'F-0009' } } });
+        const fakeWindow = { document: { write: vi.fn(), close: vi.fn(), open: vi.fn() }, closed: false, close: vi.fn(), focus: vi.fn(), print: vi.fn() };
+        const openSpy = vi.spyOn(window, 'open').mockReturnValue(fakeWindow as unknown as Window);
+        render(<Orders />);
+        await userEvent.click(await screen.findByText('#9'));
+        const dialog = await screen.findByRole('dialog');
+        expect(within(dialog).getByRole('button', { name: /Descargar PDF/ })).toBeInTheDocument();
+        await userEvent.click(within(dialog).getByRole('button', { name: /Imprimir ticket/ }));
+        expect(openSpy).toHaveBeenCalledTimes(1);
+        await waitFor(() => expect(getInvoiceData).toHaveBeenCalledWith(9));
+        openSpy.mockRestore();
     });
 });

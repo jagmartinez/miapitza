@@ -264,4 +264,27 @@ describe('OrderService.cancel paid-like states', () => {
         await expect(OrderService.cancel(7, 1, 9, 'Vacía')).resolves.toEqual(expect.objectContaining({ status: 'CANCELLED' }));
         expect(tx.payment.updateMany).not.toHaveBeenCalled();
     });
+
+    it('refuses to cancel an order that still has issued per-diner invoices, even with every payment reversed', async () => {
+        const tx = makeTx();
+        tx.order.findFirst.mockResolvedValue({
+            id: 7,
+            companyId: 1,
+            userId: 9,
+            tableId: null,
+            status: 'DELIVERED',
+            financialStatus: 'UNPAID',
+            invoiceNumber: null,
+            invoiceFiscalStatus: 'SPLIT',
+            total: 100,
+            payments: [],
+            items: [],
+            table: null,
+            splitInvoices: [{ id: 31 }]
+        } as never);
+        jest.spyOn(prisma, '$transaction').mockImplementation((async (callback: (db: ReturnType<typeof makeTx>) => unknown) => callback(tx)) as never);
+
+        await expect(OrderService.cancel(7, 1, 9, 'Error')).rejects.toThrow(/facturas de comensal vigentes/);
+        expect(tx.order.update).not.toHaveBeenCalled();
+    });
 });

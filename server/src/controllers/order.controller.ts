@@ -1,5 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
-import { OrderService } from '../services/order.service';
+import { OrderService, SeatChangeError } from '../services/order.service';
 import { WebSocketService } from '../services/websocket.service';
 import { resolveBranchScope, assertBranchAccess, BranchScopeError } from '../utils/branch-scope';
 import { parseQueryDateFrom, parseQueryDateTo } from '../utils/date-range';
@@ -72,6 +72,8 @@ export class OrderController {
                 invoicedEndDate?: Date;
                 invoicedOnly?: boolean;
                 search?: string;
+                statuses?: Array<'OPEN' | 'SENT_TO_KITCHEN' | 'IN_PREPARATION' | 'READY' | 'DELIVERED' | 'CANCELLED'>;
+                openAccount?: boolean;
                 page?: number;
                 limit?: number;
             } = {};
@@ -130,6 +132,22 @@ export class OrderController {
                 // Bounded free text; matched server-side against order number,
                 // customer name and table number within the caller's scope.
                 filters.search = req.query.search.trim().slice(0, 100);
+            }
+
+            const rawStatuses = Array.isArray(req.query.statuses)
+                ? req.query.statuses.filter((v): v is string => typeof v === 'string').join(',')
+                : req.query.statuses;
+            if (typeof rawStatuses === 'string' && rawStatuses.trim()) {
+                const allowed = ['OPEN', 'SENT_TO_KITCHEN', 'IN_PREPARATION', 'READY', 'DELIVERED', 'CANCELLED'] as const;
+                const statuses = rawStatuses.split(',')
+                    .map((value) => value.trim())
+                    .filter((value): value is typeof allowed[number] => (allowed as readonly string[]).includes(value));
+                // Todos desconocidos: `in: []` devuelve lista vacia (no se ignora el filtro para no devolver de mas).
+                filters.statuses = statuses;
+            }
+
+            if (req.query.openAccount === 'true') {
+                filters.openAccount = true;
             }
 
             if (req.query.page) {
@@ -302,6 +320,23 @@ export class OrderController {
         } catch (error) {
             if (error instanceof BranchScopeError) return next(error);
             next({ statusCode: 400, message: error instanceof Error ? error.message : 'Error desconocido' });
+        }
+    }
+
+    /** PATCH /orders/:id/items/seat - cuentas por silla: cambia la silla de líneas de la orden. */
+    static async setItemsSeat(req: Request, res: Response, next: NextFunction) {
+        try {
+            const orderId = Number(req.params.id);
+            const companyId = req.user!.companyId;
+            await OrderController.assertOrderBranch(req, orderId);
+            const seat = req.body?.seat === undefined ? null : req.body.seat;
+            const data = await OrderService.setItemsSeat(orderId, companyId, req.body?.itemIds, seat);
+            await OrderController.emitOrderUpdate(orderId, 'SEAT_CHANGED', companyId);
+            res.json({ success: true, message: 'Silla actualizada', data });
+        } catch (error) {
+            if (error instanceof BranchScopeError) return next(error);
+            const statusCode = error instanceof SeatChangeError ? error.statusCode : 400;
+            next({ statusCode, message: error instanceof Error ? error.message : 'Error desconocido' });
         }
     }
 

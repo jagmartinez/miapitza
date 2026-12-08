@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { useLocation } from 'react-router-dom';
-import { ChevronLeft, ChevronRight, Menu } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Menu, UtensilsCrossed } from 'lucide-react';
 import type { NavGroup } from '../../navigation/navConfig';
 import { Drawer } from '../overlays/Drawer';
 import { IconButton } from '../primitives/IconButton';
@@ -21,6 +21,12 @@ export function AppShell({ nav, collapsed, onToggleCollapsed, topbar, children, 
 }) {
   const { pathname } = useLocation();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const brand = (
+    <>
+      <span className="ui-shell__brand-mark"><UtensilsCrossed size={18} aria-hidden="true" /></span>
+      <span className="ui-shell__brand-text">Restaurant System</span>
+    </>
+  );
 
   if (bare) {
     return (
@@ -33,6 +39,7 @@ export function AppShell({ nav, collapsed, onToggleCollapsed, topbar, children, 
   return (
     <div className={`ui-shell ${collapsed ? 'is-collapsed' : ''}`}>
       <aside className="ui-shell__rail">
+        <div className="ui-shell__brand" title="Restaurant System">{brand}</div>
         <NavRail nav={nav} activePath={pathname} expanded={!collapsed} />
         <div className="ui-shell__railfoot">
           {footer}
@@ -50,7 +57,10 @@ export function AppShell({ nav, collapsed, onToggleCollapsed, topbar, children, 
         </header>
         <main className="ui-shell__main"><div className="ui-shell__inner">{children}</div></main>
       </div>
-      <Drawer isOpen={mobileOpen} onClose={() => setMobileOpen(false)} title="Menú" width="sm">
+      <Drawer isOpen={mobileOpen} onClose={() => setMobileOpen(false)} title="Menú" width="sm" side="left"
+        className="ui-drawer--nav"
+        header={<div className="ui-shell__brand ui-shell__brand--drawer">{brand}</div>}
+      >
         <NavRail nav={nav} activePath={pathname} expanded onNavigate={() => setMobileOpen(false)} />
         {footer}
       </Drawer>

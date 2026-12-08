@@ -35,10 +35,11 @@ describe('Phase 6 benefits UI contract', () => {
     expect(owner).toContain('<DataTable');
     expect(owner).toContain('role="tabpanel"');
     expect(owner).toContain('placeholder="Código, empleado o detalle"');
-    expect(owner).toContain('filteredCards');
+    expect(owner).toContain('search: p.q');
     expect(owner).toContain('Ver y gestionar');
     expect(owner).not.toContain('className="hr-benefits-list"');
-    expect(owner).toContain('collectAllPages');
+    expect(owner).not.toContain('collectAllPages');
+    expect(owner).toContain('usePagedQuery<BenefitRow>');
   });
 
   it('uses accessible label-free filters and right-aligned financial values', () => {

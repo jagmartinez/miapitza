@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
     ArrowRight,
@@ -10,14 +10,23 @@ import {
     Clock3,
     Landmark,
     MapPin,
+    MapPinOff,
+    ShieldAlert,
     Settings2,
     UserCheck,
     WalletCards,
 } from 'lucide-react';
-import { Button, formatNumber, LoadErrorState, PageContent, PageHeader, StatCard } from '@/ui';
+import { Button, formatMoney, formatNumber, formatPercent, LoadErrorState, PageContent, PageHeader, StatCard } from '@/ui';
+import { collectAllPages } from '../../components/hr/collectAllPages';
 import HrLoading from '../../components/hr/HrLoading';
 import { getHrErrorMessage, hrClient } from '../../components/hr/hrClient';
+import { payrollClient } from '../../components/hr/payrollClient';
+import { payrollKpis } from '../../components/hr/payrollKpis';
+import { HR_OWNER } from '../../constants/roles';
+import { AuthContext } from '../../context/auth-context';
 import type { HrDashboardData } from '../../types/hr';
+import type { HrPayrollRun } from '../../types/hr-payroll';
+import { hasPermission } from '../../utils/authz';
 import styles from './HrDashboard.module.css';
 
 /** Dato faltante o no numérico se muestra N/D; nunca como 0. */
@@ -35,11 +44,33 @@ function sumKnown(values: Array<number | null | undefined>): number | null {
     return total;
 }
 
+function currencySymbol(currency: string): string {
+    if (currency === 'NIO') return 'C$';
+    if (currency === 'USD') return 'US$';
+    return `${currency} `.trimEnd();
+}
+
+function runMoney(currency: string, value: string | number): string {
+    return formatMoney(value, currencySymbol(currency));
+}
+
+function formatDate(value?: string | null): string {
+    if (!value) return '—';
+    const date = new Date(value.length === 10 ? `${value}T12:00:00` : value);
+    return Number.isNaN(date.getTime()) ? value : new Intl.DateTimeFormat('es-NI', { dateStyle: 'medium' }).format(date);
+}
+
+const runPath = (run: HrPayrollRun) => `/rh/nomina?corrida=${run.kind}-${run.id}`;
+
 export default function HrDashboard() {
     const navigate = useNavigate();
     const [data, setData] = useState<HrDashboardData | null>(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
+    const user = useContext(AuthContext)?.user ?? null;
+    const canReadPayroll = hasPermission(user, 'hr.payroll.read', HR_OWNER);
+    const [regularRuns, setRegularRuns] = useState<HrPayrollRun[]>([]);
+    const [allRuns, setAllRuns] = useState<HrPayrollRun[]>([]);
 
     const loadDashboard = useCallback(async () => {
         setLoading(true);
@@ -57,6 +88,34 @@ export default function HrDashboard() {
     useEffect(() => {
         void loadDashboard();
     }, [loadDashboard]);
+
+    // Indicadores de nómina (antes en /rh/nomina): solo con permiso de lectura de nómina.
+    // collectAllPages se mantiene a propósito: los KPI (última corrida pagada, incidencias bloqueantes y
+    // próximo pago) se calculan sobre el conjunto completo de corridas; no es una tabla paginada.
+    useEffect(() => {
+        if (!canReadPayroll) return;
+        let cancelled = false;
+        void Promise.all([
+            collectAllPages((page) => payrollClient.getRuns('REGULAR', { page, limit: 100 })),
+            collectAllPages((page) => payrollClient.getRuns('AGUINALDO', { page, limit: 100 })),
+        ]).then(([regular, aguinaldo]) => {
+            if (cancelled) return;
+            setRegularRuns(regular);
+            setAllRuns([...regular, ...aguinaldo]);
+        }).catch(() => {
+            // Sin datos de nómina no se muestran sus indicadores; el resto del tablero sigue disponible.
+        });
+        return () => { cancelled = true; };
+    }, [canReadPayroll]);
+
+    const kpis = useMemo(() => payrollKpis(regularRuns), [regularRuns]);
+    const nextPayment = useMemo(() => {
+        const runPayDate = (run: HrPayrollRun) => (run.kind === 'AGUINALDO' ? run.cutoffDate : run.period?.payDate) ?? null;
+        const openRuns = allRuns.filter((run) => run.status !== 'PAID' && run.status !== 'VOID' && runPayDate(run));
+        const next = [...openRuns].sort((left, right) => String(runPayDate(left)).localeCompare(String(runPayDate(right))))[0];
+        return next ? { run: next, date: runPayDate(next) } : null;
+    }, [allRuns]);
+    const showPayrollKpis = Boolean(kpis.latest?.totals || kpis.blocking.count > 0 || nextPayment);
 
     const attentionTotal = useMemo(() => (data ? sumKnown(Object.values(data.attention)) : null), [data]);
     const runsInProcess = data ? sumKnown([data.payroll.draftRuns, data.payroll.reviewRuns, data.payroll.approvedRuns]) : null;
@@ -81,7 +140,7 @@ export default function HrDashboard() {
 
             {!loading && !error && data && (
                 <>
-                    <section className={styles.kpiRow} aria-label="Resumen de personal">
+                    <section className={styles.kpiRow} aria-label="Indicadores de personal y nómina">
                         <StatCard
                             label="Requieren atención"
                             tone={attentionTotal == null ? 'neutral' : attentionTotal > 0 ? 'warning' : 'success'}
@@ -90,25 +149,55 @@ export default function HrDashboard() {
                             action={attentionTotal ? { label: 'Ver pendientes', onClick: () => navigate('/rh/ausencias') } : undefined}
                         />
                         <StatCard
-                            label="Configuración de nómina"
-                            tone={data.payroll.activeRule ? 'success' : 'warning'}
-                            value={data.payroll.activeRule ? 'Lista' : 'Pendiente'}
-                            context={data.payroll.activeRule ? 'Hay una regla legal activa (IR, INSS e INATEC).' : 'Falta activar IR, INSS e INATEC para calcular nómina.'}
-                            action={data.payroll.activeRule ? undefined : { label: 'Configurar', onClick: () => navigate('/rh/nomina/configuracion-legal') }}
-                        />
-                        <StatCard
                             label="Corridas en proceso"
                             value={asNumber(runsInProcess)}
-                            context={runsInProcess == null ? 'El estado de las corridas no está disponible.' : `Borrador, revisión o listas para pago (${asNumber(data.payroll.approvedRuns)} listas para pago).`}
-                            action={runsInProcess ? { label: 'Abrir nómina', onClick: () => navigate('/rh/nomina') } : undefined}
+                            tone={data.payroll.activeRule ? 'neutral' : 'warning'}
+                            context={!data.payroll.activeRule
+                                ? 'Falta activar IR, INSS e INATEC para calcular nómina.'
+                                : runsInProcess == null ? 'El estado de las corridas no está disponible.' : `Borrador, revisión o listas para pago (${asNumber(data.payroll.approvedRuns)} listas para pago).`}
+                            action={!data.payroll.activeRule
+                                ? { label: 'Configurar', onClick: () => navigate('/rh/nomina/configuracion-legal') }
+                                : runsInProcess ? { label: 'Abrir nómina', onClick: () => navigate('/rh/nomina') } : undefined}
                         />
-                        <StatCard
-                            label="Sucursales con asistencia"
-                            tone={data.branches.total > 0 && data.branches.attendanceEnabled < data.branches.total ? 'warning' : 'success'}
-                            value={`${asNumber(data.branches.attendanceEnabled)} / ${asNumber(data.branches.total)}`}
-                            context="Sucursales habilitadas para marcaje."
-                            action={data.branches.total > 0 && data.branches.attendanceEnabled < data.branches.total ? { label: 'Configurar', onClick: () => navigate('/rh/asistencia/configuracion') } : undefined}
-                        />
+                        {data.branches.total > 0 && data.branches.attendanceEnabled < data.branches.total && (
+                            <StatCard
+                                label="Sucursales sin marcaje"
+                                tone="warning"
+                                value={`${asNumber(data.branches.attendanceEnabled)} / ${asNumber(data.branches.total)}`}
+                                context="Sucursales con marcaje habilitado: sin marcaje no se registra asistencia ni horas extra."
+                                action={{ label: 'Configurar', onClick: () => navigate('/rh/asistencia/configuracion') }}
+                            />
+                        )}
+                        {showPayrollKpis && (<>
+                            {kpis.latest?.totals && (
+                                <StatCard
+                                    tone="primary"
+                                    label="Neto a pagar"
+                                    value={runMoney(kpis.latest.totals.currency, kpis.latest.totals.netPay)}
+                                    context={kpis.netDelta
+                                        ? `${kpis.netDelta.amount >= 0 ? '+' : ''}${runMoney(kpis.netDelta.currency, kpis.netDelta.amount)}${kpis.netDelta.percent == null ? '' : ` (${formatPercent(kpis.netDelta.percent)})`} frente a ${kpis.previous?.code} · ${kpis.latest.code}`
+                                        : `${kpis.latest.code} · sin corrida anterior comparable`}
+                                    action={{ label: 'Abrir corrida', onClick: () => navigate(runPath(kpis.latest!)) }}
+                                />
+                            )}
+                            {kpis.latest?.totals && (
+                                <StatCard
+                                    label="Costo empresa"
+                                    value={kpis.companyCost ? runMoney(kpis.companyCost.currency, kpis.companyCost.amount) : 'N/D'}
+                                    context={kpis.companyCost
+                                        ? `Ingresos más aportes patronales de ${kpis.latest.code}`
+                                        : `Los aportes patronales de ${kpis.latest.code} no están disponibles; no se estima el costo.`}
+                                />
+                            )}
+                            {nextPayment && (
+                                <StatCard
+                                    label="Próximo pago"
+                                    value={formatDate(nextPayment.date)}
+                                    context={nextPayment.run.code}
+                                    action={{ label: 'Abrir corrida', onClick: () => navigate(runPath(nextPayment.run)) }}
+                                />
+                            )}
+                        </>)}
                     </section>
 
                     <div className={styles.workgrid}>
@@ -141,6 +230,20 @@ export default function HrDashboard() {
                                     <span><strong>Préstamos</strong><small>Evaluar nuevas solicitudes</small></span>
                                     <b>{asNumber(data.attention.loanRequests)}</b><ArrowRight size={17} />
                                 </Link>
+                                {kpis.blocking.count > 0 && (
+                                    <Link to={runPath(kpis.blocking.runs[0])}>
+                                        <ShieldAlert size={20} />
+                                        <span><strong>Incidencias bloqueantes</strong><small>{`En ${kpis.blocking.runs.length} corrida(s) sin pagar; impiden aprobarlas`}</small></span>
+                                        <b>{formatNumber(kpis.blocking.count, 0)}</b><ArrowRight size={17} />
+                                    </Link>
+                                )}
+                                {data.branches.total > 0 && data.branches.attendanceEnabled < data.branches.total && (
+                                    <Link to="/rh/asistencia/configuracion">
+                                        <MapPinOff size={20} />
+                                        <span><strong>Sucursales sin marcaje</strong><small>Sin marcaje no se registra asistencia ni horas extra</small></span>
+                                        <b>{`${asNumber(data.branches.attendanceEnabled)} / ${asNumber(data.branches.total)}`}</b><ArrowRight size={17} />
+                                    </Link>
+                                )}
                             </div>
                         </section>
 

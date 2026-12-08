@@ -489,3 +489,79 @@
 .full-side .grow {
     flex: 1;
 }
+
+/* Cuentas por silla: one row of seat chips above the lines; scrolls sideways when the table is large. */
+.seat-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 14px 8px;
+    border-bottom: var(--hair) solid var(--line);
+}
+
+.seat-bar-label {
+    flex: none;
+    font-size: 12px;
+}
+
+.seat-bar-chips {
+    display: flex;
+    flex-wrap: nowrap;
+    gap: 6px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    min-width: 0;
+}
+
+.seat-chip {
+    flex: none;
+    min-width: 48px;
+    min-height: 40px;
+    padding: 0 12px;
+    font-size: 14px;
+    color: var(--text);
+    background: transparent;
+    border: var(--hair) solid var(--line-strong);
+    border-radius: 20px;
+}
+
+.seat-chip[aria-checked='true'] {
+    background: var(--text);
+    border-color: var(--text);
+    color: var(--on-text);
+}
+
+.seat-sheet-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
+    gap: 8px;
+    padding: 4px 0 8px;
+}
+
+/* Cuentas por silla: caption of each seat group inside "Nuevo". */
+.ticket-seat {
+    margin: 0;
+    padding: 6px 12px 0;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--muted-foreground, #6b7280);
+    text-transform: uppercase;
+    letter-spacing: 0.02em;
+}
+
+/* Four actions (stepper, Nota, Silla, Quitar) must fit the narrowest ticket column (280px). */
+.trow-edit-seat {
+    padding-left: 8px;
+}
+.trow-edit-seat .stepper-btn {
+    min-width: 40px;
+}
+.trow-edit-seat .stepper-n {
+    min-width: 32px;
+}
+.trow-edit-seat .row-link {
+    padding: 0 6px;
+}
+.trow-edit-seat .row-link svg {
+    display: none;
+}

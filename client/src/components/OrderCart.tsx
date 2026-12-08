@@ -1,10 +1,14 @@
 import { useState, useEffect, type ReactNode } from 'react';
-import { Plus, Minus, Trash2, Tag } from 'lucide-react';
+import { Plus, Minus, Trash2, Tag, ChevronDown, ChevronUp } from 'lucide-react';
 import { useConfirmDialog } from '../context/ConfirmContext';
 import { promotionsAPI } from '../services/api';
-import { AppSelect } from '@/ui';
+import {
+    AppSelect, Button, Checkbox, EmptyState, IconButton, Input, NumberInput, SegmentedControl, formatNumber,
+} from '@/ui';
 import type { MenuItem } from '../types';
 import { describePromotionSchedule, describePromotionValue, type PromotionRulesView } from '../utils/promotionRules';
+import { groupBySeat, type SeatTarget } from '../utils/seatAccounts';
+import { seatLabel } from '../utils/seatLabel';
 import './OrderCart.css';
 
 interface SelectedModifier {
@@ -21,6 +25,7 @@ interface CartItem {
     price: number;
     notes: string;
     modifiers: SelectedModifier[];
+    seat?: SeatTarget;
 }
 
 interface OrderCartProps {
@@ -42,6 +47,10 @@ interface OrderCartProps {
     hideHeader?: boolean;
     /** Acciones al pie del ticket, debajo del total (p. ej. Enviar a cocina / Cobrar). */
     footerActions?: ReactNode;
+    /** Cuentas por silla: agrupa por Mesa / Silla N y permite mover cada línea. */
+    seatMode?: boolean;
+    seatCount?: number;
+    onChangeLineSeat?: (lineId: string, seat: SeatTarget) => void;
 }
 
 export default function OrderCart({
@@ -60,8 +69,19 @@ export default function OrderCart({
     formatMoney,
     hideHeader = false,
     footerActions,
+    seatMode = false,
+    seatCount = 1,
+    onChangeLineSeat,
 }: OrderCartProps) {
     const { confirm } = useConfirmDialog();
+    // Descuento, promoción, subtotal e IVA se pliegan para dar más alto a la lista de productos (se recuerda la elección).
+    const [showDetails, setShowDetails] = useState<boolean>(() => {
+        try { return window.localStorage.getItem(CART_DETAILS_KEY) === 'open'; } catch { return false; }
+    });
+    const toggleDetails = () => setShowDetails((open) => {
+        try { window.localStorage.setItem(CART_DETAILS_KEY, open ? 'closed' : 'open'); } catch { /* sin almacenamiento */ }
+        return !open;
+    });
 
     const handleRemove = async (lineId: string) => {
         if (!(await confirm('¿Eliminar este producto del carrito?', { variant: 'warning' }))) return;
@@ -74,45 +94,15 @@ export default function OrderCart({
     const tipAmount = tipEnabled ? (subtotal - discountAmount) * (tipRate / 100) : 0;
     const total = subtotal - discountAmount + tax + tipAmount;
 
-    return (
-        <div className="order-cart">
-            {!hideHeader && (
-                <div className="cart-header">
-                    <h3>Orden Actual</h3>
-                    <span className="item-count">{cart.length} items</span>
-                </div>
-            )}
-
-            <div
-                className="cart-items-list"
-                role="region"
-                aria-label="Productos de la orden"
-                tabIndex={0}
-            >
-                {cart.length === 0 ? (
-                    <div className="empty-cart-message">
-                        <p>Sin productos</p>
-                        <small>Selecciona items del menú</small>
-                    </div>
-                ) : (
-                    cart.map(item => (
+    const renderLine = (item: CartItem) => (
                         <div key={item.lineId} className="cart-item-compact">
                             <div className="item-info">
                                 <div className="item-name-compact">{item.menuItem.name}</div>
                                 <div className="item-price-compact">{formatMoney(Number(item.price))}</div>
                                 {item.modifiers.length > 0 && (
-                                    <ul style={{ listStyle: 'none', margin: '4px 0 0', padding: 0, display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                                    <ul className="cart-item-modifiers">
                                         {item.modifiers.map(mod => (
-                                            <li
-                                                key={mod.id}
-                                                style={{
-                                                    display: 'flex',
-                                                    justifyContent: 'space-between',
-                                                    gap: '8px',
-                                                    fontSize: '0.78rem',
-                                                    color: 'var(--ui-text-muted)'
-                                                }}
-                                            >
+                                            <li key={mod.id}>
                                                 <span>+ {mod.name}</span>
                                                 {Number(mod.price) > 0 && (
                                                     <span>{formatMoney(Number(mod.price))}</span>
@@ -123,44 +113,88 @@ export default function OrderCart({
                                 )}
                             </div>
                             <div className="item-actions">
-                                <button
-                                    className="qty-btn-compact"
+                                <IconButton
+                                    icon={Minus}
+                                    label={`Quitar una unidad de ${item.menuItem.name}`}
+                                    tooltip="Quitar uno"
                                     onClick={() => onUpdateQuantity(item.lineId, -1)}
-                                >
-                                    <Minus size={14} />
-                                </button>
-                                <span className="qty-display">{item.quantity}</span>
-                                <button
-                                    className="qty-btn-compact"
+                                />
+                                <span className="qty-display">{formatNumber(item.quantity, 0)}</span>
+                                <IconButton
+                                    icon={Plus}
+                                    label={`Agregar una unidad de ${item.menuItem.name}`}
+                                    tooltip="Agregar uno"
                                     onClick={() => onUpdateQuantity(item.lineId, 1)}
-                                >
-                                    <Plus size={14} />
-                                </button>
-                                <button
-                                    className="remove-btn-compact"
+                                />
+                                <span className="item-actions__spacer" />
+                                <IconButton
+                                    icon={Trash2}
+                                    tone="danger"
+                                    label={`Eliminar ${item.menuItem.name}`}
+                                    tooltip="Eliminar"
                                     onClick={() => void handleRemove(item.lineId)}
-                                >
-                                    <Trash2 size={14} />
-                                </button>
+                                />
                             </div>
+                            {seatMode && onChangeLineSeat && (
+                                <select
+                                    className="cart-item-seat"
+                                    aria-label={`Cambiar silla de ${item.menuItem.name}`}
+                                    value={item.seat ?? ''}
+                                    onChange={(event) => onChangeLineSeat(item.lineId, event.target.value === '' ? null : Number(event.target.value))}
+                                >
+                                    <option value="">Mesa</option>
+                                    {Array.from({ length: seatCount }, (_, index) => index + 1).map((seat) => (
+                                        <option key={seat} value={seat}>{`Silla ${seat}`}</option>
+                                    ))}
+                                </select>
+                            )}
                             <div className="item-total-compact">
                                 {formatMoney(Number(item.price) * item.quantity)}
                             </div>
                         </div>
-                    ))
+    );
+
+    return (
+        <div className="order-cart">
+            {!hideHeader && (
+                <div className="cart-header">
+                    <h3>Orden Actual</h3>
+                    <span className="item-count">{formatNumber(cart.length, 0)} items</span>
+                </div>
+            )}
+
+            <div
+                className="cart-items-list"
+                role="region"
+                aria-label="Productos de la orden"
+                tabIndex={0}
+            >
+                {cart.length === 0 ? (
+                    <EmptyState title="Sin productos" description="Selecciona items del menú" />
+                ) : (
+                    seatMode
+                        ? groupBySeat(cart).map(group => (
+                            <section key={group.seat ?? 'mesa'} className="cart-seat-group" aria-label={seatLabel(group.seat) ?? 'Mesa'}>
+                                <h4 className="cart-seat-group__title">{seatLabel(group.seat) ?? 'Mesa'}</h4>
+                                {group.lines.map(renderLine)}
+                            </section>
+                        ))
+                        : cart.map(renderLine)
                 )}
             </div>
 
             <div className="cart-footer">
+                {showDetails && (
+                <div id="cart-details" className="cart-details">
                 <div className="discount-control">
-                    <label>Descuento %</label>
-                    <input
-                        type="number"
-                        min="0"
-                        max="100"
+                    <label htmlFor="cart-discount">Descuento</label>
+                    <NumberInput
+                        id="cart-discount"
+                        decimals={2}
+                        min={0}
+                        suffix="%"
                         value={discount}
-                        onChange={(e) => onDiscountChange(Math.min(100, Math.max(0, parseFloat(e.target.value) || 0)))}
-                        className="discount-input-compact"
+                        onChange={(value) => onDiscountChange(Math.min(100, Math.max(0, value ?? 0)))}
                     />
                 </div>
 
@@ -179,38 +213,51 @@ export default function OrderCart({
                     </div>
                     {discount > 0 && (
                         <div className="total-line discount-line">
-                            <span>Descuento ({discount}%):</span>
+                            <span>Descuento ({formatNumber(discount)}%):</span>
                             <span>-{formatMoney(discountAmount)}</span>
                         </div>
                     )}
                     <div className="total-line">
-                        <span>IVA ({taxRate}%):</span>
+                        <span>IVA ({formatNumber(taxRate)}%):</span>
                         <span>{formatMoney(tax)}</span>
                     </div>
                     {tipRate > 0 && onTipToggle && (
                         <div className="total-line tip-line">
-                            <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
-                                <input
-                                    type="checkbox"
-                                    checked={tipEnabled}
-                                    onChange={(e) => onTipToggle(e.target.checked)}
-                                    style={{ accentColor: 'var(--ui-primary)' }}
-                                />
-                                <span>Propina ({tipRate}%):</span>
-                            </label>
+                            <Checkbox
+                                checked={tipEnabled}
+                                onChange={(e) => onTipToggle(e.target.checked)}
+                                label={`Propina (${formatNumber(tipRate)}%):`}
+                            />
                             <span>{formatMoney(tipAmount)}</span>
                         </div>
                     )}
-                    <div className="total-line total-final">
-                        <span>TOTAL:</span>
-                        <span>{formatMoney(total)}</span>
-                    </div>
+                </div>
+                </div>
+                )}
+                <div className={`total-line total-final${showDetails ? ' has-details' : ''}`}>
+                    <span className="total-final__label">
+                        TOTAL:
+                        <button
+                            type="button"
+                            className="cart-details-toggle"
+                            aria-expanded={showDetails}
+                            aria-controls="cart-details"
+                            onClick={toggleDetails}
+                        >
+                            {showDetails ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronUp size={14} aria-hidden="true" />}
+                            {showDetails ? 'Ocultar detalle' : 'Ver detalle'}
+                            {!showDetails && discount > 0 && <span className="cart-details-toggle__badge">-{formatNumber(discount)}%</span>}
+                        </button>
+                    </span>
+                    <span>{formatMoney(total)}</span>
                 </div>
                 {footerActions}
             </div>
         </div>
     );
 }
+
+const CART_DETAILS_KEY = 'pos.cart.details';
 
 interface PromotionListEntry extends PromotionRulesView {
     id: number;
@@ -267,54 +314,61 @@ function PromotionSelector({ onApply, formatMoney, branchId }: { onApply?: (code
     return (
         <div className="promo-selector">
             <div className="promo-selector-header">
-                <Tag size={14} />
+                <Tag size={14} aria-hidden="true" />
                 <span>Promoción</span>
-                <div className="promo-mode-toggle">
-                    <button type="button" className={mode === 'select' ? 'active' : ''} onClick={() => setMode('select')}>Lista</button>
-                    <button type="button" className={mode === 'manual' ? 'active' : ''} onClick={() => setMode('manual')}>Código</button>
-                </div>
+                <SegmentedControl<'select' | 'manual'>
+                    ariaLabel="Forma de elegir la promoción"
+                    size="sm"
+                    value={mode}
+                    onChange={setMode}
+                    options={[
+                        { value: 'select', label: 'Lista' },
+                        { value: 'manual', label: 'Código' },
+                    ]}
+                />
             </div>
 
             {loadError && (
-                <div style={{ fontSize: '0.78rem', color: 'var(--ui-danger, #ef4444)', margin: '4px 0' }}>
+                <p className="promo-note promo-note--error" role="alert">
                     No se pudieron cargar las promociones. Usa un código manual.
-                </div>
+                </p>
             )}
             {!loadError && !loading && promos.length === 0 && (
-                <div style={{ fontSize: '0.78rem', color: 'var(--ui-text-muted)', margin: '4px 0' }}>
+                <p className="promo-note">
                     No hay promociones activas disponibles.
-                </div>
+                </p>
             )}
 
-            {mode === 'select' ? (
-                <AppSelect
-                    inputId="cart-promo-select"
-                    aria-label="Promoción"
-                    value={selected || null}
-                    onChange={(option) => setSelected(option || '')}
-                    options={promoOptions}
-                    placeholder={loading ? 'Cargando promociones...' : 'Seleccionar promoción...'}
-                    isDisabled={loading || loadError || promos.length === 0}
-                />
-            ) : (
-                <input
-                    type="text"
-                    className="promo-manual-input"
-                    placeholder="Ingresar código..."
-                    value={manualCode}
-                    onChange={e => setManualCode(e.target.value.toUpperCase())}
-                    onKeyDown={e => { if (e.key === 'Enter') handleApply(); }}
-                />
-            )}
+            <div className="promo-selector-row">
+                {mode === 'select' ? (
+                    <AppSelect
+                        inputId="cart-promo-select"
+                        aria-label="Promoción"
+                        value={selected || null}
+                        onChange={(option) => setSelected(option || '')}
+                        options={promoOptions}
+                        placeholder={loading ? 'Cargando promociones...' : 'Seleccionar promoción...'}
+                        isDisabled={loading || loadError || promos.length === 0}
+                    />
+                ) : (
+                    <Input
+                        aria-label="Código de promoción"
+                        className="promo-manual-input"
+                        placeholder="Ingresar código..."
+                        value={manualCode}
+                        onChange={e => setManualCode(e.target.value.toUpperCase())}
+                        onKeyDown={e => { if (e.key === 'Enter') handleApply(); }}
+                    />
+                )}
 
-            <button
-                type="button"
-                className="promo-apply-btn"
-                onClick={handleApply}
-                disabled={mode === 'select' ? !selected : !manualCode}
-            >
-                Aplicar
-            </button>
+                <Button
+                    type="button"
+                    onClick={handleApply}
+                    disabled={mode === 'select' ? !selected : !manualCode}
+                >
+                    Aplicar
+                </Button>
+            </div>
         </div>
     );
 }

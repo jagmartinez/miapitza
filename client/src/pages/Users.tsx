@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { usersAPI, branchesAPI, companiesAPI, rolesAPI } from '../services/api';
-import { Users as UsersIcon, Plus, Edit2, UserX, UserCheck, Lock, Search } from 'lucide-react';
+import { Users as UsersIcon, Plus, Pencil, Power, Lock, Search } from 'lucide-react';
 import type { User, Branch, Company, UserAccountType } from '../types';
 
 interface UserSavePayload {
@@ -23,11 +23,21 @@ import { useAppToast } from '../context/ToastContext';
 import { hasAnyRole } from '../utils/authz';
 import { createLatestRequestGuard } from '../utils/latestRequest';
 import styles from './catalog.module.css';
+import userStyles from './Users.module.css';
 import {
     AppSelect, Badge, Button, Checkbox, DataTable, EmptyState, Field, FormGrid, FormSection, FullScreenModal, IconButton, Input,
-    LoadErrorState, PageContent, PageHeader, SegmentedControl, TableToolbar, type Column,
+    LoadErrorState, PageContent, PageHeader, TableToolbar, Tabs, type Column,
 } from '@/ui';
 import { getApiErrorMessage } from '../utils/apiError';
+import { usePagedQuery } from '../hooks/usePagedQuery';
+import { fetchUsersPage } from '../services/adminPaged';
+
+/**
+ * Color por defecto que muestra el selector nativo cuando el usuario aún no tiene color.
+ * Es un dato de usuario (se guarda como hex en su perfil), no un color de tema: el
+ * `<input type="color">` solo acepta hex, por eso no puede ser un token var(--ui-*).
+ */
+const DEFAULT_USER_COLOR = '#6B7280';
 
 function toApiPayload(payload: UserSavePayload): Record<string, unknown> {
     return payload as unknown as Record<string, unknown>;
@@ -40,7 +50,6 @@ export default function Users() {
     const isSuperAdmin = hasAnyRole(currentUser, ['SUPERADMIN']);
     const canManageUserStatus = hasAnyRole(currentUser, ['SUPERADMIN', 'ADMIN']);
 
-    const [users, setUsers] = useState<User[]>([]);
     const [branches, setBranches] = useState<Branch[]>([]);
     const [companies, setCompanies] = useState<Company[]>([]);
     const [availableRoles, setAvailableRoles] = useState<{ id: number; name: string }[]>([]);
@@ -50,9 +59,19 @@ export default function Users() {
     const loadRequestGuard = useRef(createLatestRequestGuard());
 
     // Filter States
-    const [searchQuery, setSearchQuery] = useState('');
     const [roleFilter, setRoleFilter] = useState<string>('all');
     const [statusFilter, setStatusFilter] = useState<'all' | 'ACTIVE' | 'INACTIVE'>('all');
+    // Empresa cuyo listado se consulta (solo SUPERADMIN); '' = empresa activa por defecto.
+    const [listCompanyId, setListCompanyId] = useState('');
+    const usersList = usePagedQuery<User>(fetchUsersPage, {
+        filters: {
+            role: roleFilter === 'all' ? '' : roleFilter,
+            status: statusFilter === 'all' ? '' : statusFilter,
+            companyId: isSuperAdmin ? listCompanyId : '',
+        },
+    });
+    const users = usersList.items;
+    const statusCounts = (usersList.extra?.counts ?? {}) as Partial<Record<'all' | 'ACTIVE' | 'INACTIVE', number>>;
 
     // Sidebar State
     const [isSidebarOpen, setIsSidebarOpen] = useState(false);
@@ -99,13 +118,12 @@ export default function Users() {
         try {
             lastRequestedCompanyId.current = companyId;
             if (isInitial) setLoading(true);
-            const [usersRes, branchesRes, rolesRes] = await Promise.all([
-                usersAPI.getAll(isSuperAdmin ? { companyId } : undefined),
+            if (isSuperAdmin) setListCompanyId(companyId ?? '');
+            const [branchesRes, rolesRes] = await Promise.all([
                 branchesAPI.getAll(isSuperAdmin ? { companyId } : undefined),
                 rolesAPI.getAll(isSuperAdmin ? { companyId } : undefined)
             ]);
             if (!loadRequestGuard.current.isCurrent(requestId)) return;
-            setUsers(usersRes.data.data);
             setBranches(branchesRes.data.data);
             setAvailableRoles(rolesRes.data.data || []);
 
@@ -118,7 +136,7 @@ export default function Users() {
         } catch (error) {
             if (!loadRequestGuard.current.isCurrent(requestId)) return;
             console.error('Error loading data:', error);
-            setLoadError(getApiErrorMessage(error, 'No se pudieron cargar los usuarios y sus catálogos (la consulta y las acciones quedan bloqueadas hasta reintentar)'));
+            setLoadError(getApiErrorMessage(error, 'No se pudieron cargar los catálogos de usuarios (la consulta y las acciones quedan bloqueadas hasta reintentar)'));
         } finally {
             if (loadRequestGuard.current.isCurrent(requestId)) setLoading(false);
         }
@@ -257,6 +275,7 @@ export default function Users() {
 
             setIsSidebarOpen(false);
             loadData(formData.companyId);
+            usersList.reload();
         } catch (error: unknown) {
             console.error('Error saving user:', error);
             const msg = typeof error === 'object' && error !== null && 'response' in error
@@ -280,6 +299,7 @@ export default function Users() {
         try {
             await usersAPI.update(targetUser.id, { status: activating ? 'ACTIVE' : 'INACTIVE' });
             loadData(formData.companyId);
+            usersList.reload();
         } catch (error: unknown) {
             console.error('Error changing user status:', error);
             const msg = typeof error === 'object' && error !== null && 'response' in error
@@ -288,34 +308,6 @@ export default function Users() {
             showError(msg || `No se pudo ${verb} el usuario`);
         }
     };
-
-    // Filter users based on search and filters
-    const filteredUsers = users.filter(user => {
-        // Search filter
-        if (searchQuery) {
-            const query = searchQuery.toLowerCase();
-            const matchesSearch =
-                user.name?.toLowerCase().includes(query) ||
-                user.username?.toLowerCase().includes(query) ||
-                user.email?.toLowerCase().includes(query);
-            if (!matchesSearch) return false;
-        }
-
-        // Role filter (check all roles)
-        if (roleFilter !== 'all') {
-            const userRoleNames = user.userRoles
-                ? user.userRoles.map(ur => ur.role.name)
-                : [user.role?.name];
-            if (!userRoleNames.includes(roleFilter)) return false;
-        }
-
-        // Status filter
-        if (statusFilter !== 'all' && user.status !== statusFilter) {
-            return false;
-        }
-
-        return true;
-    });
 
     const roleNamesOf = (u: User) => (u.userRoles ? u.userRoles.map(ur => ur.role.name) : [u.role?.name || '']).filter(Boolean);
 
@@ -369,19 +361,23 @@ export default function Users() {
         {
             key: 'status',
             header: 'Estado',
+            type: 'status',
             render: (u) => <Badge tone={u.status === 'ACTIVE' ? 'success' : 'neutral'} dot>{u.status === 'ACTIVE' ? 'Activo' : 'Inactivo'}</Badge>
         },
         {
             key: 'actions',
             header: 'Acciones',
             type: 'actions',
+            width: '100px',
             render: (u) => (
                 <div className={styles.rowActions}>
-                    <IconButton size="sm" icon={Edit2} label={`Editar ${u.name}`} onClick={() => handleOpenSidebar(u)} />
+                    <IconButton size="sm" icon={Pencil} tooltip="Editar" label={`Editar ${u.name}`} onClick={() => handleOpenSidebar(u)} />
                     {canManageUserStatus && (
                         <IconButton
                             size="sm"
-                            icon={u.status === 'ACTIVE' ? UserX : UserCheck}
+                            icon={Power}
+                            tone={u.status === 'ACTIVE' ? 'danger' : 'primary'}
+                            tooltip={u.status === 'ACTIVE' ? 'Desactivar' : 'Activar'}
                             label={u.status === 'ACTIVE' ? `Inhabilitar ${u.name} sin borrar historial` : `Reactivar ${u.name}`}
                             onClick={() => handleStatusChange(u)}
                         />
@@ -405,7 +401,7 @@ export default function Users() {
         <PageContent>
             <PageHeader
                 title="Usuarios"
-                description={`${users.filter((u) => u.status === 'ACTIVE').length} activos · ${users.length} registrados`}
+                description="Cuentas de acceso, roles y sucursales permitidas"
                 actions={(
                     <Button variant="primary" icon={Plus} onClick={() => handleOpenSidebar()} disabled={Boolean(loadError)}>
                         Nuevo usuario
@@ -419,13 +415,23 @@ export default function Users() {
                     onRetry={() => { void loadData(lastRequestedCompanyId.current, true); }}
                 />
             ) : (
+                <>
+                <Tabs
+                    ariaLabel="Filtrar usuarios por estado"
+                    active={statusFilter}
+                    onChange={(id) => setStatusFilter(id as typeof statusFilter)}
+                    tabs={statusOptions.map((o) => ({
+                        id: o.value,
+                        label: o.label,
+                        badge: statusCounts[o.value],
+                    }))}
+                />
                 <DataTable<User>
                     ariaLabel="Listado de usuarios"
-                    rows={filteredUsers}
+                    {...usersList.tableProps}
+                    loading={usersList.tableProps.loading || (loading && users.length === 0)}
                     rowKey={(u) => u.id}
                     columns={columns}
-                    loading={loading && users.length === 0}
-                    resetKey={`${searchQuery}|${roleFilter}|${statusFilter}`}
                     onRowClick={(u) => handleOpenSidebar(u)}
                     empty={(
                         <EmptyState
@@ -441,14 +447,14 @@ export default function Users() {
                                 aria-label="Buscar usuarios"
                                 placeholder="Buscar por nombre, usuario o email"
                                 prefix={<Search size={14} aria-hidden="true" />}
-                                value={searchQuery}
-                                onChange={(e) => setSearchQuery(e.target.value)}
+                                value={usersList.search}
+                                onChange={(e) => usersList.setSearch(e.target.value)}
                             />
                             <AppSelect isClearable={false} aria-label="Filtrar por rol" options={roleOptions} value={roleFilter} onChange={(v) => { if (v) setRoleFilter(String(v)); }} placeholder="Filtrar por rol" />
-                            <SegmentedControl ariaLabel="Estado" options={statusOptions} value={statusFilter} onChange={setStatusFilter} />
                         </TableToolbar>
                     )}
                 />
+                </>
             )}
 
             <FullScreenModal
@@ -566,9 +572,8 @@ export default function Users() {
                                             <input
                                                 id="user-color"
                                                 type="color"
-                                                className={styles.colorInput}
-                                                style={{ width: 56 }}
-                                                value={formData.color || '#6B7280'}
+                                                className={userStyles.colorSwatch}
+                                                value={formData.color || DEFAULT_USER_COLOR}
                                                 onChange={e => setFormData({ ...formData, color: e.target.value })}
                                             />
                                             {formData.color && (

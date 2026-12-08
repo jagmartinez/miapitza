@@ -1,5 +1,5 @@
 import { Outlet, useNavigate, useLocation } from 'react-router-dom';
-import { useMemo, useState } from 'react';
+import { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import { LogOut } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
 import { useLanguage } from '../hooks/useLanguage';
@@ -10,10 +10,37 @@ import LanguageSelector from './LanguageSelector';
 import NetworkStatus from './NetworkStatus';
 import MobileBottomNav from './MobileBottomNav';
 import SyncStatus from './SyncStatus';
-import '../components/SyncStatus.css';
 import { AppShell, IconButton, Topbar } from '@/ui';
 import { NAV_GROUPS, activeNavId, visibleNav } from '../navigation/navConfig';
 import { getUserAccentColor } from '../utils/authz';
+import './Layout.css';
+
+/** Permite a una página ocultar el riel de navegación mientras lo necesite (p. ej. Mesas en vista Plano). */
+const ShellNavContext = createContext<(hidden: boolean) => void>(() => undefined);
+
+/** Oculta el riel lateral mientras `hidden` sea true; se restaura al cambiar a false o al desmontar la página.
+ *  La barra superior sigue visible y su botón de menú abre la navegación en un panel. */
+// eslint-disable-next-line react-refresh/only-export-components
+export function useHideShellNav(hidden: boolean) {
+    const setNavHidden = useContext(ShellNavContext);
+    useEffect(() => {
+        setNavHidden(hidden);
+        return () => setNavHidden(false);
+    }, [hidden, setNavHidden]);
+}
+
+/** Permite a una página quitar todo el marco (riel y barra superior), como el KDS. */
+const ShellBareContext = createContext<(bare: boolean) => void>(() => undefined);
+
+/** Quita riel y barra superior mientras `bare` sea true (p. ej. Mesas en pantalla completa); se restaura al desmontar. */
+// eslint-disable-next-line react-refresh/only-export-components
+export function useBareShell(bare: boolean) {
+    const setBare = useContext(ShellBareContext);
+    useEffect(() => {
+        setBare(bare);
+        return () => setBare(false);
+    }, [bare, setBare]);
+}
 
 const COLLAPSED_KEY = 'ui.nav.collapsed';
 
@@ -28,6 +55,9 @@ export default function Layout() {
     const [collapsed, setCollapsed] = useState(() => {
         try { return localStorage.getItem(COLLAPSED_KEY) !== 'false'; } catch { return true; }
     });
+
+    const [navHidden, setNavHidden] = useState(false);
+    const [pageBare, setPageBare] = useState(false);
 
     const nav = useMemo(() => visibleNav(NAV_GROUPS, user), [user]);
     const currentGroup = useMemo(() => {
@@ -53,17 +83,22 @@ export default function Layout() {
 
     return (
         <ConfirmProvider>
+            <ShellNavContext.Provider value={setNavHidden}>
+            <ShellBareContext.Provider value={setPageBare}>
+            <div className="app-layout" data-nav-hidden={navHidden ? 'true' : undefined} data-page-bare={pageBare ? 'true' : undefined}>
             <AppShell
                 nav={nav}
                 collapsed={collapsed}
                 onToggleCollapsed={toggleCollapsed}
                 bare={isTableWorkspace}
-                footer={logoutButton}
                 topbar={
                     <Topbar
                         nav={nav}
                         breadcrumb={currentGroup && currentItem ? [currentGroup.label, currentItem.label] : undefined}
                         userName={user?.name}
+                        userDetail={user?.username ? `@${user.username}` : undefined}
+                        onLogout={handleLogout}
+                        logoutLabel={t('common.logout')}
                         accentColor={getUserAccentColor(user)}
                         controls={
                             <>
@@ -81,7 +116,11 @@ export default function Layout() {
                 </ErrorBoundary>
                 <SyncStatus />
             </AppShell>
-            <MobileBottomNav nav={nav} footer={logoutButton} />
+            </div>
+            </ShellBareContext.Provider>
+            </ShellNavContext.Provider>
+            {/* En pantalla completa (Mesas en tablet) tampoco hay barra inferior, como el KDS. */}
+            {!pageBare && <MobileBottomNav nav={nav} footer={logoutButton} />}
         </ConfirmProvider>
     );
 }

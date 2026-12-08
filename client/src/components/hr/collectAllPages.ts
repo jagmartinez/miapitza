@@ -9,9 +9,11 @@ interface PageResult<T> {
 }
 
 /**
- * Loads every server page before applying client-side table pagination.
- * This keeps tab counts, searches and page totals authoritative even when an
- * endpoint caps individual requests at 100 records.
+ * Loads every server page of an HR list.
+ *
+ * Use it ONLY when a calculation needs the complete set (payroll KPIs, form catalogs such as
+ * payroll rules/periods, exports). Visible tables must page on the server with `usePagedQuery`
+ * + `DataTable` pagination mode 'server' instead of collecting everything and paging in memory.
  */
 export async function collectAllPages<T>(
   loadPage: (page: number) => Promise<PageResult<T>>

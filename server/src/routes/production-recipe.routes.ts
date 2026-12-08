@@ -13,6 +13,7 @@ router.use(authMiddleware);
 const MANAGE = Array.from(new Set([...MENU_MANAGEMENT, ...INVENTORY]));
 
 router.get('/', ProductionRecipeController.getAll);
+router.get('/alerts', ProductionRecipeController.getCostAlerts);
 router.get('/product/:productId', ProductionRecipeController.getByProduct);
 router.post('/preview-cost', requireRole(...MANAGE), ProductionRecipeController.previewCost);
 router.get('/:id', validate(s.idParam), ProductionRecipeController.getById);

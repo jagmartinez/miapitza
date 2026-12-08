@@ -38,7 +38,7 @@ describe('Phase 4 workforce UI safety contract', () => {
   it('presents attendance and leave as table-first administrative workspaces', () => {
     expect(attendance).toContain('<DataTable');
     expect(attendance).toContain("['INCIDENTS', 'Incidencias'");
-    expect(attendance).toContain('Revisar y decidir');
+    expect(attendance).toContain('tooltip="Revisar"');
     expect(attendance).not.toContain('hr-summary-grid');
     expect(leave).toContain('<DataTable');
     expect(leave).toContain("['BALANCES', 'Saldos'");
@@ -54,9 +54,11 @@ describe('Phase 4 workforce UI safety contract', () => {
     expect(leave).toContain('<AppSelect');
   });
 
-  it('loads every authoritative server page and exposes accessible tabs and column headers', () => {
+  it('pages, filters and counts on the server and exposes accessible tabs and column headers', () => {
     [attendance, leave].forEach((source) => {
-      expect(source).toContain('collectAllPages');
+      expect(source).not.toContain('collectAllPages');
+      expect(source).toContain('usePagedQuery');
+      expect(source).toContain('useHrCounts');
       expect(source).toContain('<Tabs');
       expect(source).toContain('role="tabpanel"');
       expect(source).toContain('columns={[');

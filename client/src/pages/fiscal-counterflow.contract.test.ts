@@ -64,7 +64,9 @@ describe('fiscal counterflow UI contracts', () => {
         expect(orders).toContain('!order.preInvoicedAt');
         expect(orders).toContain('const isWaiterWithoutAdministrativeRole = userRoleNames.includes');
         expect(orders).toContain('order.items.some((item) => item.sentAt != null)');
-        expect(orders).toContain("order.invoiceNumber ? 'Descargar Factura' : 'Emitir Factura Original'");
+        expect(orders).toContain("order.invoiceNumber ? 'Descargar PDF' : 'Emitir Factura Original'");
+        expect(orders).toContain('const handlePrintTicket');
+        expect(orders).toContain('invoicesAPI.getData(order.id)');
         expect(orders).toContain(': await invoicesAPI.issue(order.id)');
     });
 });

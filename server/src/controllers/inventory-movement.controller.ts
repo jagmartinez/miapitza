@@ -2,6 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import { InventoryMovementService, CountSheetOpenError } from '../services/inventory-movement.service';
 import { WarehouseService } from '../services/warehouse.service';
 import { getErrorMessage } from '../utils/error';
+import { buildPagination, parsePagination, sendPaged } from '../utils/pagination';
 import { resolveBranchScope, assertBranchAccess, BranchScopeError } from '../utils/branch-scope';
 
 export class InventoryMovementController {
@@ -38,12 +39,17 @@ export class InventoryMovementController {
                 filters.endDate = new Date(req.query.endDate as string);
             }
 
-            if (req.query.page) {
-                filters.page = parseInt(req.query.page as string);
-            }
-
-            if (req.query.limit) {
-                filters.limit = parseInt(req.query.limit as string);
+            // Opt-in: con page/limit/pageSize se agrega `pagination` (total) como hermano de `data`.
+            // Mismos topes de siempre: 100 por defecto, 500 máximo.
+            const pg = parsePagination(req.query as Record<string, unknown>, { defaultLimit: 100, maxLimit: 500 });
+            if (pg) {
+                filters.page = pg.page;
+                filters.limit = pg.limit;
+                const [items, total] = await Promise.all([
+                    InventoryMovementService.getAll(companyId, filters),
+                    InventoryMovementService.countAll(companyId, filters),
+                ]);
+                return sendPaged(res, items, buildPagination(pg.page, pg.limit, total));
             }
 
             const movements = await InventoryMovementService.getAll(companyId, filters);
@@ -85,6 +91,12 @@ export class InventoryMovementController {
 
             const requested = req.query.branchId ? parseInt(req.query.branchId as string) : undefined;
             const branchId = resolveBranchScope(req.user!, requested);
+
+            const pg = parsePagination(req.query as Record<string, unknown>, { defaultLimit: 50, maxLimit: 500 });
+            if (pg) {
+                const { items, total } = await InventoryMovementService.getKardexPaged(productId, companyId, pg, warehouseId, branchId);
+                return sendPaged(res, items, buildPagination(pg.page, pg.limit, total));
+            }
 
             const kardex = await InventoryMovementService.getKardex(productId, companyId, warehouseId, branchId);
             res.json({

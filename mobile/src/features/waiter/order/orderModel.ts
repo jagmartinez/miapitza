@@ -143,6 +143,10 @@ export interface ServerLine {
     sentAt?: string | null;
     /** Kitchen send this line went out in (groups the full ticket); null on older orders. */
     kitchenBatchId?: number | null;
+    /** Cuentas por silla: null = the table. */
+    seat?: number | null;
+    /** Table the line came from when it was moved or joined from another one. */
+    originTableId?: number | null;
 }
 
 export function lineState(item: Json): LineState {
@@ -170,6 +174,8 @@ export function normalizeServerLines(order: unknown): ServerLine[] {
             finishedAt: i.finishedAt ?? null,
             sentAt: i.sentAt ?? null,
             kitchenBatchId: typeof i.kitchenBatchId === 'number' ? i.kitchenBatchId : null,
+            seat: typeof i.seat === 'number' ? i.seat : null,
+            originTableId: typeof i.originTableId === 'number' ? i.originTableId : null,
         }));
 }
 

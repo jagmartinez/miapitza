@@ -213,6 +213,68 @@ export class ProductionOrderService {
         });
     }
 
+    /**
+     * Listado paginado (opt-in con page/limit). Búsqueda por código, nombre o SKU del producto;
+     * filtros de estado, producto, receta, almacén, sucursal y rango de fechas (campo `date`).
+     * `counts` cuenta por estado con los mismos filtros salvo el estado (badges de pestañas).
+     */
+    static async listPaged(
+        companyId: number,
+        filters: {
+            branchId?: number;
+            status?: string;
+            productId?: number;
+            recipeId?: number;
+            warehouseId?: number;
+            search?: string;
+            dateFrom?: Date;
+            dateTo?: Date;
+        },
+        page: { skip: number; take: number }
+    ) {
+        const base: Prisma.ProductionOrderWhereInput = { companyId };
+        if (filters.branchId) base.branchId = filters.branchId;
+        if (filters.productId) base.productId = filters.productId;
+        if (filters.recipeId) base.recipeId = filters.recipeId;
+        if (filters.warehouseId) base.warehouseId = filters.warehouseId;
+        const search = filters.search?.trim().slice(0, 100);
+        if (search) {
+            base.OR = [
+                { code: { contains: search } },
+                { product: { name: { contains: search } } },
+                { product: { sku: { contains: search } } }
+            ];
+        }
+        if (filters.dateFrom || filters.dateTo) {
+            base.date = {
+                ...(filters.dateFrom ? { gte: filters.dateFrom } : {}),
+                ...(filters.dateTo ? { lte: filters.dateTo } : {})
+            };
+        }
+        const where: Prisma.ProductionOrderWhereInput = filters.status
+            ? { ...base, status: filters.status as Prisma.EnumProductionOrderStatusFilter['equals'] }
+            : base;
+
+        const [items, total, grouped] = await Promise.all([
+            prisma.productionOrder.findMany({
+                where,
+                include: this.orderInclude(),
+                orderBy: [{ date: 'desc' }, { id: 'desc' }],
+                skip: page.skip,
+                take: page.take
+            }),
+            prisma.productionOrder.count({ where }),
+            prisma.productionOrder.groupBy({ by: ['status'], where: base, _count: { _all: true } })
+        ]);
+
+        const counts: Record<string, number> = { all: 0, DRAFT: 0, PENDING: 0, IN_PROGRESS: 0, FINISHED: 0, CANCELLED: 0 };
+        for (const row of grouped) {
+            counts[row.status] = row._count._all;
+            counts.all += row._count._all;
+        }
+        return { items, total, counts };
+    }
+
     static async getById(id: number, companyId: number) {
         const order = await prisma.productionOrder.findFirst({
             where: { id, companyId },

@@ -35,7 +35,7 @@ function fakeRealtime() {
     };
 }
 
-function setup(over: { branchName?: string | null; queue?: () => Promise<KitchenBatch[]>; recent?: KitchenBatch[]; canManage?: boolean; start?: () => Promise<void>; undoMs?: number } = {}) {
+function setup(over: { branchName?: string | null; queue?: () => Promise<KitchenBatch[]>; recent?: KitchenBatch[]; canManage?: boolean; start?: () => Promise<void>; undoMs?: number; sessionReady?: boolean } = {}) {
     const api = {
         queue: vi.fn(over.queue ?? (async () => [mk(1), mk(2)])),
         config: vi.fn(async () => ({ warningMinutes: 5, urgentMinutes: 10 })),
@@ -45,7 +45,7 @@ function setup(over: { branchName?: string | null; queue?: () => Promise<Kitchen
         release: vi.fn(async () => {}),
     };
     const realtime = fakeRealtime();
-    const utils = render(<KitchenBoard api={api as never} realtime={realtime} canManage={over.canManage ?? true} branchName={over.branchName} connection="online" undoMs={over.undoMs ?? 60_000} />);
+    const utils = render(<KitchenBoard api={api as never} realtime={realtime} canManage={over.canManage ?? true} branchName={over.branchName} connection="online" undoMs={over.undoMs ?? 60_000} sessionReady={over.sessionReady} />);
     return { api, realtime, ...utils };
 }
 
@@ -221,5 +221,12 @@ describe('KitchenBoard', () => {
         setup();
         await screen.findByText('M1');
         expect(screen.getByTestId('kitchen-toasts')).toBeInTheDocument();
+    });
+
+    it('cuentas por silla: labels the seats of joined tables with the number the server sends, "Otra mesa" without it', async () => {
+        const line = (id: number, originTableId: number, originTableNumber?: string | null) => ({ id, quantity: 1, sentAt: new Date().toISOString(), menuItem: { name: 'Taco' }, seat: 1, originTableId, originTableNumber });
+        setup({ queue: async () => [mk(1, { tableId: 4, items: [line(10, 7, '7'), line(11, 9, null), line(12, 12)] })] });
+        expect(await screen.findByText('7 · Silla 1')).toBeInTheDocument();
+        expect(screen.getAllByText('Otra mesa · Silla 1')).toHaveLength(2);
     });
 });

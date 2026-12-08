@@ -100,6 +100,14 @@ type KitchenBatchOrderRow = Prisma.KitchenBatchGetPayload<{
     include: typeof kitchenBatchOrderInclude;
 }>;
 
+/** Error de cambio de silla con su código HTTP (400, 404 o 409). */
+export class SeatChangeError extends Error {
+    constructor(message: string, readonly statusCode: number) {
+        super(message);
+        this.name = 'SeatChangeError';
+    }
+}
+
 export class OrderService {
     private static assertMenuItemSellable(menuItem: {
         name: string;
@@ -317,7 +325,49 @@ export class OrderService {
         return 'SENT_TO_KITCHEN' as const;
     }
 
-    private static withPersistentKitchenBatch(batch: KitchenBatchOrderRow) {
+    /**
+     * Cuentas por silla: cocina (COCINA/CHEF) no puede leer /tables, así que cada
+     * línea de la tanda lleva el número de su mesa de origen (`originTableNumber`).
+     * Una sola consulta por respuesta, sin importar cuántas tandas o líneas haya;
+     * dentro de una transacción se pasa el cliente `tx`.
+     */
+    private static async kitchenBatchPayloads(
+        db: Pick<Prisma.TransactionClient, 'table'>,
+        companyId: number,
+        batches: KitchenBatchOrderRow[],
+    ) {
+        // A line of the order's own table carries no origin number (as the printed ticket): only another table is named.
+        const foreignOf = (batch: KitchenBatchOrderRow, id: number | null | undefined): id is number =>
+            typeof id === 'number' && id !== batch.order?.tableId;
+        const originIds = Array.from(new Set(batches.flatMap((batch) => batch.items
+            .map((item) => item.originTableId)
+            .filter((id): id is number => foreignOf(batch, id)))));
+        const tables = originIds.length === 0 ? [] : await db.table.findMany({
+            where: { id: { in: originIds }, companyId },
+            select: { id: true, number: true },
+        });
+        const originNumbers = new Map(tables.map((table) => [table.id, table.number?.trim() || null]));
+        return batches.map((batch) => this.withPersistentKitchenBatch(batch, batch.items.map((item) => ({
+            ...item,
+            originTableNumber: foreignOf(batch, item.originTableId)
+                ? originNumbers.get(item.originTableId) ?? null
+                : null,
+        }))));
+    }
+
+    private static async kitchenBatchPayload(
+        db: Pick<Prisma.TransactionClient, 'table'>,
+        companyId: number,
+        batch: KitchenBatchOrderRow,
+    ) {
+        const [payload] = await this.kitchenBatchPayloads(db, companyId, [batch]);
+        return payload;
+    }
+
+    private static withPersistentKitchenBatch<I extends KitchenBatchOrderRow['items'][number]>(
+        batch: KitchenBatchOrderRow,
+        items: I[],
+    ) {
         return this.withTimeline({
             ...batch.order,
             status: this.kitchenBatchOrderStatus(batch.status),
@@ -328,7 +378,7 @@ export class OrderService {
             kitchenStartedAt: batch.startedAt,
             kitchenReleasedAt: batch.releasedAt,
             kitchenReadyAt: batch.readyAt,
-            items: batch.items,
+            items,
         });
     }
 
@@ -490,12 +540,20 @@ export class OrderService {
         invoicedEndDate?: Date;
         invoicedOnly?: boolean;
         search?: string;
+        /** Varios estados operativos (CSV en la query `statuses`). */
+        statuses?: Array<'OPEN' | 'SENT_TO_KITCHEN' | 'IN_PREPARATION' | 'READY' | 'DELIVERED' | 'CANCELLED'>;
+        /** Solo cuentas abiertas que retienen la mesa (estado operativo o entregado, no pagadas). */
+        openAccount?: boolean;
         page?: number;
         limit?: number;
     }) {
         const where: Prisma.OrderWhereInput = { companyId };
+        const and: Prisma.OrderWhereInput[] = [];
         const searchWhere = this.buildOrderSearchWhere(filters?.search);
-        if (searchWhere) where.AND = [searchWhere];
+        if (searchWhere) and.push(searchWhere);
+        if (filters?.statuses) and.push({ status: { in: filters.statuses } });
+        if (filters?.openAccount) and.push(tableOpenAccountWhere());
+        if (and.length) where.AND = and;
 
         if (filters?.branchId) {
             where.branchId = filters.branchId;
@@ -756,6 +814,8 @@ export class OrderService {
             price: number;
             notes?: string;
             modifierIds?: number[];
+            /** Cuentas por silla: null/undefined = de la mesa. */
+            seat?: number | null;
         }>;
     }) {
         if (!Number.isInteger(data.branchId) || data.branchId <= 0) throw new Error('Sucursal inválida');
@@ -763,6 +823,7 @@ export class OrderService {
         const guests = data.guests === undefined || data.guests === null ? undefined : this.assertGuests(data.guests);
         for (const item of data.items || []) {
             if (!Number.isInteger(item.quantity) || item.quantity <= 0) throw new Error('La cantidad debe ser un entero mayor a 0');
+            this.assertSeat(item.seat);
         }
         // Table -> Order lock order; replayed whole on deadlock/lock-wait.
         return await transactionWithP2034Retry(async (tx) => {
@@ -853,6 +914,7 @@ export class OrderService {
                                     price: unitPrice,
                                     subtotal: subtotal,
                                     notes: item.notes || '',
+                                    seat: this.assertSeat(item.seat),
                                     modifiers: { create: modifiers.create }
                                 }
                             });
@@ -995,6 +1057,7 @@ export class OrderService {
                             price: unitPrice,
                             subtotal: subtotal,
                             notes: item.notes || '',
+                            seat: this.assertSeat(item.seat),
                             modifiers: { create: modifiers.create }
                         }
                     });
@@ -1046,11 +1109,14 @@ export class OrderService {
         quantity: number;
         notes?: string;
         modifierIds?: number[];
+        /** Cuentas por silla: null/undefined = de la mesa. */
+        seat?: number | null;
     }) {
         // Validate quantity
         if (!Number.isInteger(data.quantity) || data.quantity <= 0) {
             throw new Error('La cantidad debe ser un entero mayor a 0');
         }
+        this.assertSeat(data.seat);
 
         return await prisma.$transaction(async (tx) => {
             await tx.$queryRaw`SELECT id FROM \`Order\` WHERE id = ${orderId} AND companyId = ${companyId} FOR UPDATE`;
@@ -1110,6 +1176,7 @@ export class OrderService {
                     price: unitPrice,
                     subtotal: subtotal,
                     notes: data.notes,
+                    seat: this.assertSeat(data.seat),
                     modifiers: {
                         create: modifiers.create
                     }
@@ -1217,12 +1284,75 @@ export class OrderService {
         });
     }
 
+    /** Silla de una línea: null/undefined = de la mesa; si no, entero de 1 a 50. */
+    static assertSeat(value: unknown): number | null {
+        if (value === undefined || value === null) return null;
+        if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 50) {
+            throw new Error('La silla debe ser un número entre 1 y 50');
+        }
+        return value;
+    }
+
     /** Party size must be a whole number between 1 and 99. */
     private static assertGuests(value: unknown): number {
         if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 99) {
             throw new Error('El número de personas debe ser un entero entre 1 y 99');
         }
         return value;
+    }
+
+    /**
+     * PATCH /orders/:id/items/seat - cuentas por silla: mueve líneas (enviadas o no) a una silla o a la mesa.
+     * Solo cambia a quién se cobra (no toca cocina ni inventario). Se bloquea con pagos activos; un plan de
+     * división guardado se borra para que no quede viejo.
+     */
+    static async setItemsSeat(orderId: number, companyId: number, itemIds: number[], seat: number | null): Promise<Array<{ id: number; seat: number | null }>> {
+        let value: number | null;
+        try {
+            value = this.assertSeat(seat);
+        } catch (error) {
+            throw new SeatChangeError(error instanceof Error ? error.message : 'Silla inválida', 400);
+        }
+        const ids = Array.from(new Set(itemIds));
+        if (ids.length === 0 || ids.some((id) => !Number.isInteger(id) || id <= 0)) {
+            throw new SeatChangeError('Producto no válido para esta orden', 400);
+        }
+        return await prisma.$transaction(async (tx) => {
+            await tx.$queryRaw`SELECT id FROM \`Order\` WHERE id = ${orderId} AND companyId = ${companyId} FOR UPDATE`;
+            const order = await tx.order.findFirst({
+                where: { id: orderId, companyId },
+                select: {
+                    id: true, status: true, financialStatus: true, invoiceNumber: true,
+                    payments: { where: { status: 'ACTIVE' }, select: { id: true } },
+                    splitInvoices: { where: { fiscalStatus: { not: 'CANCELLED' } }, select: { id: true }, take: 1 }
+                }
+            });
+            if (!order) throw new SeatChangeError('Orden no encontrada', 404);
+            if (order.status === 'CANCELLED' || order.financialStatus === 'PAID') {
+                throw new SeatChangeError('No se puede cambiar la silla de una orden cerrada', 409);
+            }
+            if (order.payments.length > 0) {
+                throw new SeatChangeError('La orden ya tiene pagos: la silla no se puede cambiar', 409);
+            }
+            // Con factura emitida (única o por comensal) el plan de división ya respalda documentos fiscales.
+            if (order.invoiceNumber || order.splitInvoices.length > 0) {
+                throw new SeatChangeError('La orden ya está facturada: la silla no se puede cambiar', 409);
+            }
+            const lines = await tx.orderItem.findMany({
+                where: { id: { in: ids }, orderId },
+                select: { id: true, quantity: true, seat: true }
+            });
+            if (lines.length !== ids.length || lines.some((line) => line.quantity <= 0)) {
+                throw new SeatChangeError('Producto no válido para esta orden', 400);
+            }
+            // Sin cambio real no se toca nada: borrar el plan perdería nombres fiscales ya capturados por comensal.
+            if (lines.every((line) => (line.seat ?? null) === value)) {
+                return ids.map((id) => ({ id, seat: value }));
+            }
+            await tx.orderItem.updateMany({ where: { id: { in: ids }, orderId }, data: { seat: value } });
+            await tx.orderSplitPlan.deleteMany({ where: { orderId } });
+            return ids.map((id) => ({ id, seat: value }));
+        });
     }
 
     /** PATCH /orders/:id/guests - party size of an open account. */
@@ -1667,6 +1797,7 @@ export class OrderService {
                         deliveredById: item.deliveredById,
                         originOrderId: item.originOrderId,
                         originTableId: item.originTableId,
+                        seat: item.seat,
                         voidedFromItemId: item.id,
                         modifiers: {
                             create: item.modifiers.map((modifier) => ({
@@ -2152,7 +2283,7 @@ export class OrderService {
                 // line was added and removed after the last wave was released).
                 await this.syncOrderKitchenCompatibility(tx, id);
                 return {
-                    ...this.withPersistentKitchenBatch(currentBatch),
+                    ...(await this.kitchenBatchPayload(tx, companyId, currentBatch)),
                     kitchenBatchSent: false,
                 };
             }
@@ -2186,7 +2317,7 @@ export class OrderService {
             });
             if (!createdBatch) throw new Error('No se pudo recuperar la tanda de cocina');
             return {
-                ...this.withPersistentKitchenBatch(createdBatch),
+                ...(await this.kitchenBatchPayload(tx, companyId, createdBatch)),
                 kitchenBatchSent: true,
             };
         });
@@ -2304,9 +2435,14 @@ export class OrderService {
             });
             if (!updatedBatch) throw new Error('Tanda de cocina no encontrada');
 
+            const kitchenOrder = await this.kitchenBatchPayload(tx, companyId, updatedBatch);
             return {
-                item: updatedItem,
-                order: this.withPersistentKitchenBatch(updatedBatch),
+                item: {
+                    ...updatedItem,
+                    originTableNumber: kitchenOrder.items
+                        .find((line) => line.id === updatedItem.id)?.originTableNumber ?? null,
+                },
+                order: kitchenOrder,
                 kitchenBatchId: batch.id,
             };
         });
@@ -2390,10 +2526,15 @@ export class OrderService {
             });
             if (!updatedBatch) throw new Error('Tanda de cocina no encontrada');
 
+            const kitchenOrder = await this.kitchenBatchPayload(tx, companyId, updatedBatch);
             return {
-                item: updatedItem,
+                item: {
+                    ...updatedItem,
+                    originTableNumber: kitchenOrder.items
+                        .find((line) => line.id === updatedItem.id)?.originTableNumber ?? null,
+                },
                 allDone,
-                order: this.withPersistentKitchenBatch(updatedBatch),
+                order: kitchenOrder,
                 kitchenBatchId: batch.id,
             };
         });
@@ -2822,7 +2963,8 @@ export class OrderService {
                     },
                     fiscalCreditNotes: {
                         select: { id: true, number: true, status: true, issuedAt: true }
-                    }
+                    },
+                    splitInvoices: { where: { fiscalStatus: 'ISSUED' }, select: { id: true }, take: 1 }
                 }
             });
 
@@ -2830,6 +2972,11 @@ export class OrderService {
             if (order.status === 'CANCELLED') throw new Error(ORDER_ALREADY_CANCELLED_MESSAGE);
             if (order.invoiceNumber && !options?.fiscalCreditNoteId && !options?.fiscalInvoiceCancellationId) {
                 throw new Error('No se puede cancelar una orden facturada; emita una nota de crédito');
+            }
+            // Per-diner invoices live outside Order.invoiceNumber: the order
+            // can only be cancelled once every one of them was annulled.
+            if (order.splitInvoices?.length) {
+                throw new Error('No se puede cancelar una orden con facturas de comensal vigentes; anule primero cada factura');
             }
 
             const totalPaid = order.payments.reduce((sum, p) => sum + Number(p.amount), 0);
@@ -3445,7 +3592,7 @@ export class OrderService {
             include: kitchenBatchOrderInclude,
             orderBy: [{ sentAt: 'asc' }, { id: 'asc' }],
         });
-        return batches.map((batch) => this.withPersistentKitchenBatch(batch));
+        return this.kitchenBatchPayloads(prisma, companyId, batches);
     }
 
     static async startKitchenPreparation(
@@ -3476,7 +3623,7 @@ export class OrderService {
                 return {
                     changed: false,
                     branchId: order.branchId,
-                    order: this.withPersistentKitchenBatch(current),
+                    order: await this.kitchenBatchPayload(tx, companyId, current),
                     kitchenBatchId: batch.id,
                 };
             }
@@ -3526,7 +3673,7 @@ export class OrderService {
             return {
                 changed: true,
                 branchId: order.branchId,
-                order: this.withPersistentKitchenBatch(updatedBatch),
+                order: await this.kitchenBatchPayload(tx, companyId, updatedBatch),
                 kitchenBatchId: batch.id,
             };
         });
@@ -3563,7 +3710,7 @@ export class OrderService {
                 return {
                     changed: false,
                     branchId: order.branchId,
-                    order: this.withPersistentKitchenBatch(current),
+                    order: await this.kitchenBatchPayload(tx, companyId, current),
                     kitchenBatchId: batch.id,
                 };
             }
@@ -3611,7 +3758,7 @@ export class OrderService {
             return {
                 changed: true,
                 branchId: order.branchId,
-                order: this.withPersistentKitchenBatch(updatedBatch),
+                order: await this.kitchenBatchPayload(tx, companyId, updatedBatch),
                 kitchenBatchId: batch.id,
             };
         });
@@ -3659,7 +3806,7 @@ export class OrderService {
                 return {
                     changed: false,
                     branchId: order.branchId,
-                    order: this.withPersistentKitchenBatch(current),
+                    order: await this.kitchenBatchPayload(tx, companyId, current),
                     kitchenBatchId: batch.id,
                 };
             }
@@ -3700,7 +3847,7 @@ export class OrderService {
             return {
                 changed: true,
                 branchId: order.branchId,
-                order: this.withPersistentKitchenBatch(updatedBatch),
+                order: await this.kitchenBatchPayload(tx, companyId, updatedBatch),
                 kitchenBatchId: batch.id,
                 becameReady: nextStatus === 'READY',
             };
@@ -3729,7 +3876,7 @@ export class OrderService {
             orderBy: [{ releasedAt: 'desc' }, { id: 'desc' }],
             take: safeLimit,
         });
-        return batches.map((batch) => this.withPersistentKitchenBatch(batch));
+        return this.kitchenBatchPayloads(prisma, companyId, batches);
     }
 
     static async getKitchenHistory(companyId: number, branchId?: number, limit = 100) {
@@ -3743,7 +3890,7 @@ export class OrderService {
             orderBy: [{ sentAt: 'desc' }, { id: 'desc' }],
             take: safeLimit
         });
-        return batches.map((batch) => this.withPersistentKitchenBatch(batch));
+        return this.kitchenBatchPayloads(prisma, companyId, batches);
     }
 
     /**

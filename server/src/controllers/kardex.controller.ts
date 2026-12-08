@@ -2,6 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import { KardexService } from '../services/kardex.service';
 import { resolveBranchScope, BranchScopeError } from '../utils/branch-scope';
 import { parseOptionalQueryDateFrom, parseOptionalQueryDateTo } from '../utils/date-range';
+import { buildPagination, parsePagination, sendPaged } from '../utils/pagination';
 
 export class KardexController {
     /**
@@ -23,6 +24,10 @@ export class KardexController {
                 return res.status(400).json({ error: 'productId es requerido' });
             }
 
+            // Opt-in: con page/limit/pageSize responde { success, data: movimientos de la página,
+            // pagination, ...resto del kardex } (orden cronológico asc). Totales, saldo inicial
+            // y final son del periodo completo; pageOpeningBalance es el saldo previo a la página.
+            const pg = parsePagination(req.query as Record<string, unknown>, { defaultLimit: 50, maxLimit: 500 });
             const kardex = await KardexService.generateKardex(companyId, {
                 productId,
                 warehouseId,
@@ -30,7 +35,12 @@ export class KardexController {
                 dateFrom,
                 dateTo,
                 type
-            });
+            }, pg ?? undefined);
+
+            if (pg) {
+                const { movements, total, ...rest } = kardex as typeof kardex & { total?: number };
+                return sendPaged(res, movements, buildPagination(pg.page, pg.limit, total ?? movements.length), rest);
+            }
 
             res.json(kardex);
         } catch (error: unknown) {

@@ -88,12 +88,154 @@ function DetailItem({ label, children, wide = false }: { label: string; children
     );
 }
 
+/** Expediente completo (señales, pestañas y paneles); lo usan la página de detalle y el modal de Personal. */
+export function EmployeeExpediente({ employee, restricted = false }: { employee: HrEmployee; restricted?: boolean }) {
+    const [activeTab, setActiveTab] = useState<DetailTab>('data');
+
+    const tab = (tabId: DetailTab, label: string) => ({ id: tabId, label });
+    const tabs = [
+        tab('data', 'Datos'),
+        tab('relationship', 'Relación'),
+        tab('user', 'Usuario'),
+        tab('assignment', 'Asignación'),
+        ...(restricted ? [] : [
+            tab('contracts', 'Contratos'),
+            tab('compensation', 'Compensación'),
+            tab('documents', 'Documentos'),
+        ]),
+    ];
+
+    const restDays = (fallback: string) => (employee.weeklyRestDays?.length
+        ? employee.weeklyRestDays.map((day) => REST_DAY_NAMES[day] ?? String(day)).join(', ')
+        : fallback);
+
+    return (
+        <>
+        {restricted && <p role="note" style={{ margin: "0 0 12px", color: "var(--ui-warning)", fontSize: "0.875rem" }}>Acceso restringido: no tienes permiso para ver datos sensibles, contratos, compensación ni documentos. Se muestra el resumen disponible.</p>}
+        <dl className={`hr-employee-facts ${detail.signals}`} aria-label="Datos laborales clave">
+            <div>
+                <dt>Ingreso</dt>
+                <dd>{displayDate(employee.hireDate)}</dd>
+                <small>{employee.terminationDate ? `Terminación ${displayDate(employee.terminationDate)}` : 'fecha de alta laboral'}</small>
+            </div>
+            <div>
+                <dt>Antigüedad</dt>
+                <dd>{tenureText(employee.hireDate, employee.terminationDate)}</dd>
+                <small>según fecha de ingreso</small>
+            </div>
+            <div className={employee.currentContract ? undefined : detail.warning}>
+                <dt>Contrato vigente</dt>
+                <dd>{employee.currentContract?.contractType?.replace(/_/g, ' ') ?? 'Sin contrato vigente'}</dd>
+                <small>{employee.currentContract ? 'relación formalizada' : 'registrar en Contratos'}</small>
+            </div>
+            <div className={employee.user ? undefined : detail.warning}>
+                <dt>Cuenta vinculada</dt>
+                <dd>{employee.user ? `@${employee.user.username}` : 'Sin usuario'}</dd>
+                <small>{employee.user ? 'acceso al sistema' : 'sin acceso al sistema'}</small>
+            </div>
+            <div>
+                <dt>Descanso semanal</dt>
+                <dd>{restDays('Domingo')}</dd>
+                <small>{employee.weeklyRestDays?.length ? 'configurado' : 'por defecto legal'}</small>
+            </div>
+        </dl>
+
+        <Tabs ariaLabel="Secciones del expediente" tabs={tabs} active={activeTab} onChange={(next) => setActiveTab(next as DetailTab)} />
+
+        <section id={`hr-detail-panel-${activeTab}`} className={detail.panel} role="tabpanel" aria-label={TAB_LABELS[activeTab]}>
+            <header className={detail.panelHead}>
+                <h2>{TAB_LABELS[activeTab]}</h2>
+                <p>{TAB_DESCRIPTIONS[activeTab]}</p>
+            </header>
+
+            {activeTab === 'data' && (
+                <>
+                    <DetailGroup title="Identificación" description="Datos legales y fiscales del colaborador">
+                        <DetailItem label="Nombre legal">{employee.legalName}</DetailItem>
+                        <DetailItem label="Nombre preferido">{value(employee.preferredName)}</DetailItem>
+                        <DetailItem label="Tipo de documento">{value(employee.documentType)}</DetailItem>
+                        <DetailItem label="Número de documento">{value(employee.documentNumber)}</DetailItem>
+                        <DetailItem label="Número INSS">{value(employee.socialSecurityNumber)}</DetailItem>
+                        <DetailItem label="RUC / identificación fiscal">{value(employee.taxId)}</DetailItem>
+                    </DetailGroup>
+                    <DetailGroup title="Contacto" description="Canales laborales y ubicación registrada">
+                        <DetailItem label="Correo laboral">{value(employee.workEmail)}</DetailItem>
+                        <DetailItem label="Teléfono laboral">{value(employee.workPhone)}</DetailItem>
+                        <DetailItem label="Correo personal">{value(employee.email)}</DetailItem>
+                        <DetailItem label="Teléfono personal">{value(employee.phone)}</DetailItem>
+                        <DetailItem label="Dirección" wide>{value(employee.address)}</DetailItem>
+                    </DetailGroup>
+                    <DetailGroup title="Contacto de emergencia" description="Persona a contactar ante una incidencia">
+                        <DetailItem label="Nombre">{value(employee.emergencyContactName)}</DetailItem>
+                        <DetailItem label="Teléfono">{value(employee.emergencyContactPhone)}</DetailItem>
+                        <DetailItem label="Relación">{value(employee.emergencyContactRelationship)}</DetailItem>
+                        <DetailItem label="Notas internas" wide>{value(employee.notes)}</DetailItem>
+                    </DetailGroup>
+                </>
+            )}
+
+            {activeTab === 'relationship' && (
+                <DetailGroup title="Relación laboral" description="Vigencia y estructura organizacional">
+                    <DetailItem label="Fecha de ingreso">{displayDate(employee.hireDate)}</DetailItem>
+                    <DetailItem label="Tipo de empleo">{value(employee.employmentType).replace(/_/g, ' ')}</DetailItem>
+                    <DetailItem label="Descanso semanal">{restDays('Domingo (por defecto legal, sin configurar)')}</DetailItem>
+                    <DetailItem label="Departamento">{employee.department?.name ?? 'Sin asignar'}</DetailItem>
+                    <DetailItem label="Puesto">{employee.jobPosition?.name ?? 'Sin asignar'}</DetailItem>
+                    <DetailItem label="Centro de costo">{employee.costCenter?.name ?? 'Sin asignar'}</DetailItem>
+                    <DetailItem label="Supervisor">{employee.supervisor?.legalName ?? 'Sin asignar'}</DetailItem>
+                    <DetailItem label="Sucursal principal">{employee.primaryBranch?.name ?? 'Sin asignar'}</DetailItem>
+                    <DetailItem label="Fecha de terminación">{displayDate(employee.terminationDate)}</DetailItem>
+                    <DetailItem label="Contrato vigente">{employee.currentContract?.contractType?.replace(/_/g, ' ') ?? 'Sin contrato vigente'}</DetailItem>
+                </DetailGroup>
+            )}
+
+            {activeTab === 'user' && (
+                employee.user ? (
+                    <DetailGroup title="Acceso al sistema" description="Cuenta vinculada con el expediente laboral">
+                        <DetailItem label="Nombre">{employee.user.name}</DetailItem>
+                        <DetailItem label="Usuario">@{employee.user.username}</DetailItem>
+                        <DetailItem label="Correo">{value(employee.user.email)}</DetailItem>
+                        <DetailItem label="Tipo de cuenta">{employee.user.accountType ?? 'INTERNAL'}</DetailItem>
+                        <DetailItem label="Estado de cuenta">{value(employee.user.status)}</DetailItem>
+                    </DetailGroup>
+                ) : (
+                    <EmptyState icon={Link} title="El expediente no devolvió un usuario vinculado." />
+                )
+            )}
+
+            {activeTab === 'assignment' && (
+                employee.branchAssignments && employee.branchAssignments.length > 0 ? (
+                    <ul className={styles.list}>
+                        {employee.branchAssignments.map((assignment) => (
+                            <li key={assignment.id ?? assignment.branchId}>
+                                <span className={styles.cellStack}>
+                                    <span className={styles.cellTitle}>{assignment.branch?.name ?? `Sucursal ${assignment.branchId}`}</span>
+                                    <span className={styles.cellSub}>
+                                        {assignment.effectiveTo
+                                            ? `Histórica · ${displayDate(assignment.effectiveFrom)} a ${displayDate(assignment.effectiveTo)}`
+                                            : `${assignment.isPrimary ? 'Principal' : 'Secundaria'} · desde ${displayDate(assignment.effectiveFrom)}`}
+                                    </span>
+                                </span>
+                            </li>
+                        ))}
+                    </ul>
+                ) : (
+                    <EmptyState icon={MapPin} title="Sin adscripciones laborales registradas." />
+                )
+            )}
+            {activeTab === 'contracts' && <EmployeeRecordPanel employeeId={employee.id} mode="contracts" />}
+            {activeTab === 'compensation' && <EmployeeRecordPanel employeeId={employee.id} mode="compensation" />}
+            {activeTab === 'documents' && <EmployeeRecordPanel employeeId={employee.id} mode="documents" />}
+        </section>
+        </>
+    );
+}
+
 export default function EmployeeDetail() {
     const navigate = useNavigate();
     const { employeeId } = useParams<{ employeeId: string }>();
     const id = Number(employeeId);
     const [employee, setEmployee] = useState<HrEmployee | null>(null);
-    const [activeTab, setActiveTab] = useState<DetailTab>('data');
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
 
@@ -119,21 +261,6 @@ export default function EmployeeDetail() {
         void loadEmployee();
     }, [loadEmployee]);
 
-    const tab = (tabId: DetailTab, label: string) => ({ id: tabId, label });
-    const tabs = [
-        tab('data', 'Datos'),
-        tab('relationship', 'Relación'),
-        tab('user', 'Usuario'),
-        tab('assignment', 'Asignación'),
-        tab('contracts', 'Contratos'),
-        tab('compensation', 'Compensación'),
-        tab('documents', 'Documentos'),
-    ];
-
-    const restDays = (fallback: string) => (employee?.weeklyRestDays?.length
-        ? employee.weeklyRestDays.map((day) => REST_DAY_NAMES[day] ?? String(day)).join(', ')
-        : fallback);
-
     return (
         <PageContent>
             <PageHeader
@@ -158,123 +285,7 @@ export default function EmployeeDetail() {
             {!loading && error && <LoadErrorState message={error} onRetry={() => void loadEmployee()} />}
 
             {!loading && !error && employee && (
-                <>
-                    <dl className={`hr-employee-facts ${detail.signals}`} aria-label="Datos laborales clave">
-                        <div>
-                            <dt>Ingreso</dt>
-                            <dd>{displayDate(employee.hireDate)}</dd>
-                            <small>{employee.terminationDate ? `Terminación ${displayDate(employee.terminationDate)}` : 'fecha de alta laboral'}</small>
-                        </div>
-                        <div>
-                            <dt>Antigüedad</dt>
-                            <dd>{tenureText(employee.hireDate, employee.terminationDate)}</dd>
-                            <small>según fecha de ingreso</small>
-                        </div>
-                        <div className={employee.currentContract ? undefined : detail.warning}>
-                            <dt>Contrato vigente</dt>
-                            <dd>{employee.currentContract?.contractType?.replace(/_/g, ' ') ?? 'Sin contrato vigente'}</dd>
-                            <small>{employee.currentContract ? 'relación formalizada' : 'registrar en Contratos'}</small>
-                        </div>
-                        <div className={employee.user ? undefined : detail.warning}>
-                            <dt>Cuenta vinculada</dt>
-                            <dd>{employee.user ? `@${employee.user.username}` : 'Sin usuario'}</dd>
-                            <small>{employee.user ? 'acceso al sistema' : 'sin acceso al sistema'}</small>
-                        </div>
-                        <div>
-                            <dt>Descanso semanal</dt>
-                            <dd>{restDays('Domingo')}</dd>
-                            <small>{employee.weeklyRestDays?.length ? 'configurado' : 'por defecto legal'}</small>
-                        </div>
-                    </dl>
-
-                    <Tabs ariaLabel="Secciones del expediente" tabs={tabs} active={activeTab} onChange={(next) => setActiveTab(next as DetailTab)} />
-
-                    <section id={`hr-detail-panel-${activeTab}`} className={detail.panel} role="tabpanel" aria-label={TAB_LABELS[activeTab]}>
-                        <header className={detail.panelHead}>
-                            <h2>{TAB_LABELS[activeTab]}</h2>
-                            <p>{TAB_DESCRIPTIONS[activeTab]}</p>
-                        </header>
-
-                        {activeTab === 'data' && (
-                            <>
-                                <DetailGroup title="Identificación" description="Datos legales y fiscales del colaborador">
-                                    <DetailItem label="Nombre legal">{employee.legalName}</DetailItem>
-                                    <DetailItem label="Nombre preferido">{value(employee.preferredName)}</DetailItem>
-                                    <DetailItem label="Tipo de documento">{value(employee.documentType)}</DetailItem>
-                                    <DetailItem label="Número de documento">{value(employee.documentNumber)}</DetailItem>
-                                    <DetailItem label="Número INSS">{value(employee.socialSecurityNumber)}</DetailItem>
-                                    <DetailItem label="RUC / identificación fiscal">{value(employee.taxId)}</DetailItem>
-                                </DetailGroup>
-                                <DetailGroup title="Contacto" description="Canales laborales y ubicación registrada">
-                                    <DetailItem label="Correo laboral">{value(employee.workEmail)}</DetailItem>
-                                    <DetailItem label="Teléfono laboral">{value(employee.workPhone)}</DetailItem>
-                                    <DetailItem label="Correo personal">{value(employee.email)}</DetailItem>
-                                    <DetailItem label="Teléfono personal">{value(employee.phone)}</DetailItem>
-                                    <DetailItem label="Dirección" wide>{value(employee.address)}</DetailItem>
-                                </DetailGroup>
-                                <DetailGroup title="Contacto de emergencia" description="Persona a contactar ante una incidencia">
-                                    <DetailItem label="Nombre">{value(employee.emergencyContactName)}</DetailItem>
-                                    <DetailItem label="Teléfono">{value(employee.emergencyContactPhone)}</DetailItem>
-                                    <DetailItem label="Relación">{value(employee.emergencyContactRelationship)}</DetailItem>
-                                    <DetailItem label="Notas internas" wide>{value(employee.notes)}</DetailItem>
-                                </DetailGroup>
-                            </>
-                        )}
-
-                        {activeTab === 'relationship' && (
-                            <DetailGroup title="Relación laboral" description="Vigencia y estructura organizacional">
-                                <DetailItem label="Fecha de ingreso">{displayDate(employee.hireDate)}</DetailItem>
-                                <DetailItem label="Tipo de empleo">{value(employee.employmentType).replace(/_/g, ' ')}</DetailItem>
-                                <DetailItem label="Descanso semanal">{restDays('Domingo (por defecto legal, sin configurar)')}</DetailItem>
-                                <DetailItem label="Departamento">{employee.department?.name ?? 'Sin asignar'}</DetailItem>
-                                <DetailItem label="Puesto">{employee.jobPosition?.name ?? 'Sin asignar'}</DetailItem>
-                                <DetailItem label="Centro de costo">{employee.costCenter?.name ?? 'Sin asignar'}</DetailItem>
-                                <DetailItem label="Supervisor">{employee.supervisor?.legalName ?? 'Sin asignar'}</DetailItem>
-                                <DetailItem label="Sucursal principal">{employee.primaryBranch?.name ?? 'Sin asignar'}</DetailItem>
-                                <DetailItem label="Fecha de terminación">{displayDate(employee.terminationDate)}</DetailItem>
-                                <DetailItem label="Contrato vigente">{employee.currentContract?.contractType?.replace(/_/g, ' ') ?? 'Sin contrato vigente'}</DetailItem>
-                            </DetailGroup>
-                        )}
-
-                        {activeTab === 'user' && (
-                            employee.user ? (
-                                <DetailGroup title="Acceso al sistema" description="Cuenta vinculada con el expediente laboral">
-                                    <DetailItem label="Nombre">{employee.user.name}</DetailItem>
-                                    <DetailItem label="Usuario">@{employee.user.username}</DetailItem>
-                                    <DetailItem label="Correo">{value(employee.user.email)}</DetailItem>
-                                    <DetailItem label="Tipo de cuenta">{employee.user.accountType ?? 'INTERNAL'}</DetailItem>
-                                    <DetailItem label="Estado de cuenta">{value(employee.user.status)}</DetailItem>
-                                </DetailGroup>
-                            ) : (
-                                <EmptyState icon={Link} title="El expediente no devolvió un usuario vinculado." />
-                            )
-                        )}
-
-                        {activeTab === 'assignment' && (
-                            employee.branchAssignments && employee.branchAssignments.length > 0 ? (
-                                <ul className={styles.list}>
-                                    {employee.branchAssignments.map((assignment) => (
-                                        <li key={assignment.id ?? assignment.branchId}>
-                                            <span className={styles.cellStack}>
-                                                <span className={styles.cellTitle}>{assignment.branch?.name ?? `Sucursal ${assignment.branchId}`}</span>
-                                                <span className={styles.cellSub}>
-                                                    {assignment.effectiveTo
-                                                        ? `Histórica · ${displayDate(assignment.effectiveFrom)} a ${displayDate(assignment.effectiveTo)}`
-                                                        : `${assignment.isPrimary ? 'Principal' : 'Secundaria'} · desde ${displayDate(assignment.effectiveFrom)}`}
-                                                </span>
-                                            </span>
-                                        </li>
-                                    ))}
-                                </ul>
-                            ) : (
-                                <EmptyState icon={MapPin} title="Sin adscripciones laborales registradas." />
-                            )
-                        )}
-                        {activeTab === 'contracts' && <EmployeeRecordPanel employeeId={employee.id} mode="contracts" />}
-                        {activeTab === 'compensation' && <EmployeeRecordPanel employeeId={employee.id} mode="compensation" />}
-                        {activeTab === 'documents' && <EmployeeRecordPanel employeeId={employee.id} mode="documents" />}
-                    </section>
-                </>
+                <EmployeeExpediente employee={employee} />
             )}
         </PageContent>
     );

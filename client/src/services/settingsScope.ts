@@ -67,7 +67,8 @@ export async function saveResolved(
     return res.data.data;
 }
 
-export async function fetchHistory(section?: string, limit = 20): Promise<SettingHistoryEntry[]> {
-    const res = await api.get('/settings/history', { params: { ...(section ? { section } : {}), limit } });
+/** Historial paginado en servidor: `limit` = tamaño de página, `page` desde 1 (más reciente primero). */
+export async function fetchHistory(section?: string, limit = 20, page = 1): Promise<SettingHistoryEntry[]> {
+    const res = await api.get('/settings/history', { params: { ...(section ? { section } : {}), limit, page } });
     return res.data.data;
 }

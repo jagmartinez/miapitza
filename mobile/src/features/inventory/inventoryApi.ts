@@ -5,6 +5,7 @@ import type { WaiterData } from '../../data/waiterData';
 import { COUNTED_AGE_HEADER, INVENTORY_COUNT_URL_RE } from '../../data/queueLabels';
 import { appEvents } from '../../core/events';
 import { isOnline } from '../../data/useOnline';
+import { toPage, type Page } from '../../data/paging';
 import type { SyncItem } from '../../data/types';
 import { COUNT_ERROR, type CountLine, type CountSheet, type CountWarehouse, type RecentFilter, type RecentSheet, type StartedSheet, type SubmittedSheet, type WarehouseCategory } from './inventoryTypes';
 
@@ -14,6 +15,8 @@ const SHEET_TTL_MS = 24 * 60 * 60_000;
 /** Lists change under the counter's feet (a sheet started or submitted): always the network first, the cache only when it fails. */
 const LIVE_TTL_MS = 0;
 const CATEGORIES_TTL_MS = 10 * 60_000;
+/** The server caps a counts page at 50. */
+export const RECENT_MAX_PAGE_SIZE = 50;
 
 /** The action needs the server's answer and there is no connection. */
 export class OfflineError extends Error {
@@ -107,6 +110,16 @@ export function createInventoryApi(data: InventoryApiData, http: AxiosInstance, 
         warehouses: () => read<CountWarehouse[]>(`${COUNT_URL}/warehouses`, undefined, LIVE_TTL_MS),
         categories: (warehouseId: number) => read<WarehouseCategory[]>(`${COUNT_URL}/warehouses/${warehouseId}/categories`, undefined, CATEGORIES_TTL_MS),
         recent: async (status: RecentFilter = 'all'): Promise<RecentSheet[]> => (await read<{ items: RecentSheet[] }>(COUNT_URL, { status }, LIVE_TTL_MS)).items,
+        /**
+         * One page of the counts list (server order: started desc, id desc). Each page has its own cache entry (the params
+         * are the key): page 1 falls back to its cached copy offline, but a later page that only the stale cache could answer
+         * is refused, so rows from an old snapshot are never appended to a fresh first page.
+         */
+        async recentPage(status: RecentFilter, page: number, pageSize: number): Promise<Page<RecentSheet>> {
+            const res = await api.cachedRead<{ items: RecentSheet[]; total: number }>(COUNT_URL, { status, page, pageSize: Math.min(RECENT_MAX_PAGE_SIZE, pageSize) }, LIVE_TTL_MS);
+            if (page > 1 && res.source === 'cache' && res.stale) throw new OfflineError();
+            return toPage<RecentSheet>(res.data);
+        },
 
         /** Needs the server (it creates the sheet and its lines). A `null` category id is "Sin categoría"; `null` categoryIds is "Todo". */
         async start(input: { warehouseId: number; categoryIds: Array<number | null> | null }): Promise<StartedSheet> {

@@ -174,3 +174,105 @@ describe('kitchen recent list and payload', () => {
         expect(row.kitchenReadyAt).toEqual(readyAt);
     });
 });
+
+describe('kitchen batch payload originTableNumber (cuentas por silla)', () => {
+    type OriginItem = { id: number; originTableId?: number | null; originTableNumber?: string | null; quantity?: number };
+    const batchRow = (id: number, items: Row[]) => ({
+        id, sequence: 1, status: 'PENDING', sentAt: new Date('2026-11-20T12:00:00Z'),
+        startedAt: null, releasedAt: null, readyAt: null,
+        order: { id: 40 + id, tableId: 1, branchId: 3, table: { id: 1, number: '1' } },
+        items,
+    });
+
+    it('resolves every origin table of a multi-batch queue with one company-scoped query', async () => {
+        jest.spyOn(prisma.kitchenBatch, 'findMany').mockResolvedValue([
+            batchRow(7, [
+                { id: 1, originTableId: 2, quantity: 1 },
+                { id: 2, originTableId: null, quantity: 1 },
+                { id: 3, originTableId: 2, quantity: 2 },
+                { id: 4, originTableId: 5, quantity: 1 },
+            ]),
+            batchRow(8, [
+                { id: 5, originTableId: 9, quantity: 1 },
+                { id: 6, originTableId: 404, quantity: 1 },
+                { id: 7, originTableId: 1, quantity: 1 },
+                { id: 8, quantity: 1 },
+            ]),
+        ] as never);
+        const tableFindMany = jest.spyOn(prisma.table, 'findMany').mockResolvedValue([
+            { id: 2, number: ' M2 ' },
+            { id: 5, number: '   ' },
+            { id: 9, number: '9' },
+            { id: 1, number: '1' },
+        ] as never);
+
+        const rows = await OrderService.getKitchenQueue(1, 3) as unknown as Array<{ items: OriginItem[] }>;
+
+        expect(tableFindMany).toHaveBeenCalledTimes(1);
+        const args = tableFindMany.mock.calls[0][0] as unknown as { where: { id: { in: number[] }; companyId: number }; select: Row };
+        expect(args.where.companyId).toBe(1);
+        expect([...args.where.id.in].sort((a, b) => a - b)).toEqual([2, 5, 9, 404]);
+        expect(args.select).toEqual({ id: true, number: true });
+
+        const numbers = rows.map((row) => row.items.map((item) => item.originTableNumber));
+        // joined line → trimmed number; no origin → null; blank number → null
+        expect(numbers[0]).toEqual(['M2', null, 'M2', null]);
+        // other table; table that no longer exists → null; own table → null (as the printed ticket); field absent → null
+        expect(numbers[1]).toEqual(['9', null, null, null]);
+        // existing fields are untouched
+        expect(rows[0].items[2]).toMatchObject({ id: 3, originTableId: 2, quantity: 2 });
+    });
+
+    it('does not query tables when no line has an origin, and still sets null', async () => {
+        jest.spyOn(prisma.kitchenBatch, 'findMany').mockResolvedValue([
+            batchRow(7, [{ id: 1, originTableId: null }, { id: 2 }]),
+        ] as never);
+        const tableFindMany = jest.spyOn(prisma.table, 'findMany').mockResolvedValue([] as never);
+
+        for (const load of [
+            () => OrderService.getKitchenQueue(1, 3),
+            () => OrderService.getRecentKitchenBatches(1, 3),
+            () => OrderService.getKitchenHistory(1, 3),
+        ]) {
+            const [row] = await load() as unknown as Array<{ items: OriginItem[] }>;
+            expect(row.items.map((item) => item.originTableNumber)).toEqual([null, null]);
+        }
+        expect(tableFindMany).not.toHaveBeenCalled();
+    });
+
+    it('recent and history payloads carry the origin table number too', async () => {
+        jest.spyOn(prisma.kitchenBatch, 'findMany').mockResolvedValue([
+            batchRow(7, [{ id: 1, originTableId: 2 }]),
+        ] as never);
+        const tableFindMany = jest.spyOn(prisma.table, 'findMany').mockResolvedValue([{ id: 2, number: '2' }] as never);
+
+        const [recent] = await OrderService.getRecentKitchenBatches(1, 3) as unknown as Array<{ items: OriginItem[] }>;
+        const [history] = await OrderService.getKitchenHistory(1, 3) as unknown as Array<{ items: OriginItem[] }>;
+        expect(recent.items[0].originTableNumber).toBe('2');
+        expect(history.items[0].originTableNumber).toBe('2');
+        expect(tableFindMany).toHaveBeenCalledTimes(2);
+    });
+
+    it('start response resolves the origin number through the transaction client', async () => {
+        const tx = kitchenTx({ batch: { id: 7, orderId: 41, sequence: 1, status: 'IN_PREPARATION' } });
+        tx.kitchenBatch.findUnique.mockResolvedValue(batchRow(7, [
+            { id: 1, originTableId: 2 },
+            { id: 2, originTableId: null },
+        ]) as never);
+        const txTableFindMany = jest.fn(async (_args: unknown) => [{ id: 2, number: 'M2' }]);
+        (tx as unknown as { table: unknown }).table = { findMany: txTableFindMany };
+        useTx(tx);
+        const globalTableFindMany = jest.spyOn(prisma.table, 'findMany').mockResolvedValue([] as never);
+
+        const result = await OrderService.startKitchenPreparation(41, 9, 5, 7);
+
+        const items = (result.order as unknown as { items: OriginItem[] }).items;
+        expect(items.map((item) => item.originTableNumber)).toEqual(['M2', null]);
+        expect(txTableFindMany).toHaveBeenCalledTimes(1);
+        expect(txTableFindMany.mock.calls[0][0]).toEqual({
+            where: { id: { in: [2] }, companyId: 9 },
+            select: { id: true, number: true },
+        });
+        expect(globalTableFindMany).not.toHaveBeenCalled();
+    });
+});

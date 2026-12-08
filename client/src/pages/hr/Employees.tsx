@@ -1,29 +1,31 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
     Briefcase,
     BadgeCheck,
     Building2,
-    Edit2,
     Eye,
+    LayoutGrid,
+    List,
+    Pencil,
+    Power,
     Plus,
     Search,
-    UserMinus,
     UsersRound,
     WalletCards,
 } from 'lucide-react';
 import {
     AppSelect, Button, DataTable, EmptyState, FullScreenModal, IconButton, Input, LoadErrorState, PageContent, PageHeader,
-    Pagination, StatCard, TableToolbar, type Column,
+    Pagination, SegmentedControl, TableToolbar, Tabs, type Column,
 } from '@/ui';
 import HrLoading from '../../components/hr/HrLoading';
-import ViewToggle from '../../components/ViewToggle';
 import EmployeeForm from '../../components/hr/EmployeeForm';
+import { EmployeeExpediente } from './EmployeeDetail';
 import HrStatusPill from '../../components/hr/HrStatusPill';
 import { getHrErrorMessage, hrClient } from '../../components/hr/hrClient';
 import { useConfirmDialog } from '../../context/ConfirmContext';
 import { useAppToast } from '../../context/ToastContext';
-import { useViewMode } from '../../hooks/useViewMode';
+import { useViewMode, type ViewMode } from '../../hooks/useViewMode';
 import type {
     HrEmployee,
     HrEmployeePayload,
@@ -49,13 +51,17 @@ const EMPTY_LOOKUPS: HrOrganizationCatalogs = {
 };
 
 const STATUS_OPTIONS: Array<Option & { value: HrEmploymentStatus | 'ALL' }> = [
-    { value: 'ALL', label: 'Todos los estados' },
+    { value: 'ALL', label: 'Todos' },
     { value: 'ACTIVE', label: 'Activos' },
     { value: 'ON_LEAVE', label: 'Con permiso' },
     { value: 'INACTIVE', label: 'Inactivos' },
     { value: 'SUSPENDED', label: 'Suspendidos' },
     { value: 'TERMINATED', label: 'Finalizados' },
 ];
+
+function isForbidden(error: unknown): boolean {
+    return (error as { response?: { status?: number } } | null)?.response?.status === 403;
+}
 
 function initials(employee: HrEmployee): string {
     return (employee.legalName || employee.user?.name || 'E')
@@ -120,6 +126,34 @@ export default function Employees() {
     const [editorOpen, setEditorOpen] = useState(false);
     const [editingEmployee, setEditingEmployee] = useState<HrEmployee | null>(null);
     const [saving, setSaving] = useState(false);
+    const [expediente, setExpediente] = useState<HrEmployee | null>(null);
+    const [expedienteLoading, setExpedienteLoading] = useState(false);
+    const [expedienteError, setExpedienteError] = useState<string | null>(null);
+    const [expedienteTick, setExpedienteTick] = useState(0);
+    const [expedienteRestricted, setExpedienteRestricted] = useState(false);
+    const previewId = preview?.id ?? null;
+    const previewRef = useRef<HrEmployee | null>(null);
+    previewRef.current = preview;
+
+    // El detalle muestra el expediente completo: se carga el registro protegido (la lista omite PII).
+    useEffect(() => {
+        if (previewId === null) { setExpediente(null); setExpedienteError(null); setExpedienteRestricted(false); return undefined; }
+        let cancelled = false;
+        setExpediente(null);
+        setExpedienteRestricted(false);
+        setExpedienteLoading(true);
+        setExpedienteError(null);
+        hrClient.getEmployee(previewId)
+            .then((detail) => { if (!cancelled) setExpediente(detail); })
+            .catch((loadError) => {
+                if (cancelled) return;
+                // Sin permiso de datos sensibles (403): se muestra el resumen no sensible de la lista, sin reintento.
+                if (isForbidden(loadError)) { setExpediente(previewRef.current); setExpedienteRestricted(true); return; }
+                setExpedienteError(getHrErrorMessage(loadError, 'No fue posible cargar el expediente.'));
+            })
+            .finally(() => { if (!cancelled) setExpedienteLoading(false); });
+        return () => { cancelled = true; };
+    }, [previewId, expedienteTick]);
 
     const loadLookups = useCallback(async () => {
         try {
@@ -232,11 +266,6 @@ export default function Employees() {
         }
     };
 
-    const pageStats = useMemo(() => ({
-        withoutCompensation: employees.filter((employee) => employee.compensation !== undefined && !currentCompensation(employee)).length,
-        withoutUser: employees.filter((employee) => !employee.user).length,
-    }), [employees]);
-
     const clearFilters = () => {
         setSearch('');
         setStatus('ALL');
@@ -250,6 +279,7 @@ export default function Employees() {
         {
             key: 'employee',
             header: 'Empleado',
+            type: 'text',
             render: (employee) => (
                 <div className={styles.cellStack}>
                     <span className={styles.cellTitle}>{employee.legalName}</span>
@@ -274,7 +304,7 @@ export default function Employees() {
                 </div>
             ),
         },
-        { key: 'position', header: 'Puesto', render: (employee) => employee.jobPosition?.name ?? 'Sin puesto' },
+        { key: 'position', header: 'Puesto', type: 'text', render: (employee) => employee.jobPosition?.name ?? 'Sin puesto' },
         {
             key: 'compensation',
             header: 'Compensación vigente',
@@ -291,19 +321,20 @@ export default function Employees() {
                 );
             },
         },
-        { key: 'branch', header: 'Sucursal principal', render: (employee) => primaryBranch(employee)?.name ?? 'Sin asignar' },
-        { key: 'hireDate', header: 'Ingreso', render: (employee) => displayDate(employee.hireDate) },
-        { key: 'status', header: 'Estado', render: (employee) => <HrStatusPill status={employee.status} /> },
+        { key: 'branch', header: 'Sucursal principal', type: 'text', render: (employee) => primaryBranch(employee)?.name ?? 'Sin asignar' },
+        { key: 'hireDate', header: 'Ingreso', type: 'date', render: (employee) => displayDate(employee.hireDate) },
+        { key: 'status', header: 'Estado', type: 'status', render: (employee) => <HrStatusPill status={employee.status} /> },
         {
             key: 'actions',
             header: 'Acciones',
             type: 'actions',
+            width: '136px',
             render: (employee) => (
                 <div className={styles.rowActions} onClick={(event) => event.stopPropagation()}>
-                    <IconButton icon={Eye} size="sm" label={`Ver expediente de ${employee.legalName}`} onClick={() => navigate(`/rh/personal/${employee.id}`)} />
-                    <IconButton icon={Edit2} size="sm" label={`Editar ${employee.legalName}`} onClick={() => void openEdit(employee)} />
+                    <IconButton icon={Eye} size="sm" tooltip="Ver detalle" label={`Ver expediente de ${employee.legalName}`} onClick={() => navigate(`/rh/personal/${employee.id}`)} />
+                    <IconButton icon={Pencil} size="sm" tooltip="Editar" label={`Editar ${employee.legalName}`} onClick={() => void openEdit(employee)} />
                     {employee.status === 'ACTIVE' && (
-                        <IconButton icon={UserMinus} size="sm" label={`Desactivar ${employee.legalName}`} onClick={() => void deactivate(employee)} />
+                        <IconButton icon={Power} size="sm" tone="danger" tooltip="Desactivar" label={`Desactivar ${employee.legalName}`} onClick={() => void deactivate(employee)} />
                     )}
                 </div>
             ),
@@ -324,27 +355,35 @@ export default function Employees() {
             <PageHeader
                 title="Gestión de Personal"
                 description="Expedientes, identificación autorizada y compensación vigente"
-                actions={<Button variant="primary" icon={Plus} onClick={openCreate}>Nuevo empleado</Button>}
-            />
-
-            {!loading && !error && (pageStats.withoutCompensation > 0 || pageStats.withoutUser > 0) && (
-                <section className={styles.kpis} aria-label="Brechas del expediente en esta página">
-                    {pageStats.withoutCompensation > 0 && (
-                        <StatCard tone="danger" label="Sin compensación vigente" value={String(pageStats.withoutCompensation)} context="En esta página · requieren versión salarial." />
-                    )}
-                    {pageStats.withoutUser > 0 && (
-                        <StatCard tone="warning" label="Sin usuario vinculado" value={String(pageStats.withoutUser)} context="En esta página · sin acceso al sistema." />
-                    )}
-                </section>
-            )}
-
-            <TableToolbar
                 actions={(
                     <>
-                        {hasFilters && <Button variant="ghost" onClick={clearFilters}>Limpiar</Button>}
-                        <ViewToggle value={viewMode} onChange={setViewMode} />
+                        <SegmentedControl<ViewMode>
+                            iconOnly
+                            ariaLabel="Vista"
+                            options={[
+                                { value: 'table', label: 'Vista de tabla', icon: List },
+                                { value: 'cards', label: 'Vista de tarjetas', icon: LayoutGrid },
+                            ]}
+                            value={viewMode}
+                            onChange={setViewMode}
+                        />
+                        <Button variant="primary" icon={Plus} onClick={openCreate}>Nuevo empleado</Button>
                     </>
                 )}
+            />
+
+            <Tabs
+                ariaLabel="Filtrar personal por estado"
+                active={status}
+                onChange={(id) => setStatus(id as HrEmploymentStatus | 'ALL')}
+                tabs={STATUS_OPTIONS.map((option) => ({
+                    id: option.value,
+                    label: option.label,
+                }))}
+            />
+
+            <TableToolbar
+                actions={hasFilters ? <Button variant="ghost" onClick={clearFilters}>Limpiar</Button> : undefined}
             >
                 <div className={styles.search} role="search">
                     <Input
@@ -356,10 +395,6 @@ export default function Employees() {
                         value={search}
                         onChange={(event) => setSearch(event.target.value)}
                     />
-                </div>
-                <div className={styles.filter}>
-                    <AppSelect<string> aria-label="Estado" options={STATUS_OPTIONS} value={status} isClearable={false}
-                        onChange={(value) => setStatus((value ?? 'ALL') as HrEmploymentStatus | 'ALL')} />
                 </div>
                 <div className={styles.filter}>
                     <AppSelect<string> aria-label="Departamento" placeholder="Departamento" isClearable
@@ -400,7 +435,6 @@ export default function Employees() {
                     onRowClick={setPreview}
                     pagination={{ mode: 'server', page, pageSize: 25, total: totalItems, onChange: (nextPage) => setPage(nextPage) }}
                     pageSizeOptions={[25]}
-                    minWidth="72rem"
                     resetKey={`${page}|${debouncedSearch}|${status}|${departmentId}|${jobPositionId}|${costCenterId}|${branchId}`}
                 />
             ) : loading ? (
@@ -414,8 +448,8 @@ export default function Employees() {
                             <div className="entity-card-body">
                                 <div className="hr-employee-card-heading">
                                     <div className="hr-employee-avatar" aria-hidden="true">{initials(employee)}</div>
-                                    <div>
-                                        <h3 className="entity-card-title">{employee.legalName}</h3>
+                                    <div style={{ minWidth: 0 }}>
+                                        <h3 className="entity-card-title" title={employee.legalName}>{employee.legalName}</h3>
                                         <span className="entity-card-tag">{employee.employeeCode}</span>
                                     </div>
                                 </div>
@@ -439,9 +473,9 @@ export default function Employees() {
                                 </div>
                             </div>
                             <div className={styles.cardActions}>
-                                <Button size="sm" variant="ghost" icon={Eye} aria-label={`Ver expediente de ${employee.legalName}`} onClick={() => navigate(`/rh/personal/${employee.id}`)}>Ver</Button>
-                                <Button size="sm" variant="ghost" icon={Edit2} aria-label={`Editar ${employee.legalName}`} onClick={() => void openEdit(employee)}>Editar</Button>
-                                {employee.status === 'ACTIVE' && <Button size="sm" variant="ghost" icon={UserMinus} aria-label={`Desactivar ${employee.legalName}`} onClick={() => void deactivate(employee)}>Desactivar</Button>}
+                                <IconButton icon={Eye} size="sm" tooltip="Ver expediente" label={`Ver expediente de ${employee.legalName}`} onClick={() => navigate(`/rh/personal/${employee.id}`)} />
+                                <IconButton icon={Pencil} size="sm" tooltip="Editar" label={`Editar ${employee.legalName}`} onClick={() => void openEdit(employee)} />
+                                {employee.status === 'ACTIVE' && <IconButton icon={Power} size="sm" tone="danger" tooltip="Desactivar" label={`Desactivar ${employee.legalName}`} onClick={() => void deactivate(employee)} />}
                             </div>
                         </article>
                     ))}
@@ -459,28 +493,17 @@ export default function Employees() {
                 breadcrumb={['Recursos humanos', 'Personal']}
                 status={preview ? <HrStatusPill status={preview.status} /> : undefined}
                 subtitle={preview ? `${preview.jobPosition?.name ?? 'Sin puesto'} · ${preview.department?.name ?? 'Sin departamento'}` : undefined}
-                footer={preview ? (
+                footer={preview && !expedienteRestricted ? (
                     <>
-                        <Button variant="secondary" icon={Edit2} onClick={() => { const target = preview; setPreview(null); void openEdit(target); }}>Editar</Button>
-                        <Button variant="primary" icon={Eye} onClick={() => navigate(`/rh/personal/${preview.id}`)}>Abrir expediente completo</Button>
+                        <Button variant="primary" icon={Pencil} onClick={() => { const target = preview; setPreview(null); void openEdit(target); }}>Editar</Button>
                     </>
                 ) : undefined}
             >
-                {preview && (() => {
-                    const compensation = currentCompensation(preview);
-                    return (
-                        <dl className={styles.facts}>
-                            <div><dt>Código</dt><dd>{preview.employeeCode}</dd></div>
-                            <div><dt>Ingreso</dt><dd>{displayDate(preview.hireDate)}</dd></div>
-                            <div><dt>Identificación</dt><dd>{identificationText(preview)}</dd></div>
-                            <div><dt>Sucursal principal</dt><dd>{primaryBranch(preview)?.name ?? 'Sin asignar'}</dd></div>
-                            <div><dt>Usuario</dt><dd>{preview.user ? `@${preview.user.username}` : 'Sin usuario vinculado'}</dd></div>
-                            <div><dt>Compensación vigente</dt><dd>{preview.compensation === undefined ? 'Acceso restringido' : compensation ? formatHrMoney(compensation.currency, compensation.amount) : 'Sin compensación vigente'}</dd></div>
-                            <div><dt>Correo laboral</dt><dd>{preview.workEmail || '—'}</dd></div>
-                            <div><dt>Teléfono</dt><dd>{preview.phone || '—'}</dd></div>
-                        </dl>
-                    );
-                })()}
+                {preview && expedienteLoading && <HrLoading text="Cargando expediente…" />}
+                {preview && !expedienteLoading && expedienteError && (
+                    <LoadErrorState message={expedienteError} onRetry={() => setExpedienteTick((tick) => tick + 1)} />
+                )}
+                {preview && !expedienteLoading && !expedienteError && expediente && <EmployeeExpediente employee={expediente} restricted={expedienteRestricted} />}
             </FullScreenModal>
 
             <EmployeeForm

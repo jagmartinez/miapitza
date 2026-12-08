@@ -13,7 +13,7 @@ export function sessionFor(userId: number, companyId = 1, token = `jwt-${userId}
 }
 
 export type Reply = { status?: number; data?: unknown; code?: string; network?: boolean };
-export type Seen = { method: string; url: string; data: unknown; key: string | null; auth: string | null };
+export type Seen = { method: string; url: string; data: unknown; key: string | null; auth: string | null; params?: Record<string, unknown> };
 
 let counter = 0;
 
@@ -30,6 +30,7 @@ export function makeEnv() {
             data: typeof config.data === 'string' ? JSON.parse(config.data) : config.data,
             key: config.headers.get('X-Idempotency-Key') as string | null,
             auth: config.headers.get('Authorization') as string | null,
+            ...(config.params ? { params: config.params as Record<string, unknown> } : {}),
         };
         seen.push(req);
         const reply = await handler(req, config);

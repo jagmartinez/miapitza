@@ -26,4 +26,10 @@ describe('Plan 04 task 6: cocina y POS en el design system', () => {
         expect(src).toContain("'N/D'");
         expect(src).toContain('summarizeKds(');
     });
+
+    it('Kitchen nombra la mesa de origen de una silla con el número que envía el servidor, luego el plano, luego "Otra mesa"', () => {
+        // Una cuenta de cocina no puede leer GET /tables (403): el número viene en cada línea (originTableNumber).
+        const src = read('./Kitchen.tsx').replace(/\s+/g, ' ');
+        expect(src).toContain("item.originTableNumber?.trim() || tableNumbers.get(item.originTableId) || 'Otra mesa'");
+    });
 });

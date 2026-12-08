@@ -27,15 +27,19 @@ const RESERVED_CASH_REFERENCE_PREFIXES = [
     'CN-REF-'
 ];
 
+export interface CashShiftListFilters {
+    cashRegisterId?: number;
+    userId?: number;
+    status?: 'OPEN' | 'CLOSED';
+    startDate?: string;
+    endDate?: string;
+    branchId?: number;
+    /** Búsqueda por nombre de caja, cajero o número de turno. */
+    q?: string;
+}
+
 export class CashShiftService {
-    static async getAll(companyId: number, filters?: {
-        cashRegisterId?: number;
-        userId?: number;
-        status?: 'OPEN' | 'CLOSED';
-        startDate?: string;
-        endDate?: string;
-        branchId?: number;
-    }) {
+    static buildListWhere(companyId: number, filters?: CashShiftListFilters, opts: { ignoreStatus?: boolean } = {}) {
         const where: Prisma.CashShiftWhereInput = { companyId };
 
         if (filters?.cashRegisterId) {
@@ -50,7 +54,7 @@ export class CashShiftService {
             where.userId = filters.userId;
         }
 
-        if (filters?.status) {
+        if (filters?.status && !opts.ignoreStatus) {
             if (filters.status === 'OPEN') {
                 where.endDate = null;
             } else {
@@ -68,36 +72,72 @@ export class CashShiftService {
             }
         }
 
-        return await prisma.cashShift.findMany({
-            where,
-            include: {
-                cashRegister: {
+        const q = filters?.q?.trim();
+        if (q) {
+            const or: Prisma.CashShiftWhereInput[] = [
+                { cashRegister: { name: { contains: q } } },
+                { user: { name: { contains: q } } },
+            ];
+            const asId = Number(q.replace(/^#/, ''));
+            if (Number.isInteger(asId) && asId > 0) or.push({ id: asId });
+            where.AND = [{ OR: or }];
+        }
+
+        return where;
+    }
+
+    private static readonly LIST_INCLUDE = {
+        cashRegister: {
+            select: {
+                id: true,
+                name: true,
+                branch: {
                     select: {
-                        id: true,
-                        name: true,
-                        branch: {
-                            select: {
-                                name: true
-                            }
-                        }
-                    }
-                },
-                user: {
-                    select: {
-                        id: true,
                         name: true
                     }
-                },
-                _count: {
-                    select: {
-                        movements: true
-                    }
                 }
-            },
+            }
+        },
+        user: {
+            select: {
+                id: true,
+                name: true
+            }
+        },
+        _count: {
+            select: {
+                movements: true
+            }
+        }
+    } satisfies Prisma.CashShiftInclude;
+
+    static async getAll(companyId: number, filters?: CashShiftListFilters) {
+        return await prisma.cashShift.findMany({
+            where: CashShiftService.buildListWhere(companyId, filters),
+            include: CashShiftService.LIST_INCLUDE,
             orderBy: {
                 startDate: 'desc'
             }
         });
+    }
+
+    /** Listado paginado (opt-in): orden estable startDate desc, id desc + conteo por estado (sin filtro de estado). */
+    static async getPaged(companyId: number, filters: CashShiftListFilters, paging: { skip: number; take: number }) {
+        const where = CashShiftService.buildListWhere(companyId, filters);
+        const baseWhere = CashShiftService.buildListWhere(companyId, filters, { ignoreStatus: true });
+        const [items, total, open, all] = await Promise.all([
+            prisma.cashShift.findMany({
+                where,
+                include: CashShiftService.LIST_INCLUDE,
+                orderBy: [{ startDate: 'desc' }, { id: 'desc' }],
+                skip: paging.skip,
+                take: paging.take,
+            }),
+            prisma.cashShift.count({ where }),
+            prisma.cashShift.count({ where: { AND: [baseWhere, { endDate: null }] } }),
+            prisma.cashShift.count({ where: baseWhere }),
+        ]);
+        return { items, total, counts: { all, OPEN: open, CLOSED: all - open } };
     }
 
     static async getById(id: number, companyId: number) {

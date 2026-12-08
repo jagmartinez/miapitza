@@ -65,10 +65,28 @@ router.get('/schedules', ownerRead, validate({ query: {
 } }), HrScheduleController.listSchedules);
 router.get('/schedules/lookups', ownerRead, validate({ query: {
     weekStart: weekRule,
+    includeUsers: { type: 'boolean' },
 } }), HrScheduleController.scheduleLookups);
+router.get('/schedules/lookups/users', ownerRead, validate({ query: {
+    weekStart: weekRule,
+    branchId: { type: 'number', integer: true, min: 1 },
+    jobPositionId: { type: 'number', integer: true, min: 1 },
+    q: { type: 'string', max: 100 },
+    page: { type: 'number', integer: true, min: 1 },
+    pageSize: { type: 'number', integer: true, min: 1, max: 100 },
+} }), HrScheduleController.scheduleLookupUsers);
+router.get('/schedules/roster', ownerRead, validate({ query: {
+    weekStart: weekRule,
+    branchId: { type: 'number', integer: true, min: 1 },
+    jobPositionId: { type: 'number', integer: true, min: 1 },
+    q: { type: 'string', max: 100 },
+    page: { type: 'number', integer: true, min: 1 },
+    pageSize: { type: 'number', integer: true, min: 1, max: 100 },
+} }), HrScheduleController.scheduleRoster);
 router.get('/schedules/:id', ownerRead, validate({ params: idParam }), HrScheduleController.getSchedule);
-router.post('/schedules', ownerManage, allowHrBodyFields(['weekStart', 'notes', 'shifts']), validate({ body: {
+router.post('/schedules', ownerManage, allowHrBodyFields(['weekStart', 'notes', 'shifts', 'seedFromPublished']), validate({ body: {
     weekStart: weekRule, notes: { type: 'string', max: 5000 }, shifts: { type: 'array', max: 500 },
+    seedFromPublished: { type: 'boolean' },
 } }), HrScheduleController.createDraft);
 const replaceSchedule = [
     ownerManage,
@@ -81,6 +99,20 @@ const replaceSchedule = [
 ] as const;
 router.put('/schedules/:id', ...replaceSchedule);
 router.put('/schedules/:id/shifts', ...replaceSchedule);
+const shiftIdParams = { ...idParam, shiftId: { type: 'number' as const, required: true, integer: true, min: 1 } };
+const singleShiftBody = {
+    expectedRevision: { type: 'number' as const, required: true, integer: true, min: 0 },
+    shift: { type: 'object' as const, required: true },
+};
+router.post('/schedules/:id/shifts/add', ownerManage, allowHrBodyFields(['expectedRevision', 'shift']), validate({
+    params: idParam, body: singleShiftBody,
+}), HrScheduleController.addShift);
+router.put('/schedules/:id/shifts/:shiftId', ownerManage, allowHrBodyFields(['expectedRevision', 'shift']), validate({
+    params: shiftIdParams, body: singleShiftBody,
+}), HrScheduleController.updateShift);
+router.delete('/schedules/:id/shifts/:shiftId', ownerManage, validate({ params: shiftIdParams, query: {
+    expectedRevision: { type: 'number', required: true, integer: true, min: 0 },
+} }), HrScheduleController.deleteShift);
 router.post('/schedules/:id/copy', ownerManage, allowHrBodyFields(['targetWeekStart']), validate({ params: idParam, body: {
     targetWeekStart: weekRule,
 } }), HrScheduleController.copySchedule);

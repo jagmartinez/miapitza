@@ -12,6 +12,7 @@ import { ThemeProvider } from './context/ThemeContext';
 import { LanguageProvider } from './context/LanguageContext';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ToastProvider } from './context/ToastContext';
+import UpdateAvailableBanner from './components/UpdateAvailableBanner';
 import { getUserRoleNames, hasPermission } from './utils/authz';
 import { readCachedPreferences } from './utils/userPreferences';
 import {
@@ -133,6 +134,7 @@ function App() {
         <ErrorBoundary>
         <ThemeProvider>
         <ToastProvider>
+            <UpdateAvailableBanner />
             <LanguageProvider>
                 <AuthProvider>
                     <CurrencyProvider>

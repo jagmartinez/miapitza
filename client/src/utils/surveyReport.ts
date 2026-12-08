@@ -1,3 +1,4 @@
+import { formatNumber } from '../ui/format/number';
 import { formatLocalDateInput } from './dateInput';
 
 export type NpsTone = 'success' | 'warning' | 'danger' | 'neutral';
@@ -124,5 +125,68 @@ export function monthLabel(month: string) {
     return `${MONTHS[Number(m) - 1] ?? m} ${y}`;
 }
 
-export const fmtAvg = (v: number | null) => (v === null ? '—' : v.toFixed(1));
+export const fmtAvg = (v: number | null) => (v === null ? '—' : formatNumber(v));
 export const fmtNps = (v: number | null) => (v === null ? '—' : String(v));
+
+export const pct = (part: number, total: number) => (total > 0 ? Math.round((part / total) * 100) : 0);
+
+/** Difference current - previous (null when either side has no data). */
+export function delta(current: number | null | undefined, previous: number | null | undefined, decimals = 0): number | null {
+    if (current == null || previous == null || !Number.isFinite(current) || !Number.isFinite(previous)) return null;
+    const f = 10 ** decimals;
+    return Math.round((current - previous) * f) / f;
+}
+
+export function fmtDelta(d: number | null, decimals = 0, unit = '', ref = 'periodo anterior'): string {
+    if (d === null) return 'sin periodo anterior comparable';
+    if (d === 0) return `igual que ${ref === 'periodo anterior' ? 'el periodo anterior' : ref}`;
+    const text = formatNumber(Math.abs(d), decimals);
+    return `${d > 0 ? '▲ +' : '▼ −'}${text}${unit} vs ${ref}`;
+}
+
+const parseDay = (v: string) => new Date(`${v}T12:00:00`);
+const addDays = (d: Date, n: number) => { const r = new Date(d); r.setDate(r.getDate() + n); return r; };
+const dayDiff = (a: Date, b: Date) => Math.round((b.getTime() - a.getTime()) / 86400000);
+
+/**
+ * Periodo anterior comparable de [dateFrom, dateTo] (YYYY-MM-DD, inclusive); null si está incompleto.
+ * - Meses calendario completos: los mismos meses inmediatamente anteriores (nov -> oct completo).
+ * - Otro rango: misma duración justo antes.
+ * - Si el rango termina después de `today`, ambos periodos se recortan a los mismos días transcurridos.
+ */
+export function previousRange(f: { dateFrom?: string; dateTo?: string }, today: Date = new Date()): { dateFrom: string; dateTo: string } | null {
+    if (!f.dateFrom || !f.dateTo) return null;
+    const from = parseDay(f.dateFrom);
+    const to = parseDay(f.dateTo);
+    if (Number.isNaN(from.getTime()) || Number.isNaN(to.getTime()) || to < from) return null;
+    const monthAligned = from.getDate() === 1 && addDays(to, 1).getDate() === 1;
+    let prevFrom: Date;
+    let prevTo: Date;
+    if (monthAligned) {
+        const months = (to.getFullYear() - from.getFullYear()) * 12 + (to.getMonth() - from.getMonth()) + 1;
+        prevFrom = new Date(from.getFullYear(), from.getMonth() - months, 1, 12);
+        prevTo = addDays(from, -1);
+    } else {
+        const days = dayDiff(from, to) + 1;
+        prevTo = addDays(from, -1);
+        prevFrom = addDays(prevTo, -(days - 1));
+    }
+    const todayNoon = new Date(today.getFullYear(), today.getMonth(), today.getDate(), 12);
+    if (to > todayNoon) {
+        const elapsed = Math.max(1, dayDiff(from, todayNoon) + 1);
+        const cut = addDays(prevFrom, elapsed - 1);
+        if (cut < prevTo) prevTo = cut;
+    }
+    return { dateFrom: formatLocalDateInput(prevFrom), dateTo: formatLocalDateInput(prevTo) };
+}
+
+const SHORT_MONTHS = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
+/** "1–31 oct" / "28 sep–4 oct" para el rango comparado. */
+export function rangeLabel(r: { dateFrom: string; dateTo: string }): string {
+    const a = parseDay(r.dateFrom);
+    const b = parseDay(r.dateTo);
+    const mA = SHORT_MONTHS[a.getMonth()];
+    const mB = SHORT_MONTHS[b.getMonth()];
+    if (a.getMonth() === b.getMonth() && a.getFullYear() === b.getFullYear()) return a.getDate() === b.getDate() ? `${a.getDate()} ${mA}` : `${a.getDate()}–${b.getDate()} ${mA}`;
+    return `${a.getDate()} ${mA}–${b.getDate()} ${mB}`;
+}

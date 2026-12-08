@@ -1,8 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { IconArrowLeft } from '../../ui/Icon';
 import type { CashApi } from '../../data/cashApi';
 import type { CashShiftInfo } from '../../data/cashTypes';
 import { money } from '../waiter/order/orderModel';
+import { usePagedList } from '../../data/usePagedList';
+import { LoadMore } from '../../ui/LoadMore';
 import { cashErrorText, isRetryable } from './cashErrors';
 import { localDayBoundsIso } from './dayBounds';
 import './cash.css';
@@ -22,37 +24,32 @@ const dateOf = (iso: string) => {
     return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString('es-NI', { day: '2-digit', month: 'short', year: 'numeric' });
 };
 
-/** "Caja › Historial de turnos": closed shifts, newest first; each opens its close report. */
-export function ShiftHistoryScreen({ api, onOpen, onBack, now = () => new Date(), tzOffset }: { api: Pick<CashApi, 'history'>; onOpen: (shiftId: number) => void; onBack: () => void; now?: () => Date; tzOffset?: number }) {
-    const [days, setDays] = useState(30);
-    const [rows, setRows] = useState<CashShiftInfo[] | null>(null);
-    const [error, setError] = useState<string | null>(null);
-    const [tick, setTick] = useState(0);
-    const [retryable, setRetryable] = useState(false);
+/** Shifts per page: a busy branch closes several a day, 90 days is hundreds. */
+export const HISTORY_PAGE_SIZE = 25;
 
-    useEffect(() => {
-        let live = true;
-        setRows(null);
-        setError(null);
+/** "Caja › Historial de turnos": closed shifts, newest first, read page by page; each opens its close report. */
+export function ShiftHistoryScreen({ api, onOpen, onBack, now = () => new Date(), tzOffset }: { api: Pick<CashApi, 'historyPage'>; onOpen: (shiftId: number) => void; onBack: () => void; now?: () => Date; tzOffset?: number }) {
+    const [days, setDays] = useState(30);
+    const [tick, setTick] = useState(0);
+
+    // Local-day bounds as real instants: an evening shift (18:00+ in UTC-6 is already tomorrow in UTC) stays in today.
+    // Fixed per period choice (and retry): every page of one list reads the same window.
+    const range = useMemo(() => {
         const from = new Date(now());
         from.setDate(from.getDate() - days);
-        // Local-day bounds as real instants: an evening shift (18:00+ in UTC-6 is already tomorrow in UTC) stays in today.
-        const start = localDayBoundsIso(from, tzOffset).start;
-        const end = localDayBoundsIso(now(), tzOffset).end;
-        api.history({ from: start, to: end }).then(
-            (list) => live && setRows(list.filter((s) => s.endDate).sort((a, b) => String(b.endDate).localeCompare(String(a.endDate)))),
-            (cause) => {
-                if (!live) return;
-                setError(cashErrorText(cause, 'No se pudo cargar el historial.'));
-                setRetryable(isRetryable(cause));
-            },
-        );
-        return () => {
-            live = false;
-        };
+        return { from: localDayBoundsIso(from, tzOffset).start, to: localDayBoundsIso(now(), tzOffset).end };
         // `now` is a clock, not state.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [api, days, tick, tzOffset]);
+    }, [days, tick, tzOffset]);
+
+    const list = usePagedList<CashShiftInfo>((page, limit) => api.historyPage(range, page, limit), {
+        limit: HISTORY_PAGE_SIZE,
+        idOf: (s) => s.id,
+        key: `${range.from}|${range.to}|${tick}`,
+    });
+    const rows = list.items?.filter((s) => s.endDate) ?? null;
+    const error = list.error ? cashErrorText(list.error, 'No se pudo cargar el historial.') : null;
+    const retryable = list.error ? isRetryable(list.error) : false;
 
     return (
         <main className="cash" data-testid="cash-history">
@@ -96,6 +93,18 @@ export function ShiftHistoryScreen({ api, onOpen, onBack, now = () => new Date()
                         </li>
                     ))}
                 </ul>
+            )}
+            {list.items && (
+                <LoadMore
+                    shown={list.items.length}
+                    total={list.total}
+                    hasMore={list.hasMore}
+                    loading={list.loadingMore}
+                    error={list.moreError ? cashErrorText(list.moreError, 'No se pudieron cargar más turnos.') : null}
+                    onMore={list.loadMore}
+                    loadedMore={list.loadedMore}
+                    noun="turnos"
+                />
             )}
         </main>
     );

@@ -7,15 +7,16 @@ import { isVoidableOrderLine, isVoidedOrderLine, orderLineVoidBlocker } from '..
 import { useDebounce } from '../utils/useDebounce';
 import PaymentModal from '../components/PaymentModal';
 import {
-    AppSelect, Badge, Button, DataTable, DateInput, EmptyState, Field, FormSection, FullScreenModal, Input,
-    PageContent, PageHeader, SegmentedControl, Tabs, Textarea,
+    AppSelect, Badge, Button, DataTable, DateInput, Field, FormSection, FullScreenModal, IconButton, Input,
+    LoadErrorState, formatNumber, PageContent, PageHeader, TableToolbar, Tabs, Textarea,
     type Column, type Opt, type Tone,
 } from '@/ui';
 import {
     Send, CheckCircle, XCircle, CreditCard,
-    Printer, Package,
+    Printer, Package, Search, Ban, Download, Pencil,
 } from 'lucide-react';
-import type { Order, Warehouse } from '../types';
+import type { Order, SplitInvoice, Warehouse } from '../types';
+import InvoiceDetailsModal, { type InvoiceDetailsTarget } from '../components/InvoiceDetailsModal';
 import { useCurrency } from '../hooks/useCurrency';
 import { hasUsableCashShift } from '../utils/paymentAccess';
 import { getOrderStatusLabel } from '../utils/orderStatus';
@@ -26,6 +27,9 @@ import { readServerPagination } from '../utils/serverPagination';
 import { preferredSaleWarehouseId } from '../utils/saleWarehouse';
 import './Orders.css';
 import { getApiErrorMessage } from '../utils/apiError';
+import {
+    renderInvoiceHtml, renderInvoiceLoadingHtml, renderInvoicesHtml, snapshotFromResponse, writeAndPrint,
+} from '../utils/invoicePrint';
 import { notifyError } from '../services/notify';
 
 const ORDERS_PAGE_SIZE = 50;
@@ -35,6 +39,8 @@ interface ActiveShiftStatus {
     requiresClose: boolean;
     shift?: { cashRegister?: { branch?: { id: number } } } | null;
 }
+
+const ORDER_STATUS_TABS = ['all', 'OPEN', 'SENT_TO_KITCHEN', 'READY', 'DELIVERED', 'PAID', 'CANCELLED'] as const;
 
 export default function Orders() {
     const { user } = useAuth();
@@ -46,6 +52,7 @@ export default function Orders() {
     const canPayOrder = canCreatePayment(user);
     const canDeliver = canDeliverOrder(user);
     const canIssueInvoice = hasPermission(user, 'invoices.issue', ['SUPERADMIN', 'ADMIN', 'CAJERO']);
+    const canViewInvoice = hasPermission(user, 'invoices.view', ['SUPERADMIN', 'ADMIN', 'CAJERO']);
     const canVoidLines = canVoidKitchenLine(user);
     const userRoleNames = getUserRoleNames(user);
     const isWaiterWithoutAdministrativeRole = userRoleNames.includes('MESERO')
@@ -57,9 +64,12 @@ export default function Orders() {
     const [statusFilter, setStatusFilter] = useState<string>('all');
     const [page, setPage] = useState(1);
     const [totalOrders, setTotalOrders] = useState(0);
+    // Total por estado (mismo rango y búsqueda) para los badges de todas las pestañas.
+    const [statusCounts, setStatusCounts] = useState<Record<string, number>>({});
     const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
     const [voidLineItemId, setVoidLineItemId] = useState<number | null>(null);
-    const [activeTab, setActiveTab] = useState<'info' | 'items'>('info');
+    const [detailsTarget, setDetailsTarget] = useState<InvoiceDetailsTarget | null>(null);
+    const [splitInvoices, setSplitInvoices] = useState<SplitInvoice[]>([]);
     const [isSidebarOpen, setIsSidebarOpen] = useState(false);
     const [searchQuery, setSearchQuery] = useState('');
     const debouncedSearch = useDebounce(searchQuery, 300);
@@ -81,6 +91,7 @@ export default function Orders() {
     const [cancelReason, setCancelReason] = useState('');
     const [cancelWarehouseId, setCancelWarehouseId] = useState<number | null>(null);
     const [cancelWarehouses, setCancelWarehouses] = useState<Warehouse[]>([]);
+    const [cancelling, setCancelling] = useState(false);
 
     const [showDeliveryModal, setShowDeliveryModal] = useState(false);
     const [deliveryOrder, setDeliveryOrder] = useState<Order | null>(null);
@@ -121,6 +132,20 @@ export default function Orders() {
                 default:
                     startDate = new Date(now.getTime() - (24 * 60 * 60 * 1000)).toISOString();
             }
+
+            const countBase = { startDate, endDate, ...(debouncedSearch.trim() ? { search: debouncedSearch.trim() } : {}) };
+            void Promise.all(ORDER_STATUS_TABS.map(async (status) => {
+                try {
+                    const r = await ordersAPI.getAll({ ...countBase, ...(status !== 'all' ? { status } : {}), page: 1, limit: 1 });
+                    const rows = Array.isArray(r.data?.data) ? r.data.data : [];
+                    return [status as string, readServerPagination(r.data, rows.length, 1, 1).total] as [string, number];
+                } catch {
+                    return null;
+                }
+            })).then((entries) => {
+                if (requestId !== loadOrdersRequestRef.current) return;
+                setStatusCounts(Object.fromEntries(entries.filter((e): e is [string, number] => e !== null)));
+            });
 
             const response = await ordersAPI.getAll({
                 startDate,
@@ -194,7 +219,6 @@ export default function Orders() {
 
     const handleViewDetails = (order: Order) => {
         setSelectedOrder(order);
-        setActiveTab('info');
         setIsSidebarOpen(true);
     };
 
@@ -275,7 +299,7 @@ export default function Orders() {
         if (result?.fiscalInvoiceError) {
             showWarning(`El pago fue confirmado, pero la factura fiscal debe reintentarse: ${result.fiscalInvoiceError}`);
         } else if (result?.fiscalInvoice && !result.invoicePrinted) {
-            showWarning('Pago y factura fiscal confirmados. Usa Descargar Factura porque el navegador bloqueó la impresión.');
+            showWarning('Pago y factura fiscal confirmados. El navegador bloqueó la impresión: usa «Imprimir ticket» o «Descargar PDF» en el detalle de la orden.');
         } else if (result?.fiscalInvoice) {
             success(`Pago confirmado y factura ${result.fiscalInvoice.invoiceNumber} emitida.`);
         }
@@ -326,6 +350,7 @@ export default function Orders() {
             showWarning('Selecciona la bodega que registrará el desperdicio de los productos ya enviados.');
             return;
         }
+        setCancelling(true);
         try {
             await ordersAPI.cancel(cancelOrder.id, cancelReason, cancelWarehouseId ?? undefined);
             loadOrders();
@@ -337,6 +362,8 @@ export default function Orders() {
         } catch (error) {
             console.error('Error cancelling order:', error);
             showError(getApiErrorMessage(error, 'Error al cancelar la orden'));
+        } finally {
+            setCancelling(false);
         }
     };
 
@@ -362,6 +389,82 @@ export default function Orders() {
             showError(message || 'No se pudo generar la factura oficial.');
         }
     };
+
+    /** Imprime el ticket (80 mm) desde el snapshot fiscal; la ventana se abre dentro del clic para evitar el bloqueo de emergentes. */
+    const handlePrintTicket = async (order: Order) => {
+        const ticketWindow = window.open('', '_blank');
+        if (!ticketWindow) {
+            showError('No se pudo abrir el ticket. Permite ventanas emergentes e inténtalo de nuevo.');
+            return;
+        }
+        try {
+            ticketWindow.document.write(renderInvoiceLoadingHtml(order.id));
+            ticketWindow.document.close();
+            const res = await invoicesAPI.getData(order.id);
+            writeAndPrint(ticketWindow, renderInvoiceHtml(res.data?.data));
+        } catch (error) {
+            if (!ticketWindow.closed) ticketWindow.close();
+            showError(getApiErrorMessage(error, 'No se pudo preparar el ticket de la factura.'));
+        }
+    };
+
+    /**
+     * Orden dividida: imprime todas las facturas vigentes de sus comensales en UNA ventana
+     * (una página por factura). Las anuladas no se reimprimen.
+     */
+    const handlePrintSplitInvoices = async (order: Order) => {
+        const ticketWindow = window.open('', '_blank');
+        if (!ticketWindow) {
+            showError('No se pudo abrir el ticket. Permite ventanas emergentes e inténtalo de nuevo.');
+            return;
+        }
+        try {
+            ticketWindow.document.write(renderInvoiceLoadingHtml(order.id));
+            ticketWindow.document.close();
+            const res = await ordersAPI.listSplitInvoices(order.id);
+            const rows: SplitInvoice[] = Array.isArray(res.data?.data) ? res.data.data : [];
+            const issued = rows.filter((row) => row.fiscalStatus !== 'CANCELLED');
+            if (issued.length === 0) throw new Error('La orden no tiene facturas de comensal vigentes para imprimir.');
+            const snapshots = await Promise.all(issued.map(async (row) => {
+                if (row.data && typeof row.data === 'object') return row.data;
+                const detail = await invoicesAPI.getSplit(row.id);
+                return snapshotFromResponse(detail.data?.data);
+            }));
+            writeAndPrint(ticketWindow, renderInvoicesHtml(snapshots));
+        } catch (error) {
+            if (!ticketWindow.closed) ticketWindow.close();
+            showError(getApiErrorMessage(error, 'No se pudieron preparar las facturas de los comensales.'));
+        }
+    };
+
+    // showError puede cambiar de identidad entre renders: se lee por ref para no re-disparar la carga.
+    const showErrorRef = useRef(showError);
+    showErrorRef.current = showError;
+    const splitInvoicesRequestRef = useRef(0);
+    const loadSplitInvoices = useCallback(async (orderId: number) => {
+        const requestId = ++splitInvoicesRequestRef.current;
+        try {
+            const res = await ordersAPI.listSplitInvoices(orderId);
+            if (requestId !== splitInvoicesRequestRef.current) return;
+            setSplitInvoices(Array.isArray(res.data?.data) ? res.data.data : []);
+        } catch (error) {
+            if (requestId !== splitInvoicesRequestRef.current) return;
+            setSplitInvoices((current) => (current.length ? [] : current));
+            showErrorRef.current(getApiErrorMessage(error, 'No se pudieron cargar las facturas de los comensales.'));
+        }
+    }, []);
+
+    const selectedOrderId = selectedOrder?.id;
+    const selectedOrderIsSplit = selectedOrder?.invoiceFiscalStatus === 'SPLIT';
+    useEffect(() => {
+        // GET /orders/:id/split-invoices exige invoices.view: sin él (p. ej. mesero) no se consulta.
+        if (!isSidebarOpen || !selectedOrderId || !selectedOrderIsSplit || !canViewInvoice) {
+            splitInvoicesRequestRef.current += 1;
+            setSplitInvoices((current) => (current.length ? [] : current));
+            return;
+        }
+        void loadSplitInvoices(selectedOrderId);
+    }, [canViewInvoice, isSidebarOpen, selectedOrderId, selectedOrderIsSplit, loadSplitInvoices]);
 
     const downloadFiscalCounterDocument = async (order: Order, kind: 'CREDIT_NOTE' | 'CANCELLATION') => {
         try {
@@ -461,24 +564,24 @@ export default function Orders() {
 
         if (order.status === 'OPEN' && canSendKitchen) {
             buttons.push(
-                <Button key="send" variant="primary" onClick={() => handleUpdateStatus(order.id, 'SENT_TO_KITCHEN')}>
-                    <Send size={16} /> Enviar a Cocina
+                <Button key="send" variant="primary" icon={Send} onClick={() => handleUpdateStatus(order.id, 'SENT_TO_KITCHEN')}>
+                    Enviar a Cocina
                 </Button>
             );
         }
 
         if (canManageKitchen && (order.status === 'SENT_TO_KITCHEN' || order.status === 'IN_PREPARATION')) {
             buttons.push(
-                <Button key="ready" variant="primary" onClick={() => handleUpdateStatus(order.id, 'READY')}>
-                    <CheckCircle size={16} /> Marcar Lista
+                <Button key="ready" variant="primary" icon={CheckCircle} onClick={() => handleUpdateStatus(order.id, 'READY')}>
+                    Marcar Lista
                 </Button>
             );
         }
 
         if (canDeliver && order.status === 'READY' && (order.financialStatus === 'PAID' || Math.round(Number(order.total) * 100) === 0)) {
             buttons.push(
-                <Button key="delivered" variant="primary" onClick={() => void openDeliveryModal(order)}>
-                    <Package size={16} /> Entregar
+                <Button key="delivered" variant="primary" icon={Package} onClick={() => void openDeliveryModal(order)}>
+                    Entregar
                 </Button>
             );
         }
@@ -493,10 +596,12 @@ export default function Orders() {
                 <Button
                     key="pay"
                     variant="primary"
+                    icon={CreditCard}
+                    loading={preparingPaymentOrderId === order.id}
                     disabled={preparingPaymentOrderId === order.id}
                     onClick={() => void handlePaymentClick(order)}
                 >
-                    <CreditCard size={16} /> {preparingPaymentOrderId === order.id ? 'Preparando…' : 'Cobrar'}
+                    {preparingPaymentOrderId === order.id ? 'Preparando…' : 'Cobrar'}
                 </Button>
             );
         }
@@ -511,13 +616,21 @@ export default function Orders() {
             && !(isWaiterWithoutAdministrativeRole && wasSentToKitchen)
         ) {
             buttons.push(
-                <Button key="cancel" variant="danger" onClick={() => void openCancelModal(order)}>
-                    <XCircle size={16} /> Cancelar
+                <Button key="cancel" variant="danger" icon={XCircle} onClick={() => void openCancelModal(order)}>
+                    Cancelar
                 </Button>
             );
         }
 
-        if (
+        const isSplitInvoiced = order.invoiceFiscalStatus === 'SPLIT';
+        if (isSplitInvoiced) {
+            // Orden dividida: no hay factura de orden; cada comensal tiene la suya.
+            if (canViewInvoice) buttons.push(
+                <Button key="split-print" variant="secondary" icon={Printer} onClick={() => void handlePrintSplitInvoices(order)}>
+                    Imprimir facturas de comensal
+                </Button>
+            );
+        } else if (
             order.invoiceNumber
             || (
                 canIssueInvoice
@@ -526,22 +639,41 @@ export default function Orders() {
             )
         ) {
             buttons.push(
-                <Button key="reprint" variant="secondary" onClick={() => void handleReprintInvoice(order)}>
-                    <Printer size={16} /> {order.invoiceNumber ? 'Descargar Factura' : 'Emitir Factura Original'}
+                <Button key="reprint" variant="secondary" icon={order.invoiceNumber ? Download : Printer} onClick={() => void handleReprintInvoice(order)}>
+                    {order.invoiceNumber ? 'Descargar PDF' : 'Emitir Factura Original'}
                 </Button>
             );
+            if (order.invoiceNumber) {
+                buttons.push(
+                    <Button key="ticket" variant="secondary" icon={Printer} onClick={() => void handlePrintTicket(order)}>
+                        Imprimir ticket
+                    </Button>
+                );
+                if (canIssueInvoice && (order.invoiceFiscalStatus ?? 'ISSUED') === 'ISSUED') {
+                    buttons.push(
+                        <Button
+                            key="invoice-details"
+                            variant="secondary"
+                            icon={Pencil}
+                            onClick={() => setDetailsTarget({ kind: 'ORDER', orderId: order.id, invoiceNumber: order.invoiceNumber! })}
+                        >
+                            Editar datos de factura
+                        </Button>
+                    );
+                }
+            }
         }
         if (order.fiscalCreditNote) {
             buttons.push(
                 <Button key="credit-note" variant="secondary" onClick={() => void downloadFiscalCounterDocument(order, 'CREDIT_NOTE')}>
-                    <Printer size={16} /> Nota de crédito
+                    Nota de crédito
                 </Button>
             );
         }
         if (order.fiscalInvoiceCancellation) {
             buttons.push(
                 <Button key="invoice-cancellation" variant="secondary" onClick={() => void downloadFiscalCounterDocument(order, 'CANCELLATION')}>
-                    <Printer size={16} /> Constancia de anulación
+                    Constancia de anulación
                 </Button>
             );
         }
@@ -553,7 +685,7 @@ export default function Orders() {
     const filteredOrders = orders.filter(o => statusFilter === 'all'
         || (statusFilter === 'PAID' ? o.financialStatus === 'PAID' : o.status === statusFilter));
 
-    const statusOptions: { value: string; label: string }[] = [
+    const statusOptions: { value: (typeof ORDER_STATUS_TABS)[number]; label: string }[] = [
         { value: 'all', label: 'Todas' },
         { value: 'OPEN', label: 'Abierta' },
         { value: 'SENT_TO_KITCHEN', label: 'En cocina' },
@@ -570,17 +702,118 @@ export default function Orders() {
     ];
     const rangeLabel = dateOptions.find((o) => o.value === dateRange)?.label ?? '';
 
-    const columns: Column<Order>[] = [
-        { key: 'id', header: '#', width: '0.8fr', render: (o) => `#${o.id}` },
-        { key: 'time', header: 'Hora', width: '1fr', render: (o) => new Date(o.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) },
-        { key: 'status', header: 'Estado', width: '1.5fr', type: 'status', render: (o) => <Badge tone={getStatusTone(o.status)} dot>{getStatusText(o.status)}</Badge> },
-        { key: 'financial', header: 'Pago', width: '1.7fr', type: 'status', render: (o) => <Badge tone={financialTone(o)}>{financialLabel(o)}</Badge> },
-        { key: 'table', header: 'Mesa', width: '1.3fr', render: (o) => (o.table ? `Mesa ${o.table.number}` : 'Para llevar') },
-        { key: 'waiter', header: 'Mesero', width: '1fr', render: (o) => o.user?.name || 'N/D' },
-        { key: 'customer', header: 'Cliente', width: '1fr', hideBelow: 'lg', render: (o) => o.customerName || '' },
-        { key: 'items', header: 'Items', width: '0.8fr', type: 'number', decimals: 0, accessor: (o) => o.items?.length ?? 0 },
-        { key: 'total', header: `Total (${currencySymbol})`, width: '1.3fr', type: 'money', accessor: (o) => Number(o.total) },
+    const printSplitInvoice = async (row: SplitInvoice) => {
+        const ticketWindow = window.open('', '_blank');
+        if (!ticketWindow) {
+            showError('No se pudo abrir el ticket. Permite ventanas emergentes e inténtalo de nuevo.');
+            return;
+        }
+        try {
+            ticketWindow.document.write(renderInvoiceLoadingHtml(row.orderId));
+            ticketWindow.document.close();
+            const res = await invoicesAPI.getSplit(row.id);
+            writeAndPrint(ticketWindow, renderInvoiceHtml(snapshotFromResponse(res.data?.data)));
+        } catch (error) {
+            if (!ticketWindow.closed) ticketWindow.close();
+            showError(getApiErrorMessage(error, 'No se pudo preparar el ticket de la factura.'));
+        }
+    };
+
+    const splitInvoiceColumns: Column<SplitInvoice>[] = [
+        { key: 'invoiceNumber', header: 'Número' },
+        { key: 'payerName', header: 'Comensal' },
+        {
+            key: 'fiscalStatus', header: 'Estado', type: 'status',
+            render: (row) => (
+                <Badge tone={row.fiscalStatus === 'CANCELLED' ? 'neutral' : 'success'} dot>
+                    {row.fiscalStatus === 'CANCELLED' ? 'Anulada' : 'Emitida'}
+                </Badge>
+            ),
+        },
+        {
+            key: 'actions', header: '', width: '88px', type: 'actions',
+            render: (row) => (
+                <span className="order-detail__row-actions">
+                    <IconButton size="sm" icon={Printer} tooltip="Imprimir ticket" label={`Imprimir ticket de ${row.invoiceNumber}`} onClick={() => void printSplitInvoice(row)} />
+                    {canIssueInvoice && row.fiscalStatus !== 'CANCELLED' && (
+                        <IconButton
+                            size="sm"
+                            icon={Pencil}
+                            tooltip="Editar datos de factura"
+                            label={`Editar datos de factura ${row.invoiceNumber}`}
+                            onClick={() => setDetailsTarget({ kind: 'SPLIT', splitInvoiceId: row.id, invoiceNumber: row.invoiceNumber, payerName: row.payerName })}
+                        />
+                    )}
+                </span>
+            ),
+        },
     ];
+
+    const columns: Column<Order>[] = [
+        { key: 'id', header: '#', render: (o) => `#${o.id}` },
+        { key: 'time', header: 'Hora', type: 'time', render: (o) => new Date(o.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) },
+        { key: 'status', header: 'Estado', type: 'status', render: (o) => <Badge tone={getStatusTone(o.status)} dot>{getStatusText(o.status)}</Badge> },
+        { key: 'financial', header: 'Pago', type: 'status', render: (o) => <Badge tone={financialTone(o)}>{financialLabel(o)}</Badge> },
+        { key: 'table', header: 'Mesa', render: (o) => (o.table ? `Mesa ${o.table.number}` : 'Para llevar') },
+        { key: 'waiter', header: 'Mesero', render: (o) => o.user?.name || 'N/D' },
+        { key: 'customer', header: 'Cliente', hideBelow: 'lg', render: (o) => o.customerName || '' },
+        { key: 'items', header: 'Ítems', type: 'qty', decimals: 0, accessor: (o) => o.items?.length ?? 0 },
+        { key: 'total', header: `Total (${currencySymbol})`, type: 'money', accessor: (o) => Number(o.total) },
+    ];
+
+    type OrderItemRow = Order['items'][number];
+    const lineColumns: Column<OrderItemRow>[] = [
+        { key: 'qty', header: 'Cant.', type: 'qty', decimals: 0, accessor: (item) => (isVoidedOrderLine(item) ? item.voidedQuantity : item.quantity) },
+        {
+            key: 'name',
+            header: 'Producto',
+            render: (item) => isVoidedOrderLine(item) ? (
+                <span className="order-line is-voided" title={item.voidReason || undefined}>
+                    <span className="order-line__name">{item.menuItem?.name || 'Item eliminado'}</span>
+                    {item.voidReason && <small>Anulado: {item.voidReason}</small>}
+                </span>
+            ) : (
+                <span className="order-line">
+                    <span className="order-line__name">{item.menuItem?.name || 'Item eliminado'}</span>
+                    {item.notes && <small>{item.notes}</small>}
+                </span>
+            ),
+        },
+        {
+            key: 'unitPrice',
+            header: `P. unitario (${currencySymbol})`,
+            type: 'money',
+            accessor: (item) => (isVoidedOrderLine(item) ? null : Number(item.price)),
+            render: (item) => (isVoidedOrderLine(item) ? null : formatNumber(Number(item.price), 2)),
+        },
+        {
+            key: 'amount',
+            header: `Importe (${currencySymbol})`,
+            type: 'money',
+            accessor: (item) => (isVoidedOrderLine(item) ? null : Number(item.subtotal)),
+            render: (item) => (isVoidedOrderLine(item) ? <Badge tone="danger">Anulado</Badge> : formatNumber(Number(item.subtotal), 2)),
+        },
+        {
+            key: 'actions',
+            header: 'Acciones',
+            type: 'actions',
+            render: (item) => (!isVoidedOrderLine(item) && selectedOrder && canVoidLines && isVoidableOrderLine(item) && !orderLineVoidBlocker(selectedOrder) ? (
+                <IconButton size="sm" icon={Ban} tone="danger" tooltip="Anular línea y registrar merma" label={`Anular ${item.menuItem?.name || 'línea'}`} onClick={() => setVoidLineItemId(item.id)} />
+            ) : null),
+        },
+    ];
+
+    // Acciones de la orden en el pie del modal: cancelar a la izquierda, el resto a la derecha.
+    const orderActions = selectedOrder ? getActionButtons(selectedOrder) : [];
+    const orderFooterStart = orderActions.filter((b) => b.key === 'cancel');
+    const orderFooterEnd = orderActions.filter((b) => b.key !== 'cancel');
+    const loadErrorMessage = 'No se pudieron cargar las órdenes. Los datos mostrados pueden estar desactualizados.';
+    const formatDateTime = (value: string) => new Date(value).toLocaleString('es-ES', {
+        day: '2-digit',
+        month: 'short',
+        hour: '2-digit',
+        minute: '2-digit',
+    });
 
     return (
         <PageContent>
@@ -589,40 +822,45 @@ export default function Orders() {
                 description={`Control operativo de sala y cocina · ${rangeLabel}`}
             />
 
-            <div className="orders-filters">
-                <SegmentedControl ariaLabel="Estado de la orden" options={statusOptions} value={statusFilter} onChange={setStatusFilter} />
-                <div className="orders-filters__field">
-                    <AppSelect<'24h' | '7d' | '30d' | 'custom'>
-                        aria-label="Filtrar por fecha"
-                        options={dateOptions}
-                        value={dateRange}
-                        onChange={(v) => { if (v) setDateRange(v); }}
-                        isClearable={false}
-                        placeholder="Filtrar por fecha"
-                    />
-                </div>
-                <div className="orders-filters__field">
-                    <Input
-                        aria-label="Buscar órdenes por número, mesa, mesero, cliente o factura"
-                        placeholder="Buscar por #, mesa, mesero o cliente..."
-                        value={searchQuery}
-                        onChange={(e) => setSearchQuery(e.target.value)}
-                    />
-                </div>
-                {dateRange === 'custom' && (
-                    <div className="orders-filters__dates">
-                        <DateInput aria-label="Desde" value={customStartDate} onChange={(e) => setCustomStartDate(e.target.value)} />
-                        <span aria-hidden="true">-</span>
-                        <DateInput aria-label="Hasta" value={customEndDate} onChange={(e) => setCustomEndDate(e.target.value)} />
-                    </div>
-                )}
-            </div>
+            <Tabs
+                ariaLabel="Estado de la orden"
+                active={statusFilter}
+                onChange={setStatusFilter}
+                tabs={statusOptions.map((o) => ({
+                    id: o.value,
+                    label: o.label,
+                    badge: loadError ? undefined : o.value === statusFilter && !loading ? totalOrders : statusCounts[o.value],
+                }))}
+            />
 
-            {loadError && (
-                <div className="orders-warning" role="alert">
-                    <span>No se pudieron cargar las órdenes. Los datos mostrados pueden estar desactualizados.</span>
-                    <Button size="sm" onClick={() => void loadOrders()}>Reintentar</Button>
-                </div>
+            <TableToolbar>
+                <Input
+                    type="search"
+                    prefix={<Search size={16} aria-hidden="true" />}
+                    aria-label="Buscar órdenes por número, mesa, mesero, cliente o factura"
+                    placeholder="Buscar por #, mesa, mesero o cliente..."
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                />
+                <AppSelect<'24h' | '7d' | '30d' | 'custom'>
+                    aria-label="Filtrar por fecha"
+                    options={dateOptions}
+                    value={dateRange}
+                    onChange={(v) => { if (v) setDateRange(v); }}
+                    isClearable={false}
+                    placeholder="Filtrar por fecha"
+                />
+                {dateRange === 'custom' && (
+                    <DateInput aria-label="Desde" value={customStartDate} onChange={(e) => setCustomStartDate(e.target.value)} />
+                )}
+                {dateRange === 'custom' && (
+                    <DateInput aria-label="Hasta" value={customEndDate} onChange={(e) => setCustomEndDate(e.target.value)} />
+                )}
+            </TableToolbar>
+
+            {/* Con filas ya cargadas se conservan (pueden estar desactualizadas) y el aviso queda encima. */}
+            {loadError && filteredOrders.length > 0 && (
+                <LoadErrorState message={loadErrorMessage} onRetry={() => void loadOrders()} />
             )}
 
             <DataTable
@@ -631,174 +869,185 @@ export default function Orders() {
                 rows={filteredOrders}
                 rowKey={(o) => o.id}
                 loading={loading}
+                error={loadError && filteredOrders.length === 0 ? loadErrorMessage : null}
+                onRetry={() => void loadOrders()}
                 resetKey={`${statusFilter}|${debouncedSearch}|${dateRange}`}
                 pagination={{ mode: 'server', page, pageSize: ORDERS_PAGE_SIZE, total: totalOrders, onChange: (nextPage) => setPage(nextPage) }}
                 pageSizeOptions={[ORDERS_PAGE_SIZE]}
                 onRowClick={handleViewDetails}
-                empty={<EmptyState title="Sin órdenes" description="No hay órdenes con los filtros seleccionados." />}
+                empty="No hay órdenes con los filtros seleccionados."
             />
 
-            {/* Sidebar Details */}
             <FullScreenModal
                 isOpen={isSidebarOpen}
                 onClose={() => setIsSidebarOpen(false)}
                 title={`Orden #${selectedOrder?.id ?? ''}`}
+                subtitle={selectedOrder ? `${selectedOrder.table ? `Mesa ${selectedOrder.table.number}` : 'Para Llevar'} · ${formatDateTime(selectedOrder.createdAt)}` : undefined}
+                status={selectedOrder ? <Badge tone={getStatusTone(selectedOrder.status)} dot>{getStatusText(selectedOrder.status)}</Badge> : undefined}
+                footerStart={orderFooterStart.length > 0 ? orderFooterStart : undefined}
+                footer={orderFooterEnd.length > 0 ? orderFooterEnd : undefined}
             >
                 {selectedOrder && (
-                    <div className="order-detail-content">
-                        {/* Tabs */}
-                        <Tabs
-                            ariaLabel="Detalle de la orden"
-                            active={activeTab}
-                            onChange={(id) => setActiveTab(id as 'info' | 'items')}
-                            tabs={[
-                                { id: 'info', label: 'Información' },
-                                { id: 'items', label: 'Productos', badge: selectedOrder.items?.length || 0 },
-                            ]}
-                        />
-
-                        <div className="tab-content-scroll">
-                            {activeTab === 'info' ? (
-                                <div className="tab-pane animate-fade-in">
-                                    {/* Info Grid */}
-                                    <div className="detail-info-grid">
-                                        <div className="detail-info-item">
-                                            <span className="detail-label">Estado</span>
-                                            <span className="detail-value"><Badge tone={getStatusTone(selectedOrder.status)} dot>{getStatusText(selectedOrder.status)}</Badge></span>
-                                        </div>
-                                        <div className="detail-info-item">
-                                            <span className="detail-label">Estado financiero</span>
-                                            <span className="detail-value">
-                                                {selectedOrder.financialStatus === 'PAID' ? 'Pagada' : selectedOrder.financialStatus === 'PARTIAL' ? 'Pago parcial' : 'Pendiente de pago'}
-                                            </span>
-                                        </div>
-                                        <div className="detail-info-item">
-                                            <span className="detail-label">Fecha y Hora</span>
-                                            <span className="detail-value">
-                                                {new Date(selectedOrder.createdAt).toLocaleString('es-ES', {
-                                                    day: '2-digit',
-                                                    month: 'short',
-                                                    hour: '2-digit',
-                                                    minute: '2-digit'
-                                                })}
-                                            </span>
-                                        </div>
-                                        <div className="detail-info-item">
-                                            <span className="detail-label">Mesa</span>
-                                            <span className="detail-value">{selectedOrder.table ? `Mesa ${selectedOrder.table.number}` : 'Para Llevar'}</span>
-                                        </div>
-                                        <div className="detail-info-item">
-                                            <span className="detail-label">Mesero</span>
-                                            <span className="detail-value" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                                {selectedOrder.user?.color && (
-                                                    <span style={{
-                                                        width: '10px', height: '10px', borderRadius: '50%',
-                                                        backgroundColor: selectedOrder.user.color, flexShrink: 0,
-                                                        border: '1px solid var(--ui-border)'
-                                                    }} />
-                                                )}
-                                                {selectedOrder.user?.name || 'Sin asignar'}
-                                            </span>
-                                        </div>
-                                        {selectedOrder.customerName && (
-                                            <div className="detail-info-item customer-item">
-                                                <span className="detail-label">Cliente</span>
-                                                <span className="detail-value">{selectedOrder.customerName}</span>
-                                            </div>
-                                        )}
-                                        {selectedOrder.invoiceNumber && (
-                                            <div className="detail-info-item">
-                                                <span className="detail-label">Estado fiscal</span>
-                                                <span className="detail-value">
-                                                    {selectedOrder.invoiceFiscalStatus === 'CREDITED'
-                                                        ? `Acreditada · ${selectedOrder.fiscalCreditNote?.number || ''}`
-                                                        : selectedOrder.invoiceFiscalStatus === 'CANCELLED'
-                                                            ? 'Anulada'
-                                                            : 'Emitida'}
-                                                </span>
-                                            </div>
-                                        )}
-                                        {selectedOrder.status === 'CANCELLED' && (
-                                            <div className="order-cancel-block">
-                                                {selectedOrder.cancelledBy && (
-                                                    <div className="detail-info-item">
-                                                        <span className="detail-label order-cancel-label">Cancelada por</span>
-                                                        <span className="detail-value">{selectedOrder.cancelledBy.name}</span>
-                                                    </div>
-                                                )}
-                                                {selectedOrder.cancelReason && (
-                                                    <div className="detail-info-item">
-                                                        <span className="detail-label order-cancel-label">Motivo</span>
-                                                        <span className="detail-value">{selectedOrder.cancelReason}</span>
-                                                    </div>
-                                                )}
-                                                {selectedOrder.cancelledAt && (
-                                                    <div className="detail-info-item">
-                                                        <span className="detail-label order-cancel-label">Fecha cancelación</span>
-                                                        <span className="detail-value">{new Date(selectedOrder.cancelledAt).toLocaleString('es-ES')}</span>
-                                                    </div>
-                                                )}
-                                            </div>
-                                        )}
-                                    </div>
-
-                                    {/* Financials Section */}
-                                    <div className="financials-section">
-                                        <div className="fin-row">
-                                            <span>Subtotal</span>
-                                            <span>{formatMoney(Number(selectedOrder.total))}</span>
-                                        </div>
-                                        <div className="fin-row total">
-                                            <span>Total a Pagar</span>
-                                            <span>{formatMoney(Number(selectedOrder.total))}</span>
-                                        </div>
-                                    </div>
-                                </div>
-                            ) : (
-                                <div className="tab-pane animate-fade-in">
-                                    {/* Items */}
-                                    <div className="detail-items">
-                                        {selectedOrder.items?.map((item) => isVoidedOrderLine(item) ? (
-                                            <div key={item.id} className="detail-item-row order-line-voided" title={item.voidReason || undefined}>
-                                                <span className="item-qty">{item.voidedQuantity}x</span>
-                                                <div className="item-info">
-                                                    <div className="item-name order-line-voided-name">{item.menuItem?.name || 'Item eliminado'}</div>
-                                                    {item.voidReason && <div className="item-notes">Anulado: {item.voidReason}</div>}
-                                                </div>
-                                                <span className="order-line-void-badge">Anulado</span>
-                                            </div>
-                                        ) : (
-                                            <div key={item.id || item.menuItemId} className="detail-item-row">
-                                                <span className="item-qty">{item.quantity}x</span>
-                                                <div className="item-info">
-                                                    <div className="item-name">{item.menuItem?.name || 'Item eliminado'}</div>
-                                                    {item.notes && <div className="item-notes">{item.notes}</div>}
-                                                </div>
-                                                <span className="item-price">{formatMoney(Number(item.subtotal))}</span>
-                                                {canVoidLines && isVoidableOrderLine(item) && !orderLineVoidBlocker(selectedOrder) && (
-                                                    <button
-                                                        type="button"
-                                                        className="order-line-void-btn"
-                                                        onClick={() => setVoidLineItemId(item.id)}
-                                                        title="Anular línea y registrar merma"
-                                                    >
-                                                        Anular
-                                                    </button>
-                                                )}
-                                            </div>
-                                        ))}
-                                    </div>
+                    <div className="order-detail">
+                        <dl className="order-detail__list" aria-label="Datos de la orden">
+                            <div>
+                                <dt>Mesa</dt>
+                                <dd>{selectedOrder.table ? `Mesa ${selectedOrder.table.number}` : 'Para Llevar'}</dd>
+                            </div>
+                            <div>
+                                <dt>Mesero</dt>
+                                <dd className="order-detail__waiter">
+                                    {selectedOrder.user?.color && (
+                                        <span
+                                            className="order-detail__waiter-dot"
+                                            style={{ backgroundColor: selectedOrder.user.color }}
+                                            aria-hidden="true"
+                                        />
+                                    )}
+                                    {selectedOrder.user?.name || 'Sin asignar'}
+                                </dd>
+                            </div>
+                            <div>
+                                <dt>Fecha y Hora</dt>
+                                <dd>{formatDateTime(selectedOrder.createdAt)}</dd>
+                            </div>
+                            <div>
+                                <dt>Estado financiero</dt>
+                                <dd><Badge tone={financialTone(selectedOrder)}>{financialLabel(selectedOrder)}</Badge></dd>
+                            </div>
+                            {selectedOrder.customerName && (
+                                <div>
+                                    <dt>Cliente</dt>
+                                    <dd>{selectedOrder.customerName}</dd>
                                 </div>
                             )}
-                        </div>
+                            {selectedOrder.invoiceFiscalStatus === 'SPLIT' && (
+                                <div>
+                                    <dt>Estado fiscal</dt>
+                                    <dd>Facturada por comensal</dd>
+                                </div>
+                            )}
+                            {selectedOrder.invoiceNumber && (
+                                <div>
+                                    <dt>Estado fiscal</dt>
+                                    <dd>
+                                        {selectedOrder.invoiceFiscalStatus === 'CREDITED'
+                                            ? `Acreditada · ${selectedOrder.fiscalCreditNote?.number || ''}`
+                                            : selectedOrder.invoiceFiscalStatus === 'CANCELLED'
+                                                ? 'Anulada'
+                                                : 'Emitida'}
+                                    </dd>
+                                </div>
+                            )}
+                        </dl>
 
-                        {/* Actions */}
-                        <div className="action-bar-sticky">
-                            {getActionButtons(selectedOrder)}
-                        </div>
+                        {selectedOrder.status === 'CANCELLED' && (selectedOrder.cancelledBy || selectedOrder.cancelReason || selectedOrder.cancelledAt) && (
+                            <section className="order-detail__section" aria-label="Cancelación">
+                                <h3 className="order-detail__heading order-detail__heading--danger">Cancelación</h3>
+                                <dl className="order-detail__list">
+                                    {selectedOrder.cancelledBy && (
+                                        <div>
+                                            <dt>Cancelada por</dt>
+                                            <dd>{selectedOrder.cancelledBy.name}</dd>
+                                        </div>
+                                    )}
+                                    {selectedOrder.cancelReason && (
+                                        <div>
+                                            <dt>Motivo</dt>
+                                            <dd>{selectedOrder.cancelReason}</dd>
+                                        </div>
+                                    )}
+                                    {selectedOrder.cancelledAt && (
+                                        <div>
+                                            <dt>Fecha cancelación</dt>
+                                            <dd>{new Date(selectedOrder.cancelledAt).toLocaleString('es-ES')}</dd>
+                                        </div>
+                                    )}
+                                </dl>
+                            </section>
+                        )}
+
+                        {selectedOrder.invoiceFiscalStatus === 'SPLIT' && canViewInvoice && (
+                            <section className="order-detail__section" aria-label="Facturas de comensal">
+                                <h3 className="order-detail__heading">Facturas de comensal ({splitInvoices.length})</h3>
+                                <DataTable<SplitInvoice>
+                                    ariaLabel="Facturas de comensal"
+                                    variant="flat"
+                                    columns={splitInvoiceColumns}
+                                    rows={splitInvoices}
+                                    rowKey={(row) => row.id}
+                                    hidePaginationIfSinglePage
+                                    empty="Sin facturas de comensal registradas."
+                                />
+                            </section>
+                        )}
+
+                        <section className="order-detail__section" aria-label="Productos de la orden">
+                            <h3 className="order-detail__heading">Productos ({selectedOrder.items?.length || 0})</h3>
+                            <DataTable<OrderItemRow>
+                                ariaLabel="Productos de la orden"
+                                variant="flat"
+                                columns={lineColumns}
+                                rows={selectedOrder.items ?? []}
+                                rowKey={(item) => item.id || item.menuItemId}
+                                hidePaginationIfSinglePage
+                                defaultPageSize={25}
+                                empty="Esta orden no tiene productos."
+                            />
+                        </section>
+
+                        <dl className="order-detail__totals" aria-label="Totales">
+                            {(() => {
+                                const lineSum = selectedOrder.items
+                                    .filter((item) => !isVoidedOrderLine(item))
+                                    .reduce((sum, item) => sum + Number(item.subtotal || 0), 0);
+                                const subtotal = selectedOrder.subtotal != null ? Number(selectedOrder.subtotal) : lineSum;
+                                const discount = Number(selectedOrder.discount || 0);
+                                const tip = Number(selectedOrder.tipAmount || 0);
+                                const tax = Number(selectedOrder.tax || 0);
+                                const other = Number(selectedOrder.total) - (subtotal - discount + tax + tip);
+                                const rows: Array<[string, number]> = [['Subtotal', subtotal]];
+                                if (discount > 0) rows.push(['Descuento', -discount]);
+                                if (tax > 0) rows.push(['Impuesto', tax]);
+                                if (Math.abs(other) >= 0.01) rows.push([other > 0 ? 'Impuestos y cargos' : 'Ajuste', other]);
+                                if (tip > 0) rows.push(['Propina', tip]);
+                                return rows.map(([label, value]) => (
+                                    <div key={label}>
+                                        <dt>{label}</dt>
+                                        <dd>{formatMoney(value)}</dd>
+                                    </div>
+                                ));
+                            })()}
+                            <div className="order-detail__grand">
+                                <dt>Total a Pagar</dt>
+                                <dd>{formatMoney(Number(selectedOrder.total))}</dd>
+                            </div>
+                        </dl>
                     </div>
                 )}
             </FullScreenModal>
+
+
+            <InvoiceDetailsModal
+                target={detailsTarget}
+                onClose={() => setDetailsTarget(null)}
+                onSaved={() => {
+                    void loadOrders();
+                    if (!selectedOrder) return;
+                    if (selectedOrder.invoiceFiscalStatus === 'SPLIT') {
+                        void loadSplitInvoices(selectedOrder.id);
+                        return;
+                    }
+                    // El detalle abierto muestra el cliente de la orden: se refresca con lo guardado.
+                    const orderId = selectedOrder.id;
+                    void ordersAPI.getById(orderId)
+                        .then((res) => {
+                            const updated = res.data?.data as Order | undefined;
+                            if (updated) setSelectedOrder((current) => (current && current.id === orderId ? { ...current, ...updated } : current));
+                        })
+                        .catch(() => undefined);
+                }}
+            />
 
             <KitchenLineVoidModal
                 isOpen={voidLineItemId !== null}
@@ -871,10 +1120,11 @@ export default function Orders() {
                 dirty={cancelReason.trim().length > 0}
                 footer={({ requestClose }) => (
                     <>
-                        <Button variant="secondary" onClick={requestClose}>Volver</Button>
+                        <Button variant="secondary" onClick={requestClose} disabled={cancelling}>Volver</Button>
                         <Button
                             variant="danger"
                             onClick={() => void handleCancelOrder()}
+                            loading={cancelling}
                             disabled={!cancelReason.trim() || (cancelOrder?.status !== 'OPEN' && !cancelWarehouseId)}
                         >
                             Confirmar cancelación

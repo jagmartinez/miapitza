@@ -241,21 +241,53 @@ export class SettingsScopeService {
         return { resolved: values, version };
     }
 
-    static async history(companyId: number, opts: { section?: string; key?: string; limit?: number; branchIds?: number[] } = {}) {
+    static async history(
+        companyId: number,
+        opts: { section?: string; key?: string; limit?: number; branchIds?: number[] } = {}
+    ) {
         const limit = Math.min(Math.max(Math.trunc(opts.limit ?? 20) || 20, 1), 200);
-        let names: string[] | undefined;
-        if (opts.key) names = [opts.key];
-        else if (opts.section) names = SETTINGS_REGISTRY.filter((d) => d.section === opts.section).map((d) => d.key);
-
         const rows = await prisma.settingAudit.findMany({
-            where: {
-                companyId,
-                ...(names ? { name: { in: names } } : {}),
-                ...(opts.branchIds ? { OR: [{ branchId: null }, { branchId: { in: opts.branchIds } }] } : {})
-            },
+            where: this.historyWhere(companyId, opts),
             orderBy: { createdAt: 'desc' },
             take: limit
         });
+        return this.mapHistory(rows);
+    }
+
+    /** Historial paginado (opt-in): orden estable fecha desc, id desc. */
+    static async historyPage(
+        companyId: number,
+        opts: { section?: string; key?: string; branchIds?: number[] },
+        pg: { skip: number; take: number }
+    ) {
+        const where = this.historyWhere(companyId, opts);
+        const [rows, total] = await Promise.all([
+            prisma.settingAudit.findMany({
+                where,
+                orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+                skip: pg.skip,
+                take: pg.take
+            }),
+            prisma.settingAudit.count({ where })
+        ]);
+        return { items: await this.mapHistory(rows), total };
+    }
+
+    private static historyWhere(
+        companyId: number,
+        opts: { section?: string; key?: string; branchIds?: number[] }
+    ) {
+        let names: string[] | undefined;
+        if (opts.key) names = [opts.key];
+        else if (opts.section) names = SETTINGS_REGISTRY.filter((d) => d.section === opts.section).map((d) => d.key);
+        return {
+            companyId,
+            ...(names ? { name: { in: names } } : {}),
+            ...(opts.branchIds ? { OR: [{ branchId: null }, { branchId: { in: opts.branchIds } }] } : {})
+        };
+    }
+
+    private static async mapHistory(rows: Array<{ userId: number; name: string; branchId: number | null; oldValue: string | null; newValue: string | null; createdAt: Date }>) {
         const userIds = [...new Set(rows.map((r) => r.userId))];
         const users = userIds.length
             ? await prisma.user.findMany({ where: { id: { in: userIds } }, select: { id: true, name: true } })

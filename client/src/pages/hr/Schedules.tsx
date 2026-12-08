@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-    AppSelect, Badge, Button, EmptyState, FullScreenModal, IconButton, LoadErrorState, PageContent, PageHeader, TableToolbar, type Tone,
+    AppSelect, Badge, Button, EmptyState, FullScreenModal, IconButton, Input, LoadErrorState, PageContent, PageHeader, TableToolbar, type Tone,
 } from '@/ui';
 import {
     CalendarDays,
@@ -11,6 +11,7 @@ import {
     Ban,
     ClipboardCopy,
     RefreshCw,
+    Search,
     Send,
     AlertTriangle,
 } from 'lucide-react';
@@ -20,8 +21,6 @@ import ScheduleWeekView from '../../components/hr/ScheduleWeekView';
 import form from '../../components/hr/hrForm.module.css';
 import {
     addDaysDateOnly,
-    existingShiftApiInput,
-    seedDraftFromPublished,
     toScheduledShiftApiInput,
     weekStartFor,
 } from '../../components/hr/scheduleDates';
@@ -38,11 +37,13 @@ import type { HrScheduleLookups, HrUserSummary } from '../../types/hr';
 import type {
     HrHoliday,
     HrScheduleConflict,
+    HrScheduleLegendEntry,
     HrScheduleShift,
     HrScheduleShiftInput,
     HrShiftTemplate,
     HrWeeklySchedule,
 } from '../../types/hr-schedule';
+import { HrModalFooterSlot } from '../../components/hr/HrModalFormShell';
 import { getUserRoleNames, hasPermission } from '../../utils/authz';
 import './schedule.css';
 
@@ -67,17 +68,10 @@ function scheduleStatusMeta(status: HrWeeklySchedule['status'] | undefined): { l
     }
 }
 
-function filteredSchedules(schedules: HrWeeklySchedule[], branchId: string, userId: string, jobPositionId: string): HrWeeklySchedule[] {
-    if (!branchId && !userId && !jobPositionId) return schedules;
-    return schedules.map((schedule) => ({
-        ...schedule,
-        shifts: schedule.shifts.filter((shift) =>
-            (!branchId || String(shift.branchId) === branchId) &&
-            (!userId || String(shift.userId) === userId) &&
-            (!jobPositionId || String(shift.jobPositionId) === jobPositionId)
-        ),
-    }));
-}
+/** Espera tras la última tecla antes de consultar al servidor. */
+const SEARCH_DEBOUNCE_MS = 300;
+/** Primera opción de filas por página de la matriz (25/50/100). */
+const DEFAULT_PAGE_SIZE = 25;
 
 // lucide 0.294 icons carry propTypes that do not match the kit's icon prop type.
 
@@ -89,7 +83,16 @@ export default function Schedules() {
     const currentWeek = weekStartFor();
     const [weekStart, setWeekStart] = useState(currentWeek);
     const [branchId, setBranchId] = useState('');
-    const [userId, setUserId] = useState('');
+    // Búsqueda por nombre, usuario o código: la resuelve el servidor (con debounce) y no bloquea publicar.
+    const [search, setSearch] = useState('');
+    const [q, setQ] = useState('');
+    const [page, setPage] = useState(1);
+    const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
+    const [rosterUsers, setRosterUsers] = useState<HrUserSummary[]>([]);
+    const [rosterTotal, setRosterTotal] = useState(0);
+    const [dayCounts, setDayCounts] = useState<Record<string, number>>({});
+    const [hasAnyShifts, setHasAnyShifts] = useState(false);
+    const [legendEntries, setLegendEntries] = useState<HrScheduleLegendEntry[] | undefined>(undefined);
     const [jobPositionId, setJobPositionId] = useState('');
     const [lookups, setLookups] = useState<HrScheduleLookups>(EMPTY_LOOKUPS);
     const [lookupsError, setLookupsError] = useState<string | null>(null);
@@ -114,14 +117,15 @@ export default function Schedules() {
     } | null>(null);
     const [mutationKind, setMutationKind] = useState<MutationKind | null>(null);
     const requestId = useRef(0);
+    const auxRequestId = useRef(0);
     const mutationLock = useRef(false);
-    const scopeKey = `${weekStart}|${branchId}|${userId}|${jobPositionId}`;
+    const scopeKey = `${weekStart}|${branchId}|${jobPositionId}|${q}|${page}|${pageSize}`;
     const scopeRef = useRef(scopeKey);
     scopeRef.current = scopeKey;
     const mutationBusy = mutationKind !== null;
     const saving = mutationKind === 'save';
     const anyEditorOpen = editorOpen;
-    const hasActiveFilters = Boolean(branchId || userId || jobPositionId);
+    const hasActiveFilters = Boolean(branchId || jobPositionId);
     const roleNames = getUserRoleNames(user);
     const hasCompanyWideRole = roleNames.includes(ROLES.SUPERADMIN) || roleNames.includes(ROLES.ADMIN);
     const canManageSchedule = hasCompanyWideRole && hasPermission(user, 'hr.schedule.manage', HR_OWNER);
@@ -142,69 +146,101 @@ export default function Schedules() {
     const loadLookups = useCallback(async () => {
         setLookupsError(null);
         try {
-            setLookups(await scheduleClient.getScheduleLookups(weekStart));
+            // Solo sucursales y puestos: los colaboradores se buscan en el servidor (miles de empleados).
+            setLookups(await scheduleClient.getScheduleLookups(weekStart, { includeUsers: false }));
         } catch (lookupError) {
             setLookups(EMPTY_LOOKUPS);
             setLookupsError(getScheduleErrorMessage(lookupError, 'No fue posible cargar usuarios, sucursales y puestos.'));
         }
     }, [weekStart]);
 
+    // Página del roster: colaboradores de la página y solo sus turnos; totales por día de todo el filtro.
     const loadWeek = useCallback(async () => {
         const activeRequest = ++requestId.current;
         setLoading(true);
         setError(null);
-        setLoadWarnings([]);
         try {
-            const numericBranchId = branchId ? Number(branchId) : undefined;
-            const [scheduleState, holidayState, templateState] = await Promise.allSettled([
-                scheduleClient.getSchedules({
-                    weekStart,
-                    branchId: numericBranchId,
-                    userId: userId ? Number(userId) : undefined,
-                    jobPositionId: jobPositionId ? Number(jobPositionId) : undefined,
-                }),
-                scheduleClient.getHolidays(weekStart, numericBranchId),
-                scheduleClient.getShiftTemplates(numericBranchId),
-            ]);
+            const roster = await scheduleClient.getScheduleRoster({
+                weekStart,
+                branchId: branchId ? Number(branchId) : undefined,
+                jobPositionId: jobPositionId ? Number(jobPositionId) : undefined,
+                q: q || undefined,
+                page,
+                pageSize,
+            });
             if (activeRequest !== requestId.current) return;
-            if (scheduleState.status === 'rejected') throw scheduleState.reason;
-            const scheduleResult = scheduleState.value;
-            const warnings: string[] = [];
-            const holidayResult = holidayState.status === 'fulfilled' ? holidayState.value : [];
-            const templateResult = templateState.status === 'fulfilled' ? templateState.value : [];
-            if (holidayState.status === 'rejected') {
-                warnings.push(getScheduleErrorMessage(holidayState.reason, 'No se pudieron actualizar los feriados.'));
-            }
-            if (templateState.status === 'rejected') {
-                const message = getScheduleErrorMessage(templateState.reason, 'No se pudieron cargar las jornadas configuradas.');
-                warnings.push(message);
-                setTemplateLoadError(message);
-            } else {
-                setTemplateLoadError(null);
-            }
-            setSchedules(scheduleResult.schedules);
-            setConflicts(scheduleResult.conflicts);
-            setHolidays(holidayResult.length > 0 ? holidayResult : scheduleResult.holidays);
-            setTemplates(templateResult);
-            setFromCache(scheduleResult.fromCache === true);
-            setLoadWarnings(warnings);
+            setSchedules(roster.schedules);
+            setConflicts(roster.conflicts);
+            setRosterUsers(roster.users);
+            setRosterTotal(roster.total);
+            setDayCounts(roster.dayCounts);
+            setHasAnyShifts(roster.hasAnyShifts);
+            setLegendEntries(roster.legend);
+            setFromCache(roster.fromCache === true);
+            if (roster.page !== page) setPage(roster.page);
         } catch (loadError) {
             if (activeRequest !== requestId.current) return;
             setSchedules([]);
-            setHolidays([]);
-            setTemplates([]);
-            setTemplateLoadError(null);
             setConflicts([]);
+            setRosterUsers([]);
+            setRosterTotal(0);
+            setDayCounts({});
+            setHasAnyShifts(false);
+            setLegendEntries(undefined);
             setFromCache(false);
-            setLoadWarnings([]);
             setError(getScheduleErrorMessage(loadError, 'No fue posible cargar la semana de horarios.'));
         } finally {
             if (activeRequest === requestId.current) setLoading(false);
         }
-    }, [branchId, jobPositionId, userId, weekStart]);
+    }, [branchId, jobPositionId, page, pageSize, q, weekStart]);
+
+    // Feriados y jornadas dependen solo de la semana y la sucursal, no de la página ni de la búsqueda.
+    const loadAuxiliaries = useCallback(async () => {
+        const activeRequest = ++auxRequestId.current;
+        setLoadWarnings([]);
+        const numericBranchId = branchId ? Number(branchId) : undefined;
+        const [holidayState, templateState] = await Promise.allSettled([
+            scheduleClient.getHolidays(weekStart, numericBranchId),
+            scheduleClient.getShiftTemplates(numericBranchId),
+        ]);
+        if (activeRequest !== auxRequestId.current) return;
+        const warnings: string[] = [];
+        if (holidayState.status === 'rejected') {
+            warnings.push(getScheduleErrorMessage(holidayState.reason, 'No se pudieron actualizar los feriados.'));
+        }
+        if (templateState.status === 'rejected') {
+            const message = getScheduleErrorMessage(templateState.reason, 'No se pudieron cargar las jornadas configuradas.');
+            warnings.push(message);
+            setTemplateLoadError(message);
+        } else {
+            setTemplateLoadError(null);
+        }
+        setHolidays(holidayState.status === 'fulfilled' ? holidayState.value : []);
+        setTemplates(templateState.status === 'fulfilled' ? templateState.value : []);
+        setLoadWarnings(warnings);
+    }, [branchId, weekStart]);
 
     useEffect(() => { void loadLookups(); }, [loadLookups]);
     useEffect(() => { void loadWeek(); }, [loadWeek]);
+    useEffect(() => { void loadAuxiliaries(); }, [loadAuxiliaries]);
+    useEffect(() => {
+        const next = search.trim();
+        if (next === q) return undefined;
+        const timer = window.setTimeout(() => {
+            setQ(next);
+            setPage(1);
+        }, SEARCH_DEBOUNCE_MS);
+        return () => window.clearTimeout(timer);
+    }, [q, search]);
+    // Selector de colaborador del formulario: búsqueda en el servidor, primeras 50 coincidencias.
+    const searchShiftUsers = useCallback(async (term: string) => {
+        const result = await scheduleClient.searchScheduleUsers({ weekStart, q: term, page: 1, pageSize: 50 });
+        return result.users;
+    }, [weekStart]);
+    const changeWeek = (next: string) => {
+        setWeekStart(next);
+        setPage(1);
+    };
 
     const draftSchedule = schedules.find((schedule) => schedule.status === 'DRAFT') ?? null;
     const publishedSchedule = schedules.find((schedule) => schedule.status === 'PUBLISHED') ?? null;
@@ -212,34 +248,9 @@ export default function Schedules() {
     const historicalSchedule = historicalSchedules[0] ?? null;
     const activeSchedule = draftSchedule ?? publishedSchedule;
     const primarySchedule = activeSchedule ?? historicalSchedule;
-    const visibleSchedules = useMemo(
-        () => filteredSchedules(primarySchedule ? [primarySchedule] : [], branchId, userId, jobPositionId),
-        [branchId, jobPositionId, primarySchedule, userId]
-    );
-    const schedulableWorkers = useMemo(
-        () => lookups.users.filter((worker) =>
-            worker.status === 'ACTIVE' &&
-            worker.accountType === 'INTERNAL' &&
-            worker.employee?.status === 'ACTIVE'
-        ),
-        [lookups.users],
-    );
-    const visibleWorkers = useMemo(
-        () => schedulableWorkers.filter((worker) => {
-            const branchIds = new Set([
-                worker.branchId,
-                ...(worker.allowedBranches ?? []).map((entry) => entry.branch.id),
-                ...(worker.employee?.branchAssignments ?? []).map((entry) => entry.branchId),
-            ].filter((value): value is number => typeof value === 'number'));
-            return (
-                (!branchId || branchIds.has(Number(branchId))) &&
-                (!userId || worker.id === Number(userId)) &&
-                (!jobPositionId || worker.employee?.jobPositionId === Number(jobPositionId))
-            );
-        }),
-        [branchId, jobPositionId, schedulableWorkers, userId],
-    );
-    const hasShifts = visibleSchedules.some((schedule) => schedule.shifts.length > 0);
+    // El servidor ya filtra por sucursal/puesto/búsqueda y solo envía los turnos de la página.
+    const visibleSchedules = useMemo(() => (primarySchedule ? [primarySchedule] : []), [primarySchedule]);
+    const visibleWorkers = rosterUsers;
     const openCreate = (defaults?: typeof newShiftDefaults) => {
         if (!canManageSchedule || mutationBusy || fromCache) return;
         setEditingShift(null);
@@ -310,8 +321,6 @@ export default function Schedules() {
         }
     };
 
-    const fullWeekSchedules = async () => scheduleClient.getSchedules({ weekStart });
-
     const reloadIfScopeIsCurrent = async (operationScope: string) => {
         if (scopeRef.current === operationScope) await loadWeek();
     };
@@ -321,35 +330,15 @@ export default function Schedules() {
         const operationScope = scopeKey;
         setConflicts([]);
         try {
-            const full = await fullWeekSchedules();
-            if (full.fromCache) throw new Error('No se puede modificar un horario cargado desde la caché sin conexión.');
-            const target = editingScheduleId
-                ? full.schedules.find((schedule) => schedule.id === editingScheduleId)
-                : full.schedules.find((schedule) => schedule.status === 'DRAFT');
-            if (editingScheduleId && !target) throw new Error('El borrador cambió; recarga la semana.');
-            if (editingScheduleId && target?.revision !== editingScheduleRevision) {
-                throw new Error('El borrador fue modificado por otro usuario. Recarga la semana antes de guardar.');
-            }
-            if (!editingScheduleId && target) {
-                throw new Error('Otro usuario creó un borrador mientras editabas. Recarga la semana antes de guardar.');
-            }
+            // Escrituras por turno con bloqueo optimista (revisión del borrador); nunca se reenvía la semana.
             const changedShift = toScheduledShiftApiInput(input);
-            if (target) {
-                if (target.status !== 'DRAFT') throw new Error('Sólo se pueden modificar horarios en borrador.');
-                if (editingShift && !target.shifts.some((shift) => shift.id === editingShift.id)) {
-                    throw new Error('El turno ya no existe en el borrador. Recarga la semana.');
-                }
-                const shifts = target.shifts.map((shift) =>
-                    editingShift && shift.id === editingShift.id ? changedShift : existingShiftApiInput(shift)
-                );
-                if (!editingShift) shifts.push(changedShift);
-                await scheduleClient.updateSchedule(target.id, { expectedRevision: editingScheduleRevision!, shifts });
+            if (editingScheduleId !== null && editingScheduleRevision !== null) {
+                const payload = { expectedRevision: editingScheduleRevision, shift: changedShift };
+                if (editingShift) await scheduleClient.updateScheduleShift(editingScheduleId, editingShift.id, payload);
+                else await scheduleClient.addScheduleShift(editingScheduleId, payload);
             } else {
-                const published = full.schedules.find((schedule) => schedule.status === 'PUBLISHED');
-                await scheduleClient.createSchedule({
-                    weekStart,
-                    shifts: seedDraftFromPublished(published, changedShift),
-                });
+                // Primer cambio de la semana: el servidor crea el borrador copiando la versión publicada.
+                await scheduleClient.createSchedule({ weekStart, seedFromPublished: true, shifts: [changedShift] });
             }
             showSuccess(editingShift ? 'Turno actualizado.' : 'Turno agregado al borrador.');
             setEditorOpen(false);
@@ -376,16 +365,8 @@ export default function Schedules() {
             return;
         }
         try {
-            const full = await fullWeekSchedules();
-            if (full.fromCache) throw new Error('No se puede modificar un horario cargado desde la caché sin conexión.');
-            const target = full.schedules.find((item) => item.id === schedule.id);
-            if (!target || target.status !== 'DRAFT') throw new Error('El borrador ya no está disponible para edición.');
-            if (target.revision !== schedule.revision) throw new Error('El borrador fue modificado por otro usuario. Recarga la semana antes de eliminar.');
-            if (!target.shifts.some((item) => item.id === shift.id)) throw new Error('El turno ya fue eliminado por otro usuario.');
-            await scheduleClient.updateSchedule(target.id, {
-                expectedRevision: schedule.revision,
-                shifts: target.shifts.filter((item) => item.id !== shift.id).map(existingShiftApiInput),
-            });
+            if (schedule.status !== 'DRAFT') throw new Error('El borrador ya no está disponible para edición.');
+            await scheduleClient.deleteScheduleShift(schedule.id, shift.id, schedule.revision);
             showSuccess('Turno eliminado del borrador.');
             await reloadIfScopeIsCurrent(operationScope);
         } catch (deleteError) {
@@ -459,7 +440,7 @@ export default function Schedules() {
         try {
             await scheduleClient.copySchedule(primarySchedule.id, { targetWeekStart });
             showSuccess('Semana copiada como borrador.');
-            setWeekStart(targetWeekStart);
+            changeWeek(targetWeekStart);
         } catch (copyError) {
             showError(getScheduleErrorMessage(copyError, 'No fue posible copiar la semana.'));
         } finally {
@@ -468,7 +449,6 @@ export default function Schedules() {
     };
 
     const branchOptions: Option[] = (lookups.branches ?? []).map((branch) => ({ value: String(branch.id), label: branch.name }));
-    const userOptions: Option[] = (lookups.users ?? []).map((user) => ({ value: String(user.id), label: `${user.name} · @${user.username}` }));
     const positionOptions: Option[] = lookups.positions.map((position) => ({ value: String(position.id), label: position.name }));
 
     const statusMeta = scheduleStatusMeta(primarySchedule?.status);
@@ -508,7 +488,7 @@ export default function Schedules() {
             {lookupsError && (
                 <div className={`${form.alertDanger} ${form.actions}`} role="alert">
                     <AlertTriangle size={16} aria-hidden="true" /><span>{lookupsError}</span>
-                    <Button size="sm" variant="ghost" icon={RefreshCw} onClick={() => void loadLookups()}>Reintentar catálogos</Button>
+                    <Button variant="ghost" icon={RefreshCw} onClick={() => void loadLookups()}>Reintentar catálogos</Button>
                 </div>
             )}
             {fromCache && (
@@ -534,7 +514,7 @@ export default function Schedules() {
             {loadWarnings.length > 0 && (
                 <div className={`${form.alertWarning} ${form.actions}`} role="alert">
                     <span>{loadWarnings.join(' ')}</span>
-                    <Button size="sm" variant="ghost" icon={RefreshCw} disabled={mutationBusy} onClick={() => void loadWeek()}>Reintentar auxiliares</Button>
+                    <Button variant="ghost" icon={RefreshCw} disabled={mutationBusy} onClick={() => void loadAuxiliaries()}>Reintentar auxiliares</Button>
                 </div>
             )}
             {hasActiveFilters && primarySchedule && (
@@ -553,33 +533,55 @@ export default function Schedules() {
             )}
 
             <TableToolbar
-                actions={hasActiveFilters ? (
-                    <Button variant="ghost" disabled={filtersLocked} onClick={() => { setBranchId(''); setUserId(''); setJobPositionId(''); }}>Limpiar</Button>
+                actions={hasActiveFilters || search ? (
+                    <Button variant="ghost" disabled={filtersLocked} onClick={() => { setBranchId(''); setJobPositionId(''); setSearch(''); setQ(''); setPage(1); }}>Limpiar</Button>
                 ) : undefined}
             >
+                <Input
+                    type="search"
+                    aria-label="Buscar colaborador"
+                    placeholder="Buscar por nombre, usuario o código"
+                    prefix={<Search size={14} aria-hidden="true" />}
+                    value={search}
+                    onChange={(event) => setSearch(event.target.value)}
+                    disabled={filtersLocked}
+                />
                 <div className={form.weekNav} role="group" aria-label="Navegación semanal">
-                    <IconButton icon={ChevronLeft} label="Semana anterior" onClick={() => setWeekStart(addDaysDateOnly(weekStart, -7))} disabled={filtersLocked} />
+                    <IconButton icon={ChevronLeft} label="Semana anterior" onClick={() => changeWeek(addDaysDateOnly(weekStart, -7))} disabled={filtersLocked} />
                     <strong>{weekLabel(weekStart)}</strong>
-                    <IconButton icon={ChevronRight} label="Semana siguiente" onClick={() => setWeekStart(addDaysDateOnly(weekStart, 7))} disabled={filtersLocked} />
-                    <Button size="sm" variant="ghost" onClick={() => setWeekStart(currentWeek)} disabled={weekStart === currentWeek || filtersLocked}>Hoy</Button>
+                    <IconButton icon={ChevronRight} label="Semana siguiente" onClick={() => changeWeek(addDaysDateOnly(weekStart, 7))} disabled={filtersLocked} />
+                    <Button variant="ghost" onClick={() => changeWeek(currentWeek)} disabled={weekStart === currentWeek || filtersLocked}>Hoy</Button>
                 </div>
-                <AppSelect<string> aria-label="Sucursal" placeholder="Todas las sucursales" isClearable options={branchOptions} value={branchId || null} onChange={(value) => setBranchId(value ?? '')} isDisabled={filtersLocked} />
-                <AppSelect<string> aria-label="Usuario" placeholder="Todos los usuarios" isClearable options={userOptions} value={userId || null} onChange={(value) => setUserId(value ?? '')} isDisabled={filtersLocked} />
-                <AppSelect<string> aria-label="Puesto" placeholder="Todos los puestos" isClearable options={positionOptions} value={jobPositionId || null} onChange={(value) => setJobPositionId(value ?? '')} isDisabled={filtersLocked} />
+                <AppSelect<string> aria-label="Sucursal" placeholder="Todas las sucursales" isClearable options={branchOptions} value={branchId || null} onChange={(value) => { setBranchId(value ?? ''); setPage(1); }} isDisabled={filtersLocked} />
+                <AppSelect<string> aria-label="Puesto" placeholder="Todos los puestos" isClearable options={positionOptions} value={jobPositionId || null} onChange={(value) => { setJobPositionId(value ?? ''); setPage(1); }} isDisabled={filtersLocked} />
             </TableToolbar>
 
-            <section className={form.frame} aria-label={`Turnos de la semana ${weekLabel(weekStart)}`}>
+            <section aria-label={`Turnos de la semana ${weekLabel(weekStart)}`}>
                 {loading && <HrLoading text="Cargando horarios…" />}
                 {!loading && error && <LoadErrorState message={error} onRetry={() => void loadWeek()} />}
-                {!loading && !error && visibleWorkers.length === 0 && !hasShifts && (
+                {!loading && !error && rosterTotal === 0 && !hasAnyShifts && !q && (
                     <EmptyState icon={CalendarDays} title="No hay trabajadores activos autorizados para esta semana y filtros." />
                 )}
-                {!loading && !error && (visibleWorkers.length > 0 || hasShifts) && (
+                {!loading && !error && (rosterTotal > 0 || hasAnyShifts || Boolean(q)) && (
                     <ScheduleWeekView
                         weekStart={weekStart}
                         schedules={visibleSchedules}
                         holidays={holidays}
                         workers={visibleWorkers}
+                        search={q}
+                        serverPagination={{
+                            page,
+                            pageSize,
+                            total: rosterTotal,
+                            disabled: filtersLocked,
+                            onChange: (nextPage, nextPageSize) => {
+                                setPage(nextPage);
+                                setPageSize(nextPageSize);
+                            },
+                        }}
+                        dayCounts={dayCounts}
+                        hasAnyShifts={hasAnyShifts}
+                        legendEntries={legendEntries}
                         readOnly={mutationBusy || fromCache || !canManageSchedule}
                         onCreate={openCreateForCell}
                         onEdit={openEdit}
@@ -593,11 +595,14 @@ export default function Schedules() {
                 onClose={closeEditor}
                 breadcrumb={['Recursos humanos', 'Horarios']}
                 title={editingShift ? 'Editar turno' : newShiftDefaults ? 'Asignar jornada' : 'Nuevo turno'}
+                size="compact"
+                footer={<HrModalFooterSlot />}
             >
                 <ScheduleShiftForm
                     weekStart={weekStart}
                     shift={editingShift}
-                    users={lookups.users ?? []}
+                    users={visibleWorkers}
+                    searchUsers={searchShiftUsers}
                     branches={lookups.branches ?? []}
                     positions={lookups.positions}
                     templates={templates}

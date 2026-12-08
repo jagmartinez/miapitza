@@ -9,46 +9,57 @@ import { toHrError, type HrApi } from '../hrApi';
 import type { RequestCardModel } from '../useAccountSummary';
 import { useCancelFlow } from '../requests/common';
 import { cuotas } from './loanMath';
+import { usePagedList } from '../../../data/usePagedList';
+import { LoadMore } from '../../../ui/LoadMore';
 import { LOAN_STATUS_LABELS, LoanDetail } from './LoanDetail';
 import '../requests/requests.css';
 
 /** The list endpoint carries no balance: loans already disbursed get it from their detail. */
 const HAS_BALANCE = new Set(['DISBURSED', 'ACTIVE']);
+/** Loans per page. */
+export const LOANS_PAGE_SIZE = 20;
 
 /** My loans and loan requests; opens the schedule detail and cancels a REQUESTED one. */
 export function LoansScreen({ hr }: { hr: HrApi }) {
     const { back, navigate, params } = useAccountNav();
     const loanId = typeof params.loanId === 'number' ? params.loanId : null;
-    const [loans, setLoans] = useState<HrLoan[] | null>(null);
     const [balances, setBalances] = useState<Record<number, string>>({});
-    const [error, setError] = useState<string | null>(null);
     const [balanceFailed, setBalanceFailed] = useState(false);
-    // Ignores answers of a superseded load (reload, unmount).
+    const [tick, setTick] = useState(0);
+    // Balance answers of a superseded list (reload, unmount) are ignored.
     const gen = useRef(0);
     useEffect(() => () => void gen.current++, []);
 
-    const load = useCallback(() => {
-        const mine = ++gen.current;
-        setError(null);
-        setBalances({});
-        setBalanceFailed(false);
-        hr.myLoans().then(
-            (rows) => {
-                if (mine !== gen.current) return;
-                setLoans(rows);
-                rows.filter((l) => HAS_BALANCE.has(l.status)).forEach((l) => {
-                    hr.myLoan(l.id).then(
-                        (d) => mine === gen.current && setBalances((b) => ({ ...b, [l.id]: d.outstandingBalance })),
-                        () => mine === gen.current && setBalanceFailed(true),
-                    );
-                });
-            },
-            (e) => mine === gen.current && setError(toHrError(e).message),
-        );
-    }, [hr]);
-    useEffect(() => {
-        if (loanId === null) load();
-    }, [load, loanId]);
+    /** Each page's disbursed loans get their balance from their detail (only the rows that page added). */
+    const fetchBalances = useCallback(
+        (rows: HrLoan[]) => {
+            const mine = gen.current;
+            rows.filter((l) => HAS_BALANCE.has(l.status)).forEach((l) => {
+                hr.myLoan(l.id).then(
+                    (d) => mine === gen.current && setBalances((b) => ({ ...b, [l.id]: d.outstandingBalance })),
+                    () => mine === gen.current && setBalanceFailed(true),
+                );
+            });
+        },
+        [hr],
+    );
+    const list = usePagedList<HrLoan>((p, l) => hr.myLoansPage(p, l), {
+        limit: LOANS_PAGE_SIZE,
+        idOf: (l) => l.id,
+        key: String(tick),
+        enabled: loanId === null,
+        onRows: (rows, first) => {
+            if (first) {
+                gen.current++;
+                setBalances({});
+                setBalanceFailed(false);
+            }
+            fetchBalances(rows);
+        },
+    });
+    const loans = list.items;
+    const error = list.error ? toHrError(list.error).message : null;
+    const load = useCallback(() => setTick((t) => t + 1), []);
 
     useSessionRestored(() => {
         if (loanId === null && (error || balanceFailed)) load();
@@ -109,6 +120,18 @@ export function LoansScreen({ hr }: { hr: HrApi }) {
                         )}
                     </Card>
                 ))}
+                {loans && (
+                    <LoadMore
+                        shown={loans.length}
+                        total={list.total}
+                        hasMore={list.hasMore}
+                        loading={list.loadingMore}
+                        error={list.moreError ? toHrError(list.moreError).message : null}
+                        onMore={list.loadMore}
+                        loadedMore={list.loadedMore}
+                        noun="préstamos"
+                    />
+                )}
             </div>
             {cancel.sheet}
         </main>

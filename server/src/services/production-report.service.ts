@@ -2,7 +2,7 @@ import type { Prisma } from '@prisma/client';
 import prisma from '../utils/prisma';
 import { effectiveUnitCost } from '../utils/product-cost';
 import { SettingService } from './setting.service';
-import { zonedDateKey } from '../utils/timezone';
+import { getZonedDayBounds, zonedDateKey } from '../utils/timezone';
 
 interface BaseFilters {
     branchId?: number;
@@ -34,6 +34,22 @@ function quantityRows(target: Map<string, number>): QuantityByUnit[] {
 function homogeneousTotal(rows: QuantityByUnit[]): number | null {
     return rows.length <= 1 ? (rows[0]?.quantity ?? 0) : null;
 }
+
+/** Costo estándar por unidad planificada (snapshot de la orden; si falta, costo estimado / planificado). */
+function standardUnitCost(order: { estimatedUnitCost?: unknown; estimatedCost?: unknown; plannedQuantity?: unknown }): number {
+    const unit = Number(order.estimatedUnitCost);
+    if (Number.isFinite(unit) && unit > 0) return unit;
+    const planned = Number(order.plannedQuantity);
+    const estimated = Number(order.estimatedCost);
+    return planned > 0 && Number.isFinite(estimated) && estimated > 0 ? estimated / planned : 0;
+}
+
+const round2 = (n: number) => Math.round(n * 100) / 100;
+const pctOf = (part: number, whole: number): number | null => (whole > 0 ? round2((part / whole) * 100) : null);
+/** Estados que representan un compromiso de producción (el borrador y la anulada no). */
+const SCHEDULED_STATUSES = new Set<string>(['PENDING', 'IN_PROGRESS', 'FINISHED']);
+/** Tope por grupo en "órdenes que requieren atención" (abiertas y desviaciones). */
+const ATTENTION_GROUP_LIMIT = 15;
 
 type FinishedProductionMetrics = {
     planned: number;
@@ -132,7 +148,7 @@ export class ProductionReportService {
                 warehouse: { select: { id: true, name: true } },
                 user: { select: { id: true, name: true } }
             },
-            orderBy: { date: 'desc' }
+            orderBy: [{ date: 'desc' }, { id: 'desc' }]
         });
 
         const plannedByUnit = new Map<string, number>();
@@ -223,7 +239,7 @@ export class ProductionReportService {
             }
         }
 
-        const items = Array.from(byComponent.values()).sort((a, b) => b.totalCost - a.totalCost);
+        const items = Array.from(byComponent.values()).sort((a, b) => (b.totalCost - a.totalCost) || (a.componentProductId - b.componentProductId));
         const totalCost = items.reduce((s, i) => s + i.totalCost, 0);
         return { summary: { components: items.length, totalCost }, items };
     }
@@ -246,7 +262,7 @@ export class ProductionReportService {
                     }
                 }
             },
-            orderBy: { finishedAt: 'desc' }
+            orderBy: [{ finishedAt: 'desc' }, { id: 'desc' }]
         });
 
         const items = orders.map((o) => {
@@ -323,7 +339,7 @@ export class ProductionReportService {
                 product: { select: { id: true, name: true, sku: true, type: true } },
                 warehouse: { select: { id: true, name: true } }
             },
-            orderBy: { createdAt: 'desc' }
+            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }]
         });
         const productionOrderIds = [...new Set(movements.flatMap((movement) => {
             const match = movement.reference?.match(/^PROD-(\d+)$/);
@@ -454,6 +470,50 @@ export class ProductionReportService {
         return { summary: { products: items.length }, items };
     }
 
+    /** Rentabilidad paginada en BD: solo la página consulta su última producción. Orden nombre asc, id asc. */
+    static async getProfitabilityPaged(companyId: number, filters: BaseFilters, page: { skip: number; take: number }) {
+        const where: Prisma.ProductWhereInput = {
+            companyId,
+            active: true,
+            type: { in: ['PRODUCT_FOR_SALE', 'BOTH', 'INTERMEDIATE'] }
+        };
+        if (filters.productId) where.id = filters.productId;
+
+        const [products, total] = await Promise.all([
+            prisma.product.findMany({
+                where,
+                select: { id: true, name: true, sku: true, type: true, price: true, currentAverageCost: true, cost: true },
+                orderBy: [{ name: 'asc' }, { id: 'asc' }],
+                skip: page.skip,
+                take: page.take
+            }),
+            prisma.product.count({ where })
+        ]);
+
+        const items = await Promise.all(products.map(async (p) => {
+            const lastProd = await prisma.productionOrder.findFirst({
+                where: { companyId, productId: p.id, status: 'FINISHED' },
+                orderBy: { finishedAt: 'desc' },
+                select: { realUnitCost: true, finishedAt: true }
+            });
+            const cost = effectiveUnitCost(p.currentAverageCost, p.cost);
+            const price = p.price != null ? Number(p.price) : null;
+            return {
+                productId: p.id,
+                name: p.name,
+                sku: p.sku,
+                type: p.type,
+                averageCost: cost,
+                lastProductionUnitCost: lastProd ? Number(lastProd.realUnitCost) : null,
+                salePrice: price,
+                margin: price != null ? price - cost : null,
+                marginPct: price != null && price > 0 ? Math.round(((price - cost) / price) * 10000) / 100 : null
+            };
+        }));
+
+        return { items, total, summary: { products: total } };
+    }
+
     /**
      * Panel de control de producción: KPIs, serie temporal, top de productos
      * fabricados, top de insumos consumidos, desglose por estado y órdenes
@@ -516,18 +576,37 @@ export class ProductionReportService {
         };
 
         const dayMap = new Map<string, { date: string; orders: number; realCost: number; estimatedCost: number }>();
-        const producedMap = new Map<number, { productId: number; name: string; sku: string | null; type: string; unit: string; orders: number; produced: number; planned: number; realCost: number; estimatedCost: number }>();
+        const producedMap = new Map<number, { productId: number; name: string; sku: string | null; type: string; unit: string; orders: number; produced: number; planned: number; realCost: number; estimatedCost: number; plannedValue: number; producedValue: number; yieldLossValue: number }>();
         const inputMap = new Map<number, { componentProductId: number; name: string; sku: string | null; unit: string; consumedQuantity: number; totalCost: number }>();
-        const branchMap = new Map<number, { branchId: number; name: string; orders: number; realCost: number }>();
+        const branchMap = new Map<number, { branchId: number; name: string; orders: number; realCost: number; estimatedCost: number; plannedValue: number; producedValue: number }>();
+        const componentMap = new Map<number, { componentProductId: number; name: string; unit: string; required: number; consumed: number; varianceCost: number; orders: number }>();
+        const realized = { plannedValue: 0, producedValue: 0, yieldLossValue: 0, overrunCost: 0 };
+        const attention: Array<{
+            id: number; code: string; productName: string; status: string; date: Date; finishedAt: Date | null;
+            issue: 'YIELD' | 'COST'; yieldPct: number | null; costVariancePct: number | null; impact: number;
+        }> = [];
         const operatorMap = new Map<number, { userId: number; name: string; orders: number; realCost: number }>();
         const plannedByUnit = new Map<string, number>();
         const producedByUnit = new Map<string, number>();
 
         let yieldPctSum = 0;
         let yieldOrderCount = 0;
+        // Plan del período valorado a costo estándar (así se suman productos con unidades
+        // distintas). Solo cuentan como programadas las órdenes confirmadas
+        // (PENDING/IN_PROGRESS/FINISHED): un borrador no es un compromiso de producción.
+        const plan = { scheduledOrders: 0, scheduledFinished: 0, plannedValue: 0, producedValue: 0 };
 
         for (const o of orders) {
             kpis.total += 1;
+            if (SCHEDULED_STATUSES.has(o.status)) {
+                const stdUnit = standardUnitCost(o);
+                plan.scheduledOrders += 1;
+                plan.plannedValue += Number(o.plannedQuantity) * stdUnit;
+                if (o.status === 'FINISHED') {
+                    plan.scheduledFinished += 1;
+                    plan.producedValue += Math.min(Number(o.producedQuantity), Number(o.plannedQuantity)) * stdUnit;
+                }
+            }
 
             switch (o.status) {
                 case 'DRAFT': kpis.draft += 1; break;
@@ -548,6 +627,26 @@ export class ProductionReportService {
                 kpis.totalRealCost += metrics.realCost;
                 yieldPctSum += (metrics.produced / metrics.planned) * 100;
                 yieldOrderCount += 1;
+                const stdUnit = standardUnitCost(o);
+                const plannedValue = metrics.planned * stdUnit;
+                const producedValue = metrics.produced * stdUnit;
+                const yieldLossValue = Math.max(0, metrics.planned - metrics.produced) * stdUnit;
+                const orderVariance = metrics.realCost - metrics.estimatedCost;
+                realized.plannedValue += plannedValue;
+                realized.producedValue += producedValue;
+                realized.yieldLossValue += yieldLossValue;
+                if (orderVariance > 0) realized.overrunCost += orderVariance;
+                const orderYield = (metrics.produced / metrics.planned) * 100;
+                const orderVariancePct = metrics.estimatedCost > 0 ? (orderVariance / metrics.estimatedCost) * 100 : null;
+                if (orderYield < 95 || (orderVariancePct != null && orderVariancePct > 5)) {
+                    attention.push({
+                        id: o.id, code: o.code, productName: o.product.name, status: o.status, date: o.date, finishedAt: o.finishedAt,
+                        issue: orderYield < 95 ? 'YIELD' : 'COST',
+                        yieldPct: round2(orderYield),
+                        costVariancePct: orderVariancePct == null ? null : round2(orderVariancePct),
+                        impact: round2(Math.max(0, orderVariance) + yieldLossValue)
+                    });
+                }
 
                 const key = zonedDateKey(o.finishedAt as Date, timeZone);
                 const day = dayMap.get(key) || { date: key, orders: 0, realCost: 0, estimatedCost: 0 };
@@ -566,8 +665,14 @@ export class ProductionReportService {
                     produced: 0,
                     planned: 0,
                     realCost: 0,
-                    estimatedCost: 0
+                    estimatedCost: 0,
+                    plannedValue: 0,
+                    producedValue: 0,
+                    yieldLossValue: 0
                 };
+                pp.plannedValue += plannedValue;
+                pp.producedValue += producedValue;
+                pp.yieldLossValue += yieldLossValue;
                 pp.orders += 1;
                 pp.produced += metrics.produced;
                 pp.planned += metrics.planned;
@@ -579,10 +684,16 @@ export class ProductionReportService {
                     branchId: o.branchId,
                     name: o.branch?.name ?? ('Sucursal ' + o.branchId),
                     orders: 0,
-                    realCost: 0
+                    realCost: 0,
+                    estimatedCost: 0,
+                    plannedValue: 0,
+                    producedValue: 0
                 };
                 bp.orders += 1;
                 bp.realCost += metrics.realCost;
+                bp.estimatedCost += metrics.estimatedCost;
+                bp.plannedValue += plannedValue;
+                bp.producedValue += producedValue;
                 branchMap.set(o.branchId, bp);
 
                 if (o.userId != null && o.user) {
@@ -611,6 +722,26 @@ export class ProductionReportService {
                     ip.consumedQuantity += consumed;
                     ip.totalCost += totalCost;
                     inputMap.set(it.componentProductId, ip);
+
+                    // Desviación de consumo contra la receta: (consumido - requerido) x costo unitario real.
+                    const required = Number(it.requiredQuantity);
+                    if (Number.isFinite(required) && required >= 0) {
+                        const unitCost = totalCost / consumed;
+                        const cp = componentMap.get(it.componentProductId) || {
+                            componentProductId: it.componentProductId,
+                            name: it.componentProduct.name,
+                            unit: ip.unit,
+                            required: 0,
+                            consumed: 0,
+                            varianceCost: 0,
+                            orders: 0
+                        };
+                        cp.required += required;
+                        cp.consumed += consumed;
+                        cp.varianceCost += (consumed - required) * unitCost;
+                        cp.orders += 1;
+                        componentMap.set(it.componentProductId, cp);
+                    }
                 }
         }
 
@@ -637,7 +768,20 @@ export class ProductionReportService {
             cancelRate,
             realizedOrders: finishedOrders.length,
             avgRealOrderCost,
-            costVariancePct
+            costVariancePct,
+            // Cumplimiento del plan: valor estándar producido / valor estándar planificado (órdenes programadas).
+            scheduledOrders: plan.scheduledOrders,
+            scheduledFinished: plan.scheduledFinished,
+            plannedValue: round2(plan.plannedValue),
+            producedValue: round2(plan.producedValue),
+            planCompliancePct: pctOf(plan.producedValue, plan.plannedValue),
+            // Rendimiento real vs teórico ponderado por valor estándar (no promedio simple de %).
+            yieldPct: pctOf(realized.producedValue, realized.plannedValue),
+            yieldLossValue: round2(realized.yieldLossValue),
+            overrunCost: round2(realized.overrunCost),
+            overdueOrders: 0,
+            inProgressOpen: 0,
+            staleDrafts: 0
         };
 
         const timeSeries = Array.from(dayMap.values()).sort((a, b) => a.date.localeCompare(b.date));
@@ -657,6 +801,35 @@ export class ProductionReportService {
                 costVariance: Math.round((p.realCost - p.estimatedCost) * 100) / 100,
                 yieldPct: p.planned > 0 ? Math.round((p.produced / p.planned) * 10000) / 100 : 0
             }));
+        // Recetas (producto fabricado): volumen a costo estándar y desviación de costo/rendimiento.
+        const recipes = Array.from(producedMap.values())
+            .map((p) => ({
+                productId: p.productId,
+                name: p.name,
+                unit: p.unit,
+                orders: p.orders,
+                produced: p.produced,
+                planned: p.planned,
+                producedValue: round2(p.producedValue),
+                realCost: round2(p.realCost),
+                estimatedCost: round2(p.estimatedCost),
+                costVariance: round2(p.realCost - p.estimatedCost),
+                costVariancePct: pctOf(p.realCost - p.estimatedCost, p.estimatedCost),
+                yieldPct: pctOf(p.producedValue, p.plannedValue) ?? pctOf(p.produced, p.planned),
+                yieldLossValue: round2(p.yieldLossValue)
+            }))
+            .sort((a, b) => b.producedValue - a.producedValue || b.realCost - a.realCost)
+            .slice(0, 50);
+        const componentDeviations = Array.from(componentMap.values())
+            .map((c) => ({
+                ...c,
+                varianceQty: c.consumed - c.required,
+                varianceCost: round2(c.varianceCost),
+                variancePct: pctOf(c.consumed - c.required, c.required)
+            }))
+            .filter((c) => Math.abs(c.varianceCost) >= 0.01)
+            .sort((a, b) => b.varianceCost - a.varianceCost)
+            .slice(0, 10);
         const topConsumed = Array.from(inputMap.values()).sort((a, b) => b.totalCost - a.totalCost).slice(0, 8);
 
         const branchComparison = Array.from(branchMap.values())
@@ -665,7 +838,9 @@ export class ProductionReportService {
                 branchId: b.branchId,
                 name: b.name,
                 orders: b.orders,
-                realCost: b.realCost
+                realCost: b.realCost,
+                costVariancePct: pctOf(b.realCost - b.estimatedCost, b.estimatedCost),
+                yieldPct: pctOf(b.producedValue, b.plannedValue)
             }));
 
         const topOperators = Array.from(operatorMap.values())
@@ -686,6 +861,10 @@ export class ProductionReportService {
             totalRealCost: number;
             costVariance: number;
             avgYieldPct: number;
+            costVariancePct: number | null;
+            yieldPct: number | null;
+            planCompliancePct: number | null;
+            yieldLossValue: number;
         } | null = null;
 
         if (filters.dateFrom && filters.dateTo) {
@@ -701,7 +880,7 @@ export class ProductionReportService {
 
             const [prevOrders, prevFinishedOrders] = await Promise.all([prisma.productionOrder.findMany({
                 where: prevWhere,
-                select: { status: true }
+                select: { status: true, plannedQuantity: true, producedQuantity: true, estimatedCost: true, estimatedUnitCost: true }
             }), prisma.productionOrder.findMany({
                 where: { companyId, ...(filters.branchId ? { branchId: filters.branchId } : {}), status: 'FINISHED', finishedAt: { gte: prevFrom, lte: prevTo } },
                 select: {
@@ -711,6 +890,7 @@ export class ProductionReportService {
                     producedQuantity: true,
                     estimatedCost: true,
                     realCost: true,
+                    estimatedUnitCost: true,
                     finishedAt: true,
                     product: { select: { unit: true, baseUnit: { select: { abbreviation: true } } } }
                 }
@@ -728,6 +908,14 @@ export class ProductionReportService {
             );
             let previousYieldPctSum = 0;
             let previousYieldOrderCount = 0;
+            const prevPlan = { plannedValue: 0, producedValue: 0 };
+            for (const o of prevOrders) {
+                if (!SCHEDULED_STATUSES.has(o.status)) continue;
+                const stdUnit = standardUnitCost(o);
+                prevPlan.plannedValue += Number(o.plannedQuantity) * stdUnit;
+                if (o.status === 'FINISHED') prevPlan.producedValue += Math.min(Number(o.producedQuantity), Number(o.plannedQuantity)) * stdUnit;
+            }
+            const prevRealized = { plannedValue: 0, producedValue: 0, yieldLossValue: 0 };
             const previousProducedByUnit = new Map<string, number>();
             for (const o of prevFinishedOrders) {
                 const metrics = requireFinishedMetrics(o);
@@ -740,6 +928,10 @@ export class ProductionReportService {
                 prevAgg.totalRealCost += metrics.realCost;
                 previousYieldPctSum += (metrics.produced / metrics.planned) * 100;
                 previousYieldOrderCount += 1;
+                const stdUnit = standardUnitCost(o);
+                prevRealized.plannedValue += metrics.planned * stdUnit;
+                prevRealized.producedValue += metrics.produced * stdUnit;
+                prevRealized.yieldLossValue += Math.max(0, metrics.planned - metrics.produced) * stdUnit;
             }
             const previousProducedQuantities = quantityRows(previousProducedByUnit);
 
@@ -750,7 +942,11 @@ export class ProductionReportService {
                 producedQuantities: previousProducedQuantities,
                 totalRealCost: prevAgg.totalRealCost,
                 costVariance: Math.round((prevAgg.totalRealCost - prevAgg.totalEstimatedCost) * 100) / 100,
-                avgYieldPct: previousYieldOrderCount > 0 ? Math.round((previousYieldPctSum / previousYieldOrderCount) * 100) / 100 : 0
+                avgYieldPct: previousYieldOrderCount > 0 ? Math.round((previousYieldPctSum / previousYieldOrderCount) * 100) / 100 : 0,
+                costVariancePct: pctOf(prevAgg.totalRealCost - prevAgg.totalEstimatedCost, prevAgg.totalEstimatedCost),
+                yieldPct: pctOf(prevRealized.producedValue, prevRealized.plannedValue),
+                planCompliancePct: pctOf(prevPlan.producedValue, prevPlan.plannedValue),
+                yieldLossValue: round2(prevRealized.yieldLossValue)
             };
         }
 
@@ -775,6 +971,67 @@ export class ProductionReportService {
             finishedAt: o.finishedAt
         }));
 
+        // Órdenes abiertas que requieren atención (sin importar el período). No existe aún
+        // una fecha de entrega: "atrasada" = orden confirmada (PENDING/IN_PROGRESS) creada
+        // antes de hoy y sin finalizar. Los borradores no son compromisos: se informan
+        // aparte (staleDrafts) y no cuentan como atraso. Respeta el alcance de sucursal.
+        const todayStart = getZonedDayBounds(timeZone).start;
+        const openScope: Prisma.ProductionOrderWhereInput = {
+            companyId,
+            ...(filters.branchId ? { branchId: filters.branchId } : {})
+        };
+        const [openOrders, overdueCount, inProgressCount, staleDraftCount] = await Promise.all([
+            prisma.productionOrder.findMany({
+                where: {
+                    ...openScope,
+                    OR: [
+                        { status: 'IN_PROGRESS' },
+                        { status: 'PENDING', date: { lt: todayStart } }
+                    ]
+                },
+                select: {
+                    id: true, code: true, status: true, date: true, estimatedCost: true,
+                    product: { select: { name: true } }
+                },
+                // Más antiguas primero = más días de atraso primero.
+                orderBy: [{ date: 'asc' }, { id: 'asc' }],
+                take: ATTENTION_GROUP_LIMIT
+            }),
+            prisma.productionOrder.count({
+                where: { ...openScope, status: { in: ['PENDING', 'IN_PROGRESS'] }, date: { lt: todayStart } }
+            }),
+            prisma.productionOrder.count({ where: { ...openScope, status: 'IN_PROGRESS' } }),
+            prisma.productionOrder.count({ where: { ...openScope, status: 'DRAFT', date: { lt: todayStart } } })
+        ]);
+        const openAttention = (openOrders ?? []).map((o) => {
+            const overdue = o.date < todayStart;
+            return {
+                id: o.id,
+                code: o.code,
+                productName: o.product?.name ?? '-',
+                status: o.status as string,
+                date: o.date,
+                finishedAt: null as Date | null,
+                issue: (overdue ? 'OVERDUE' : 'IN_PROGRESS') as 'OVERDUE' | 'IN_PROGRESS' | 'YIELD' | 'COST',
+                daysLate: overdue ? Math.ceil((todayStart.getTime() - o.date.getTime()) / 86_400_000) : 0,
+                yieldPct: null as number | null,
+                costVariancePct: null as number | null,
+                impact: round2(Number(o.estimatedCost) || 0)
+            };
+        }).sort((a, b) => b.daysLate - a.daysLate);
+        kpisExtended.overdueOrders = Number(overdueCount) || 0;
+        kpisExtended.inProgressOpen = Number(inProgressCount) || 0;
+        kpisExtended.staleDrafts = Number(staleDraftCount) || 0;
+        // Cada grupo con su propio tope: las desviaciones (dónde se pierde) nunca quedan
+        // desplazadas por muchas órdenes abiertas.
+        const attentionOrders = [
+            ...openAttention,
+            ...attention
+                .sort((a, b) => b.impact - a.impact)
+                .slice(0, ATTENTION_GROUP_LIMIT)
+                .map((o) => ({ ...o, daysLate: 0 }))
+        ];
+
         const [activeRecipes, producibleProducts] = await Promise.all([
             prisma.productionRecipe.count({ where: { companyId, status: 'ACTIVE' } }),
             prisma.product.count({ where: { companyId, active: true, type: { in: ['INTERMEDIATE', 'PRODUCT_FOR_SALE', 'BOTH'] } } })
@@ -790,6 +1047,9 @@ export class ProductionReportService {
             branchComparison,
             topOperators,
             recentOrders,
+            recipes,
+            componentDeviations,
+            attentionOrders,
             catalog: { activeRecipes, producibleProducts }
         };
     }

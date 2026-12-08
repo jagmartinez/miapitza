@@ -156,6 +156,15 @@ export function cateringLinesUnchanged(input: LineInput[], existing: LineExistin
     }
 }
 
+export interface CateringEventListFilters {
+    branchId?: number;
+    status?: CateringStatus;
+    startDate?: Date;
+    endDate?: Date;
+    /** Busqueda por titulo, lugar o nombre del cliente (solo listado paginado). */
+    q?: string;
+}
+
 export class CateringService {
     private static async convertRecipeQuantityToBase(
         recipe: {
@@ -184,39 +193,73 @@ export class CateringService {
         };
     }
 
-    static async getAllEvents(companyId: number, filters?: {
-        branchId?: number;
-        status?: CateringStatus;
-        startDate?: Date;
-        endDate?: Date;
-    }) {
+    private static buildEventListWhere(companyId: number, filters?: CateringEventListFilters, opts: { ignoreStatus?: boolean } = {}) {
         const where: Prisma.CateringEventWhereInput = { companyId };
 
         if (filters?.branchId) where.branchId = filters.branchId;
-        if (filters?.status) where.status = filters.status;
+        if (filters?.status && !opts.ignoreStatus) where.status = filters.status;
         if (filters?.startDate || filters?.endDate) {
             where.date = {};
             if (filters.startDate) where.date.gte = filters.startDate;
             if (filters.endDate) where.date.lte = filters.endDate;
         }
+        const q = filters?.q?.trim();
+        if (q) {
+            where.OR = [
+                { title: { contains: q } },
+                { location: { contains: q } },
+                { customer: { name: { contains: q } } }
+            ];
+        }
+        return where;
+    }
 
+    private static readonly EVENT_LIST_INCLUDE = {
+        branch: { select: { id: true, name: true } },
+        customer: true,
+        services: {
+            include: { service: true }
+        },
+        menuItems: {
+            include: { menuItem: true }
+        },
+        _count: {
+            select: { services: true, menuItems: true, payments: true }
+        }
+    } satisfies Prisma.CateringEventInclude;
+
+    static async getAllEvents(companyId: number, filters?: CateringEventListFilters) {
         return await prisma.cateringEvent.findMany({
-            where,
-            include: {
-                branch: { select: { id: true, name: true } },
-                customer: true,
-                services: {
-                    include: { service: true }
-                },
-                menuItems: {
-                    include: { menuItem: true }
-                },
-                _count: {
-                    select: { services: true, menuItems: true, payments: true }
-                }
-            },
+            where: this.buildEventListWhere(companyId, filters),
+            include: this.EVENT_LIST_INCLUDE,
             orderBy: { date: 'asc' }
         });
+    }
+
+    /**
+     * Listado paginado (opt-in): fecha desc, id desc. `counts` por estado con los mismos
+     * filtros salvo el de estado (para las pestanas).
+     */
+    static async getEventsPaged(companyId: number, filters: CateringEventListFilters, paging: { skip: number; take: number }) {
+        const where = this.buildEventListWhere(companyId, filters);
+        const baseWhere = this.buildEventListWhere(companyId, filters, { ignoreStatus: true });
+        const [items, total, grouped] = await Promise.all([
+            prisma.cateringEvent.findMany({
+                where,
+                include: this.EVENT_LIST_INCLUDE,
+                orderBy: [{ date: 'desc' }, { id: 'desc' }],
+                skip: paging.skip,
+                take: paging.take
+            }),
+            prisma.cateringEvent.count({ where }),
+            prisma.cateringEvent.groupBy({ by: ['status'], where: baseWhere, _count: { _all: true } })
+        ]);
+        const counts: Record<string, number> = { all: 0, QUOTED: 0, RESERVED: 0, PAID: 0, FINISHED: 0, CANCELLED: 0 };
+        for (const row of grouped) {
+            counts[row.status] = row._count._all;
+            counts.all += row._count._all;
+        }
+        return { items, total, counts };
     }
 
     static async getEventById(id: number, companyId: number) {

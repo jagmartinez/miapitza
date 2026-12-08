@@ -108,7 +108,7 @@ function benefitCode(prefix: 'VIA' | 'PRE' | 'DED'): string {
 
 function paging(filters: InputMap) {
   const page = Math.max(1, Number(filters.page) || 1);
-  const pageSize = Math.min(100, Math.max(1, Number(filters.limit) || 25));
+  const pageSize = Math.min(100, Math.max(1, Number(filters.limit ?? filters.pageSize) || 25));
   return { page, pageSize, skip: (page - 1) * pageSize };
 }
 
@@ -466,6 +466,12 @@ function scopedUser(scope: Scope, requested: unknown): number {
   return scope.selfUserId ?? positiveId(requested, 'userId');
 }
 
+/** Texto de búsqueda (`search` gana sobre `q`), recortado a 100 caracteres; undefined si está vacío. */
+function searchTerm(filters: InputMap): string | undefined {
+  const raw = [filters.search, filters.q].find((value) => typeof value === 'string' && value.trim());
+  return typeof raw === 'string' ? raw.trim().slice(0, 100) : undefined;
+}
+
 function enumFilter<T extends string>(
   value: unknown,
   allowed: readonly T[],
@@ -515,11 +521,19 @@ export class HrTravelService {
       ] as const),
       ...filterDates(filters, 'departureDate'),
     };
+    const term = searchTerm(filters);
+    if (term) {
+      where.OR = [
+        { code: { contains: term } },
+        { destination: { contains: term } },
+        { user: { name: { contains: term } } },
+      ];
+    }
     const [items, total] = await Promise.all([
       prisma.hrTravelRequest.findMany({
         where,
         include: travelInclude,
-        orderBy: { updatedAt: 'desc' },
+        orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
         skip: p.skip,
         take: p.pageSize,
       }),
@@ -1124,11 +1138,19 @@ export class HrLoanService {
       ] as const),
       ...filterDates(filters, 'requestedAt', true),
     };
+    const term = searchTerm(filters);
+    if (term) {
+      where.OR = [
+        { code: { contains: term } },
+        { purpose: { contains: term } },
+        { user: { name: { contains: term } } },
+      ];
+    }
     const [items, total] = await Promise.all([
       prisma.hrLoan.findMany({
         where,
         include: loanInclude,
-        orderBy: { updatedAt: 'desc' },
+        orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
         skip: p.skip,
         take: p.pageSize,
       }),
@@ -1635,11 +1657,44 @@ export class HrDeductionService {
       ] as const),
       ...filterDates(filters, 'createdAt', true),
     };
+    const term = searchTerm(filters);
+    // El nombre visible es el de la última versión: ignora coincidencias con nombres históricos.
+    let currentNameMatches: number[] = [];
+    if (term) {
+      const matched = await prisma.hrDeductionVersion.findMany({
+        where: { companyId: scope.companyId, name: { contains: term } },
+        select: { deductionId: true },
+        distinct: ['deductionId'],
+      });
+      if (matched.length) {
+        const latest = await prisma.hrDeductionVersion.groupBy({
+          by: ['deductionId'],
+          where: { companyId: scope.companyId, deductionId: { in: matched.map((row) => row.deductionId) } },
+          _max: { version: true },
+        });
+        const latestMatches = await prisma.hrDeductionVersion.findMany({
+          where: {
+            companyId: scope.companyId,
+            name: { contains: term },
+            OR: latest.map((row) => ({ deductionId: row.deductionId, version: row._max.version ?? 0 })),
+          },
+          select: { deductionId: true },
+        });
+        currentNameMatches = latestMatches.map((row) => row.deductionId);
+      }
+    }
+    if (term) {
+      where.OR = [
+        { code: { contains: term } },
+        { id: { in: currentNameMatches.length ? currentNameMatches : [0] } },
+        { user: { name: { contains: term } } },
+      ];
+    }
     const [items, total] = await Promise.all([
       prisma.hrDeduction.findMany({
         where,
         include: deductionInclude,
-        orderBy: { updatedAt: 'desc' },
+        orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
         skip: p.skip,
         take: p.pageSize,
       }),

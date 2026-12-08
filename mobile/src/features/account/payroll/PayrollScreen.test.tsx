@@ -30,7 +30,12 @@ function Open({ refId }: { refId: number }) {
     return null;
 }
 
+const asPage = (fn: unknown) => vi.fn(async () => {
+    const items = (await (fn as () => Promise<unknown[]>)()) ?? [];
+    return { items, total: items.length };
+});
 function mount(hr: Record<string, unknown>, refId?: number) {
+    if (hr.myReceipts && !hr.myReceiptsPage) hr.myReceiptsPage = asPage(hr.myReceipts);
     return render(
         <ToastProvider>
             <AccountNavProvider>
@@ -112,5 +117,42 @@ describe('PayrollScreen', () => {
     it('shows an empty message', async () => {
         mount({ myReceipts: vi.fn(async () => []) });
         expect(await screen.findByText('Aún no tienes recibos publicados')).toBeInTheDocument();
+    });
+});
+
+describe('PayrollScreen paging', () => {
+    beforeEach(() => localStorage.clear());
+    const many = (from: number, n: number) => Array.from({ length: n }, (_, i) => receipt(from - i));
+
+    it('Cargar más appends older receipts; first visit marks them seen too', async () => {
+        const myReceiptsPage = vi.fn(async (page: number) => (page === 1 ? { items: many(30, 24), total: 25 } : { items: [receipt(6)], total: 25 }));
+        mount({ myReceiptsPage, myReceipt: vi.fn() });
+        await screen.findByText('Quincena 30');
+        fireEvent.click(screen.getByRole('button', { name: /Cargar más/ }));
+        await screen.findByText('Quincena 6');
+        expect(myReceiptsPage).toHaveBeenLastCalledWith(2, 24);
+        expect(screen.queryByText('Nuevo')).toBeNull();
+        expect(seenReceipts(7)?.has(6)).toBe(true);
+        expect(screen.getByText('No hay más recibos · 25 en total')).toBeInTheDocument();
+    });
+
+    it('older pages are not "Nuevo" when the home already initialised the seen set', async () => {
+        markReceiptsSeen(7, many(30, 24).map((r) => r.id));
+        const myReceiptsPage = vi.fn(async (page: number) => (page === 1 ? { items: many(30, 24), total: 30 } : { items: many(6, 6), total: 30 }));
+        mount({ myReceiptsPage, myReceipt: vi.fn() });
+        await screen.findByText('Quincena 30');
+        expect(screen.queryByText('No hay más recibos', { exact: false })).toBeNull();
+        fireEvent.click(screen.getByRole('button', { name: /Cargar más/ }));
+        await screen.findByText('Quincena 2');
+        expect(myReceiptsPage).toHaveBeenLastCalledWith(2, 24);
+        expect(screen.queryByText('Nuevo')).toBeNull();
+    });
+
+    it('a deep-linked receipt older than page 1 opens from its detail', async () => {
+        markReceiptsSeen(7, [1]);
+        const hr = { myReceiptsPage: vi.fn(async () => ({ items: [receipt(9)], total: 40 })), myReceipt: vi.fn(async (id: number) => detail(id)) };
+        mount(hr, 3);
+        expect(await screen.findByText('Salario base')).toBeInTheDocument();
+        expect(hr.myReceipt).toHaveBeenCalledWith(3);
     });
 });

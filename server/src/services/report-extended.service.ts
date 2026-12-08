@@ -1476,7 +1476,7 @@ export class ReportExtendedService {
     static async getAuditReport(companyId: number, filters?: {
         dateFrom?: Date; dateTo?: Date; userId?: number; entityType?: string;
         action?: string; limit?: number;
-    }) {
+    }, page?: { skip: number; take: number }) {
         const where: Prisma.AuditLogWhereInput = {
             companyId,
             ...(filters?.userId ? { userId: filters.userId } : {}),
@@ -1490,14 +1490,35 @@ export class ReportExtendedService {
             } : {}),
         };
 
-        const logs = await prisma.auditLog.findMany({
-            where,
-            include: {
-                user: { select: { name: true, role: { select: { name: true } } } }
-            },
-            orderBy: { createdAt: 'desc' },
-            take: filters?.limit || 500
-        });
+        const logInclude = { user: { select: { name: true, role: { select: { name: true } } } } } as const;
+        let logs;
+        let pagedMeta: { total: number; summary: { totalEvents: number; uniqueUsers: number; actionBreakdown: Record<string, number> } } | null = null;
+        if (page) {
+            // Paginado: la página trae solo sus filas; el resumen se agrega sobre TODO el filtro.
+            const [pageLogs, total, byAction, byUser] = await Promise.all([
+                prisma.auditLog.findMany({
+                    where,
+                    include: logInclude,
+                    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+                    skip: page.skip,
+                    take: page.take
+                }),
+                prisma.auditLog.count({ where }),
+                prisma.auditLog.groupBy({ by: ['action'], where, _count: { _all: true } }),
+                prisma.auditLog.groupBy({ by: ['userId'], where })
+            ]);
+            logs = pageLogs;
+            const actionBreakdown: Record<string, number> = {};
+            for (const g of byAction) actionBreakdown[g.action] = g._count._all;
+            pagedMeta = { total, summary: { totalEvents: total, uniqueUsers: byUser.length, actionBreakdown } };
+        } else {
+            logs = await prisma.auditLog.findMany({
+                where,
+                include: logInclude,
+                orderBy: { createdAt: 'desc' },
+                take: filters?.limit || 500
+            });
+        }
 
         const items = logs.map(l => ({
             id: l.id,
@@ -1514,6 +1535,8 @@ export class ReportExtendedService {
         for (const l of logs) {
             actionCounts[l.action] = (actionCounts[l.action] || 0) + 1;
         }
+
+        if (pagedMeta) return { items, summary: pagedMeta.summary, total: pagedMeta.total };
 
         return {
             items,

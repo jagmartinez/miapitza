@@ -112,18 +112,49 @@ describe('ShiftHistoryScreen', () => {
 
     it('lists closed shifts and opens the report of the one tapped', async () => {
         const open = { ...closed(50, '2026-11-20T10:00:00.000Z'), endDate: null };
-        const api = makeCash({ history: vi.fn().mockResolvedValue([closed(40, '2026-11-19T22:00:00.000Z'), open, closed(41, '2026-11-20T22:00:00.000Z')]) });
+        // Server order (newest first); an open shift that slipped in is still not history.
+        const api = makeCash({ historyPage: vi.fn().mockResolvedValue({ items: [closed(41, '2026-11-20T22:00:00.000Z'), open, closed(40, '2026-11-19T22:00:00.000Z')], total: 3 }) });
         const onOpen = vi.fn();
         render(<ShiftHistoryScreen api={api} onOpen={onOpen} onBack={vi.fn()} now={() => new Date(2026, 10, 21)} tzOffset={360} />);
         const list = await screen.findByRole('list', { name: 'Turnos cerrados' });
         const rows = within(list).getAllByRole('button');
         expect(rows).toHaveLength(2); // the open shift is not history
         expect(rows[0]).toHaveTextContent('Turno #41'); // newest first
-        expect(api.history).toHaveBeenCalledWith({ from: '2026-10-22T06:00:00.000Z', to: '2026-11-22T05:59:59.999Z' });
+        expect(api.historyPage).toHaveBeenCalledWith({ from: '2026-10-22T06:00:00.000Z', to: '2026-11-22T05:59:59.999Z' }, 1, 25);
         fireEvent.click(rows[1]);
         expect(onOpen).toHaveBeenCalledWith(40);
         fireEvent.click(screen.getByRole('button', { name: '7 días' }));
-        await waitFor(() => expect(api.history).toHaveBeenLastCalledWith({ from: '2026-11-14T06:00:00.000Z', to: '2026-11-22T05:59:59.999Z' }));
+        await waitFor(() => expect(api.historyPage).toHaveBeenLastCalledWith({ from: '2026-11-14T06:00:00.000Z', to: '2026-11-22T05:59:59.999Z' }, 1, 25));
+    });
+
+    it('loads older shifts with Cargar más and ignores a page of a period no longer shown', async () => {
+        const page1 = Array.from({ length: 25 }, (_, i) => closed(100 - i, '2026-11-20T22:00:00.000Z'));
+        let late!: (v: unknown) => void;
+        const historyPage = vi
+            .fn()
+            .mockResolvedValueOnce({ items: page1, total: 27 })
+            .mockResolvedValueOnce({ items: [closed(75, '2026-11-10T22:00:00.000Z'), closed(74, '2026-11-09T22:00:00.000Z')], total: 27 })
+            .mockResolvedValueOnce({ items: page1, total: 30 })
+            .mockReturnValueOnce(new Promise((r) => (late = r)))
+            .mockResolvedValue({ items: [closed(1, '2026-11-14T22:00:00.000Z')], total: 1 });
+        const api = makeCash({ historyPage });
+        render(<ShiftHistoryScreen api={api} onOpen={vi.fn()} onBack={vi.fn()} now={() => new Date(2026, 10, 21)} tzOffset={360} />);
+        const list = await screen.findByRole('list', { name: 'Turnos cerrados' });
+        expect(within(list).getAllByRole('button')).toHaveLength(25);
+        fireEvent.click(screen.getByRole('button', { name: /Cargar más/ }));
+        await waitFor(() => expect(within(screen.getByRole('list', { name: 'Turnos cerrados' })).getAllByRole('button')).toHaveLength(27));
+        expect(historyPage.mock.calls[1].slice(1)).toEqual([2, 25]);
+        expect(screen.getByText('No hay más turnos · 27 en total')).toBeInTheDocument();
+        // 90 días: page 1 again; its "Cargar más" is still pending when the period changes once more.
+        fireEvent.click(screen.getByRole('button', { name: '90 días' }));
+        await waitFor(() => expect(screen.getByRole('button', { name: /Cargar más/ })).toBeInTheDocument());
+        fireEvent.click(screen.getByRole('button', { name: /Cargar más/ }));
+        fireEvent.click(screen.getByRole('button', { name: '7 días' }));
+        await waitFor(() => expect(within(screen.getByRole('list', { name: 'Turnos cerrados' })).getAllByRole('button')).toHaveLength(1));
+        late({ items: [closed(500, '2026-11-01T22:00:00.000Z')], total: 30 });
+        await new Promise((r) => setTimeout(r, 0));
+        expect(screen.queryByText(/Turno #500/)).toBeNull();
+        expect(within(screen.getByRole('list', { name: 'Turnos cerrados' })).getAllByRole('button')).toHaveLength(1);
     });
 
     it('is reachable from the caja', async () => {

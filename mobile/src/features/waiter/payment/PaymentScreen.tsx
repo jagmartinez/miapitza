@@ -7,12 +7,13 @@ import type { CashApi } from '../../../data/cashApi';
 import type { LoginUser } from '../../../core/session';
 import type { PaymentPlans } from '../../../data/paymentPlans';
 import { isOnline } from '../../../data/useOnline';
-import type { Json, OrderRef, WaiterApi } from '../../../data/waiterApi';
+import { dinerInvoicesOf, type Json, type OrderRef, type WaiterApi } from '../../../data/waiterApi';
 import { money, normalizeServerLines, type ServerLine } from '../order/orderModel';
+import { useSeatAccounts } from '../order/seats';
 import { IconArrowLeft } from '../../../ui/Icon';
 import { MixedPayment } from './MixedPayment';
 import { PaymentDone, type DoneData } from './PaymentDone';
-import { createPaymentFlow, LegError, matchPaidLegs, type ChargeFn, type ChargeMeta, type FiscalCustomer, type FlowApi, type FlowState, type Method, type ModeCtx, type PaymentFlow } from './paymentFlow';
+import { createPaymentFlow, LegError, matchPaidLegs, payerIdentity, webPlanOf, type WebPlan, type ChargeFn, type ChargeMeta, type FiscalCustomer, type FlowApi, type FlowState, type Method, type ModeCtx, type PaymentFlow } from './paymentFlow';
 import { PaymentSummary } from './PaymentSummary';
 import { SinglePayment } from './SinglePayment';
 import { SplitPayment } from './SplitPayment';
@@ -21,7 +22,8 @@ import './payment.css';
 // "Abrir turno" from the payment: the cash chunk loads only when a cashier without a shift taps it.
 const OpenShiftFlow = lazy(() => import('../../cash/OpenShiftFlow'));
 
-export type PaymentApi = FlowApi & Pick<WaiterApi, 'orderDetail' | 'paymentMethods' | 'cashShiftStatus' | 'settings' | 'splitEvenly' | 'splitByItems' | 'splitByAmount' | 'invoicePdf'>;
+export type PaymentApi = FlowApi & Pick<WaiterApi, 'orderDetail' | 'paymentMethods' | 'cashShiftStatus' | 'settings' | 'splitEvenly' | 'splitByItems' | 'splitByAmount' | 'invoicePdf' | 'splitInvoices' | 'splitInvoicePdf' | 'getSplitPlan'> &
+    Partial<Pick<WaiterApi, 'floorPlan' | 'resolvedSettings'>>;
 export type PaymentMode = 'single' | 'mixed' | 'split';
 
 export interface PaymentScreenProps {
@@ -54,6 +56,8 @@ interface Loaded {
     shiftBlock: { kind: 'close' | 'branch' | 'unknown'; text: string } | null;
     tipRate: number | null;
     remaining: number;
+    /** The per-diner plan saved on the web, reduced to who still owes (null: none, unreadable or no longer fitting). */
+    webPlan: WebPlan | null;
 }
 
 const MODES: { id: PaymentMode; label: string }[] = [
@@ -80,6 +84,8 @@ export default function PaymentScreen({ api, user, orderId, initialMode = 'singl
     const canSplit = can(user, 'bills.split');
     const [loaded, setLoaded] = useState<Loaded | null>(null);
     const [loadError, setLoadError] = useState<string | null>(null);
+    /** Bumped by «Reintentar» on a failed load: the load runs again. */
+    const [loadAttempt, setLoadAttempt] = useState(0);
     const [mode, setMode] = useState<PaymentMode>(initialMode === 'split' && !canSplit ? 'single' : initialMode);
     const [payable, setPayable] = useState(0);
     const [paid, setPaid] = useState<string[]>([]);
@@ -104,20 +110,27 @@ export default function PaymentScreen({ api, user, orderId, initialMode = 'singl
 
     /** Fresh order, payment methods, cash shift, tip setting and what is still owed. */
     const fetchAll = useCallback(async (): Promise<Loaded> => {
-        const [order, methodRows, summary, shift, settings] = await Promise.all([
+        const [order, methodRows, summary, shift, settings, splitPlan] = await Promise.all([
             api.orderDetail(id),
             api.paymentMethods(),
             api.paymentSummary(id),
             api.cashShiftStatus().catch(() => null),
             api.settings().catch(() => null),
+            // No plan, 403 or 404 keep the tablet's own split. Any other failure (network, timeout, 5xx) stops the load: charging
+            // «Persona N» legs would silently turn the caja's per-diner invoices into one invoice for the order.
+            canSplit ? api.getSplitPlan(id).catch((cause: unknown) => {
+                const status = (cause as { response?: { status?: number } } | null)?.response?.status;
+                if (status === 403 || status === 404) return null;
+                throw cause;
+            }) : null,
         ]);
         const methods = (methodRows as Json[]).filter((m) => m.active !== false).map((m) => ({ id: Number(m.id), name: String(m.name), type: String(m.type) }));
         const branchId = typeof order.branchId === 'number' ? order.branchId : (order.branch?.id ?? user.branchId);
         const tipEnabled = settings?.tipEnabled === true || settings?.tipEnabled === 'true';
         const tipRate = tipEnabled ? num(settings?.tipRate) : null;
         const shiftOk = hasUsableCashShift(shift, branchId);
-        return { order, lines: normalizeServerLines(order), methods, shiftOk, shiftBlock: shiftOk ? null : shiftBlockOf(shift), tipRate, remaining: num((summary as Json).remaining) };
-    }, [api, id, user.branchId]);
+        return { order, lines: normalizeServerLines(order), methods, shiftOk, shiftBlock: shiftOk ? null : shiftBlockOf(shift), tipRate, remaining: num((summary as Json).remaining), webPlan: webPlanOf(splitPlan, order.payments as Json[] | undefined, num((summary as Json).remaining)) };
+    }, [api, id, user.branchId, canSplit]);
 
     /** Every key change goes to the store together with the mode screen's own state, before the request leaves. */
     const persist = useCallback(
@@ -129,13 +142,28 @@ export default function PaymentScreen({ api, user, orderId, initialMode = 'singl
         [plans, ownerKey, id],
     );
 
-    const receiptOf = (order: Json, outcome: { fiscalInvoice?: Json | null; fiscalInvoiceError?: string | null } | null, meta: Pick<Meta, 'allIds' | 'changeOf' | 'methodOf'>): DoneData => ({
+    const receiptOf = (order: Json, outcome: { fiscalInvoice?: Json | null; fiscalInvoices?: Json[] | null; fiscalInvoiceError?: string | null } | null, meta: Pick<Meta, 'allIds' | 'changeOf' | 'methodOf'>): DoneData => ({
         tableLabel: order.table?.number ? `Mesa ${order.table.number}` : 'Mesa',
         invoiceNumber: outcome?.fiscalInvoice?.invoiceNumber ? String(outcome.fiscalInvoice.invoiceNumber) : order.invoiceNumber ? String(order.invoiceNumber) : null,
         invoiceError: outcome?.fiscalInvoiceError ?? null,
+        dinerInvoices: dinerInvoicesOf(outcome?.fiscalInvoices),
         methods: [...new Set(meta.allIds.map((leg) => meta.methodOf[leg]).filter(Boolean))].join(' + '),
         change: meta.allIds.reduce((n, leg) => n + (meta.changeOf[leg] ?? 0), 0),
     });
+
+    /**
+     * An order settled per diner has no order invoice: when the answer did not bring the diner invoices (plan resumed, answer
+     * lost) they are read from the server. Best effort: the payment is committed, so a failure only leaves them out.
+     */
+    const withDiners = async (receipt: DoneData, order: Json): Promise<DoneData> => {
+        if (receipt.invoiceNumber || receipt.invoiceError || (receipt.dinerInvoices?.length ?? 0) > 0) return receipt;
+        if (order.invoiceFiscalStatus !== 'SPLIT' || !can(user, 'invoices.view')) return receipt;
+        try {
+            return { ...receipt, dinerInvoices: dinerInvoicesOf(await api.splitInvoices(id)) };
+        } catch {
+            return receipt;
+        }
+    };
 
     useEffect(() => {
         alive.current = true;
@@ -157,9 +185,23 @@ export default function PaymentScreen({ api, user, orderId, initialMode = 'singl
                 await flow.markConfirmed(matchPaidLegs(row.legs, (data.order.payments as Json[]) ?? []));
                 const settled = moneyToCents(data.remaining) === 0; // the server owes nothing: the order IS paid
                 const planDone = row.allIds.every((leg) => flow.isConfirmed(leg));
-                if (settled || planDone) {
+                // A device plan whose pending legs charge someone who is not a diner of the caja's plan («Persona N») would turn
+                // the per-diner invoices into one: it is discarded (as «Descartar plan» does) and the web plan is used instead.
+                // Confirmed legs are on the server already and stay; a device plan that names the plan's diners resumes as today.
+                const diners = new Set((data.webPlan?.names ?? []).map(payerIdentity));
+                const conflict = !!data.webPlan && pendingOf(flow).some((leg) => !diners.has(payerIdentity(row.legs[leg]?.spec?.payerName)));
+                if (!settled && !planDone && conflict) {
                     await plans!.clear(ownerKey!, id);
-                    if (settled) setDone(receiptOf(data.order, null, row));
+                    flowRef.current = createPaymentFlow({ api, orderId: id, ownerKey, preinvoiced, persist });
+                    metaRef.current = null;
+                    setMode('split');
+                } else if (settled || planDone) {
+                    await plans!.clear(ownerKey!, id);
+                    if (settled) {
+                        const receipt = await withDiners(receiptOf(data.order, null, row), data.order);
+                        if (!alive.current) return;
+                        setDone(receipt);
+                    }
                     else {
                         // every leg of the plan is confirmed but the server still owes: that plan is over, start from what is left
                         flowRef.current = createPaymentFlow({ api, orderId: id, ownerKey, preinvoiced, persist });
@@ -173,6 +215,13 @@ export default function PaymentScreen({ api, user, orderId, initialMode = 'singl
                     setAttempted(true);
                     setResumed({ mode: row.mode, plan: row.plan });
                 }
+            } else if (data.webPlan && moneyToCents(data.remaining) > 0) {
+                setMode('split'); // the caja already split this bill: the tablet charges each diner
+            } else if (moneyToCents(data.remaining) === 0 && data.order.invoiceFiscalStatus === 'SPLIT') {
+                // Reopened after it was settled per diner (no plan left on this device): show its diner invoices, not a C$ 0 form.
+                const receipt = await withDiners(receiptOf(data.order, null, { allIds: [], changeOf: {}, methodOf: {} }), data.order);
+                if (!alive.current) return;
+                setDone(receipt);
             }
             setLoaded(data);
         })().catch((cause) => alive.current && setLoadError(getApiErrorMessage(cause)));
@@ -180,7 +229,11 @@ export default function PaymentScreen({ api, user, orderId, initialMode = 'singl
             alive.current = false;
         };
         // eslint-disable-next-line react-hooks/exhaustive-deps -- loads once per order
-    }, [allowed, fetchAll, api, id, plans, ownerKey]);
+    }, [allowed, fetchAll, api, id, plans, ownerKey, loadAttempt]);
+
+    // "Cuentas por silla" of the order's branch (as the web caja reads it). Not asked until the order is known.
+    const seatBranch = !allowed || !loaded ? null : typeof loaded.order.branchId === 'number' ? loaded.order.branchId : user.branchId;
+    const seatAccounts = useSeatAccounts(api.resolvedSettings, seatBranch);
 
     if (!allowed) return null; // defence in depth: the entry points already hide Cobrar
 
@@ -259,7 +312,12 @@ export default function PaymentScreen({ api, user, orderId, initialMode = 'singl
             }
             if (alive.current && meta.allIds.every((leg) => flow.isConfirmed(leg))) {
                 if (plans && ownerKey) await plans.clear(ownerKey, id);
-                setDone(receiptOf(loaded!.order, outcome, meta));
+                // The order read before paying is stale: when this answer brought no invoice (the last leg was confirmed on an
+                // earlier attempt), read it again so an order invoice or a per-diner settlement still shows.
+                const noInvoice = !outcome?.fiscalInvoice && !outcome?.fiscalInvoiceError && !(outcome?.fiscalInvoices?.length);
+                const order = noInvoice ? await fetchAll().then((d) => d.order, () => loaded!.order) : loaded!.order;
+                const receipt = await withDiners(receiptOf(order, outcome, meta), order);
+                if (alive.current) setDone(receipt);
             }
         });
 
@@ -305,7 +363,17 @@ export default function PaymentScreen({ api, user, orderId, initialMode = 'singl
                     <strong>Cobrar</strong>
                 </header>
                 <p className="error pay-notice" role="alert">
-                    {loadError}
+                    {loadError}{' '}
+                    <button
+                        type="button"
+                        className="btn"
+                        onClick={() => {
+                            setLoadError(null);
+                            setLoadAttempt((n) => n + 1);
+                        }}
+                    >
+                        Reintentar
+                    </button>
                 </p>
             </main>
         );
@@ -320,13 +388,23 @@ export default function PaymentScreen({ api, user, orderId, initialMode = 'singl
     if (done) {
         // The PDF route needs invoices.view (server invoice.routes); without it, or without a fiscal invoice, there is nothing to share.
         const invoice = done.invoiceNumber && !done.invoiceError && can(user, 'invoices.view') ? { load: () => api.invoicePdf(id), fileName: `factura-${done.invoiceNumber}.pdf` } : undefined;
-        return <PaymentDone data={done} onFinish={onFinished} onSurvey={onSurvey ? () => onSurvey({ orderId: id, waiterName: typeof loaded.order.user?.name === 'string' ? loaded.order.user.name : '' }) : undefined} invoice={invoice} />;
+        // Diner invoices (order settled per diner): one PDF each, same permission.
+        const dinerInvoice = !done.invoiceNumber && !done.invoiceError && (done.dinerInvoices?.length ?? 0) > 0 && can(user, 'invoices.view') ? { load: (splitInvoiceId: number) => api.splitInvoicePdf(splitInvoiceId) } : undefined;
+        return <PaymentDone data={done} onFinish={onFinished} onSurvey={onSurvey ? () => onSurvey({ orderId: id, waiterName: typeof loaded.order.user?.name === 'string' ? loaded.order.user.name : '' }) : undefined} invoice={invoice} dinerInvoice={dinerInvoice} />;
     }
 
     const { order, lines, methods, shiftOk, shiftBlock, tipRate } = loaded;
     const subtotal = lines.reduce((n, l) => n + l.subtotal, 0);
     const tableLabel = order.table?.number ? `Mesa ${order.table.number}` : 'Mesa';
-    const ctx: ModeCtx = { methods, shiftOk, payable, charge, busy, locked: attempted, restored: resumed?.mode === mode ? resumed.plan : null, paid, pending, orderId: id, api, lines, onError: setError, onOpenShift: loadCash && isCashier(user) && !shiftBlock ? () => setOpeningShift(true) : undefined,
+    const orderTableId = typeof order.tableId === 'number' ? order.tableId : typeof order.table?.id === 'number' ? order.table.id : null;
+    const tableNumbers = async () => {
+        const branch = typeof order.branchId === 'number' ? order.branchId : user.branchId;
+        if (!api.floorPlan || branch == null) return new Map<number, string>();
+        const tables = ((await api.floorPlan(branch)).data?.tables ?? []) as Json[];
+        // a table without a number is left out: the split names it "Otra mesa", never by its database id
+        return new Map(tables.filter((t) => typeof t?.id === 'number' && t.number != null && String(t.number).trim() !== '').map((t) => [t.id as number, String(t.number)]));
+    };
+    const ctx: ModeCtx = { tableId: orderTableId, tableNumbers, seatAccounts, webPlan: loaded.webPlan, methods, shiftOk, payable, charge, busy, locked: attempted, restored: resumed?.mode === mode ? resumed.plan : null, paid, pending, orderId: id, api, lines, onError: setError, onOpenShift: loadCash && isCashier(user) && !shiftBlock ? () => setOpeningShift(true) : undefined,
         shiftIssue: shiftBlock && isCashier(user) ? (shiftBlock.kind === 'unknown' ? { text: shiftBlock.text, actionLabel: 'Reintentar', onAction: () => void refresh().catch(() => undefined) } : { text: shiftBlock.text, ...(onOpenCash ? { actionLabel: 'Ir a Caja', onAction: onOpenCash } : {}) }) : null,
     };
     const customerName = customer?.customerName || (typeof order.customerName === 'string' && order.customerName ? order.customerName : 'Consumidor final');

@@ -10,9 +10,13 @@ import { useAccountNav } from '../AccountNav';
 import { dateOnly } from '../format';
 import { useSessionRestored } from '../useSessionRestored';
 import { markReceiptsSeen, seenReceipts } from '../useAccountSummary';
+import { usePagedList } from '../../../data/usePagedList';
+import { LoadMore } from '../../../ui/LoadMore';
 import '../profile/profile.css';
 
 const dateLabel = (v: string) => dateOnly(v) || v;
+/** Receipts per page (two a month: a year is about 24). */
+export const RECEIPTS_PAGE_SIZE = 24;
 
 /** Self-safe fields only: the trace and employer-side contributions are not shown. */
 function ReceiptDetail({ hr, receipt, onBack }: { hr: HrApi; receipt: HrPayrollReceiptSummary; onBack: () => void }) {
@@ -66,7 +70,7 @@ function ReceiptDetail({ hr, receipt, onBack }: { hr: HrApi; receipt: HrPayrollR
                 {failed && (
                     <div>
                         <p role="alert" className="pf-error">No se pudo cargar el detalle.</p>
-                        <button type="button" className="btn" onClick={() => void load()}>Reintentar</button>
+                        <button type="button" className="btn" onClick={load}>Reintentar</button>
                     </div>
                 )}
                 {!detail && !failed && <p className="muted">Cargando…</p>}
@@ -97,30 +101,37 @@ function ReceiptDetail({ hr, receipt, onBack }: { hr: HrApi; receipt: HrPayrollR
 
 export function PayrollScreen({ hr, userId }: { hr: HrApi; userId: number }) {
     const { back, params } = useAccountNav();
-    const [receipts, setReceipts] = useState<HrPayrollReceiptSummary[] | null>(null);
-    const [failed, setFailed] = useState(false);
     const [seen, setSeen] = useState<Set<number> | null>(() => seenReceipts(userId));
     const [open, setOpen] = useState<HrPayrollReceiptSummary | null>(null);
+    const [tick, setTick] = useState(0);
+    // This screen initialised the seen set (page 1 is then not "new" either).
+    const initialisedHere = useRef(false);
 
-    const load = useCallback(async () => {
-        setFailed(false);
-        try {
-            const list = await hr.myReceipts({ limit: 50 });
+    const list = usePagedList<HrPayrollReceiptSummary>((p, l) => hr.myReceiptsPage(p, l), {
+        limit: RECEIPTS_PAGE_SIZE,
+        idOf: (r) => r.id,
+        key: `${userId}|${tick}`,
+        onRows: (rows, first) => {
             // Never initialised for this user: whatever exists now is not "new" (same rule as the home).
-            if (!seenReceipts(userId)) {
-                markReceiptsSeen(userId, list.map((r) => r.id));
-                setSeen(seenReceipts(userId));
+            if (first && !seenReceipts(userId)) initialisedHere.current = true;
+            if (first && !initialisedHere.current) return;
+            let toMark = rows;
+            if (!first && !initialisedHere.current) {
+                // Older pages are not "new"... unless a receipt was published late for an earlier pay date: it has a newer id than
+                // everything already seen, so it keeps its "Nuevo" badge even on page 2 or later.
+                const known = seenReceipts(userId);
+                const newest = known && known.size > 0 ? Math.max(...known) : null;
+                if (newest !== null) toMark = rows.filter((r) => r.id < newest);
             }
-            setReceipts(list);
-        } catch {
-            setFailed(true);
-        }
-    }, [hr, userId]);
-    useEffect(() => {
-        void load();
-    }, [load]);
+            markReceiptsSeen(userId, toMark.map((r) => r.id));
+            setSeen(seenReceipts(userId));
+        },
+    });
+    const receipts = list.items;
+    const failed = !!list.error;
+    const load = useCallback(() => setTick((t) => t + 1), []);
     useSessionRestored(() => {
-        if (failed) void load();
+        if (failed) load();
     });
 
     function openReceipt(r: HrPayrollReceiptSummary) {
@@ -137,6 +148,12 @@ export function PayrollScreen({ hr, userId }: { hr: HrApi; userId: number }) {
         deepLinked.current = true;
         const r = receipts.find((x) => x.id === id);
         if (r) openReceipt(r);
+        // Older than the pages read so far: its detail carries everything the summary does.
+        else
+            hr.myReceipt(id).then(
+                (d) => openReceipt(d),
+                () => undefined,
+            );
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [receipts, params.refId]);
 
@@ -148,7 +165,7 @@ export function PayrollScreen({ hr, userId }: { hr: HrApi; userId: number }) {
                 {failed && (
                     <div>
                         <p role="alert" className="pf-error">No se pudieron cargar tus recibos.</p>
-                        <button type="button" className="btn" onClick={() => void load()}>Reintentar</button>
+                        <button type="button" className="btn" onClick={load}>Reintentar</button>
                     </div>
                 )}
                 {!receipts && !failed && <p className="muted">Cargando…</p>}
@@ -167,6 +184,18 @@ export function PayrollScreen({ hr, userId }: { hr: HrApi; userId: number }) {
                         </Card>
                     ))}
                 </div>
+                {receipts && (
+                    <LoadMore
+                        shown={receipts.length}
+                        total={list.total}
+                        hasMore={list.hasMore}
+                        loading={list.loadingMore}
+                        error={list.moreError ? toHrError(list.moreError).message : null}
+                        onMore={list.loadMore}
+                        loadedMore={list.loadedMore}
+                        noun="recibos"
+                    />
+                )}
             </div>
         </main>
     );

@@ -497,6 +497,12 @@ export interface HrPayrollFilters {
   dateTo?: string;
   page?: number;
   limit?: number;
+  /** Corridas: búsqueda en servidor por código de corrida, código de periodo o año. */
+  search?: string;
+  /** Corridas: solo las creadas antes de este instante ISO. */
+  createdBefore?: string;
+  /** Corridas: estados a omitir, separados por coma (p. ej. 'VOID,DRAFT'). */
+  excludeStatus?: string;
 }
 
 export interface HrPayrollEnvelope<T> {

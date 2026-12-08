@@ -45,6 +45,8 @@ export interface QueuedLine {
     name: string;
     unitPrice: number;
     modifierNames: string[];
+    /** Cuentas por silla: the seat the line goes to; null = the table. */
+    seat: number | null;
     status: SyncItem['status'];
     lastError: string | null;
 }
@@ -524,7 +526,7 @@ export function createOfflineQueue(deps: QueueDeps) {
             return rows
                 .sort((a, b) => a.timestamp - b.timestamp || a.id! - b.id!)
                 .map((r) => {
-                    const d = (r.data ?? {}) as { menuItemId?: unknown; quantity?: unknown; notes?: unknown };
+                    const d = (r.data ?? {}) as { menuItemId?: unknown; quantity?: unknown; notes?: unknown; seat?: unknown };
                     return {
                         id: r.id!,
                         menuItemId: Number(d.menuItemId) || 0,
@@ -533,6 +535,7 @@ export function createOfflineQueue(deps: QueueDeps) {
                         name: r.meta?.name ?? 'Producto',
                         unitPrice: r.meta?.unitPrice ?? 0,
                         modifierNames: r.meta?.modifierNames ?? [],
+                        seat: typeof d.seat === 'number' ? d.seat : null,
                         status: r.status,
                         lastError: r.lastError ?? null,
                     };

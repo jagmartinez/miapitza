@@ -4,7 +4,7 @@ import { OrderService } from '../services/order.service';
 import { assertBranchAccess, BranchScopeError } from '../utils/branch-scope';
 import prisma from '../utils/prisma';
 import { WebSocketService } from '../services/websocket.service';
-import { InvoiceService } from '../services/invoice.service';
+import { InvoiceService, type InvoiceData } from '../services/invoice.service';
 
 export class PaymentController {
     static async getPaymentMethods(req: Request, res: Response, next: NextFunction) {
@@ -78,15 +78,19 @@ export class PaymentController {
                 req.user!.userId
             );
             let order = await OrderService.getById(payment.orderId, companyId);
-            let fiscalInvoice = null;
+            let fiscalInvoice: InvoiceData | null = null;
+            // Per-diner invoices when the order was settled with a split plan.
+            let fiscalInvoices: InvoiceData[] = [];
             let fiscalInvoiceError: string | null = null;
             if (order.financialStatus === 'PAID') {
                 try {
-                    fiscalInvoice = await InvoiceService.generateInvoice(
+                    const issued = await InvoiceService.issueForPaidOrder(
                         order.id,
                         companyId,
                         req.user!.userId,
                     );
+                    fiscalInvoice = issued.fiscalInvoice;
+                    fiscalInvoices = issued.fiscalInvoices;
                     order = await OrderService.getById(payment.orderId, companyId);
                 } catch (invoiceError) {
                     // The payment is already an idempotent financial fact. Return
@@ -108,6 +112,7 @@ export class PaymentController {
                     : 'Pago procesado exitosamente',
                 data: payment,
                 fiscalInvoice,
+                fiscalInvoices,
                 fiscalInvoiceError,
             });
         } catch (error) {

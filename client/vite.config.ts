@@ -1,9 +1,24 @@
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import { fileURLToPath } from 'node:url';
 
+// Identificador de esta compilación: la app lo compara con /version.json para avisar cuando hay una versión nueva
+// (una tablet que deja el plano abierto todo el día nunca recarga la página por sí sola).
+const APP_BUILD = process.env.RAILWAY_DEPLOYMENT_ID || process.env.RAILWAY_GIT_COMMIT_SHA || String(Date.now());
+
+function appVersionFile(): Plugin {
+    return {
+        name: 'app-version-file',
+        apply: 'build',
+        generateBundle() {
+            this.emitFile({ type: 'asset', fileName: 'version.json', source: JSON.stringify({ build: APP_BUILD }) });
+        },
+    };
+}
+
 export default defineConfig({
-    plugins: [react()],
+    plugins: [react(), appVersionFile()],
+    define: { __APP_BUILD__: JSON.stringify(APP_BUILD) },
     resolve: {
         alias: { '@/ui': fileURLToPath(new URL('./src/ui', import.meta.url)) },
     },

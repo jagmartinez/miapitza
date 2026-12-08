@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
-  ConfirmDialog, Drawer, Input, PageContent, PageHeader, ScopeSelector, SettingsRow, Skeleton, UnsavedChangesBar,
+  Button, ConfirmDialog, Drawer, Input, LoadErrorState, PageContent, PageHeader, ScopeSelector, SettingsRow, Skeleton, UnsavedChangesBar,
 } from '@/ui';
 import { Search } from 'lucide-react';
 import {
@@ -39,6 +39,8 @@ const ADMIN_LINKS = [
 const normalize = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 const fmtDate = (iso: string) => new Date(iso).toLocaleString('es-NI', { dateStyle: 'medium', timeStyle: 'short' });
 
+const HISTORY_PAGE_SIZE = 30;
+
 export default function SettingsPage() {
   const toast = useAppToast();
   const [sections, setSections] = useState<SectionDef[]>([]);
@@ -56,12 +58,45 @@ export default function SettingsPage() {
   const [history, setHistory] = useState<SettingHistoryEntry[]>([]);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [payrollRule, setPayrollRule] = useState<HrPayrollRuleVersion | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
 
   const { draft, set, reset, dirtyKeys, errors, discard, changes } = useSettingsDraft(defs, resolved);
 
+  const [historyPage, setHistoryPage] = useState(1);
+  const [historyHasMore, setHistoryHasMore] = useState(false);
+  const [historyLoadingMore, setHistoryLoadingMore] = useState(false);
+
+  const historyReq = useRef(0);
+  const historyKey = (h: SettingHistoryEntry) => `${h.createdAt}|${h.name}|${h.branchId ?? ''}|${h.userName ?? ''}`;
+
   const loadHistory = useCallback(async () => {
-    try { setHistory(await fetchHistory(undefined, 50)); } catch { setHistory([]); }
+    const req = ++historyReq.current;
+    try {
+      const rows = await fetchHistory(undefined, HISTORY_PAGE_SIZE, 1);
+      if (req !== historyReq.current) return;
+      setHistory(rows);
+      setHistoryPage(1);
+      setHistoryHasMore(rows.length >= HISTORY_PAGE_SIZE);
+    } catch { if (req === historyReq.current) { setHistory([]); setHistoryHasMore(false); } }
   }, []);
+
+  const loadMoreHistory = async () => {
+    setHistoryLoadingMore(true);
+    const req = historyReq.current;
+    try {
+      const next = historyPage + 1;
+      const rows = await fetchHistory(undefined, HISTORY_PAGE_SIZE, next);
+      if (req !== historyReq.current) return;
+      setHistory((cur) => {
+        const seen = new Set(cur.map(historyKey));
+        return [...cur, ...rows.filter((r) => !seen.has(historyKey(r)))];
+      });
+      setHistoryPage(next);
+      setHistoryHasMore(rows.length >= HISTORY_PAGE_SIZE);
+    } catch { /* se conserva lo ya cargado; el usuario puede reintentar */ } finally {
+      setHistoryLoadingMore(false);
+    }
+  };
 
   useEffect(() => {
     let alive = true;
@@ -83,7 +118,7 @@ export default function SettingsPage() {
       .then((r) => { if (alive) setPayrollRule(r.items.find((x) => x.status === 'ACTIVE') ?? null); })
       .catch(() => undefined);
     return () => { alive = false; };
-  }, [loadHistory]);
+  }, [loadHistory, reloadKey]);
 
   useEffect(() => {
     let alive = true;
@@ -93,7 +128,7 @@ export default function SettingsPage() {
       .catch((err) => { if (alive) setLoadError(getApiErrorMessage(err, 'No fue posible recuperar la configuración vigente (el guardado queda bloqueado para proteger los valores existentes)')); })
       .finally(() => { if (alive) setLoading(false); });
     return () => { alive = false; };
-  }, [branchId]);
+  }, [branchId, reloadKey]);
 
   const scope = useMemo(() => {
     if (branchId == null) return 'company' as const;
@@ -217,7 +252,7 @@ export default function SettingsPage() {
         </aside>
 
         <div className="settings-page__main">
-          {loadError ? <p role="alert" className="settings-page__error">{loadError}</p> : null}
+          {loadError ? <LoadErrorState message={loadError} onRetry={() => { setLoadError(null); setReloadKey((k) => k + 1); }} /> : null}
           {loading && defs.length === 0 ? <Skeleton /> : null}
           {searching && visibleSections.length === 0 ? <p className="settings-page__empty">Sin resultados para "{query}".</p> : null}
 
@@ -270,7 +305,7 @@ export default function SettingsPage() {
                 ? `Última modificación: ${lastChange.userName} · ${fmtDate(lastChange.createdAt)}`
                 : 'Sin modificaciones registradas'}
             </span>
-            <button type="button" className="settings-page__link" onClick={() => setHistoryOpen(true)}>Ver historial</button>
+            <Button variant="ghost" size="sm" onClick={() => setHistoryOpen(true)}>Ver historial</Button>
           </footer>
         </div>
       </div>
@@ -297,6 +332,9 @@ export default function SettingsPage() {
             ))}
           </ul>
         )}
+        {historyHasMore ? (
+          <Button variant="ghost" size="sm" loading={historyLoadingMore} onClick={() => void loadMoreHistory()}>Cargar más</Button>
+        ) : null}
       </Drawer>
 
       <ConfirmDialog

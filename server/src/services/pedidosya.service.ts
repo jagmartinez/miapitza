@@ -755,18 +755,67 @@ export class PedidosYaService {
         });
     }
 
+    /** Paginado (opt-in): búsqueda por tipo de evento / id externo y conteo por estado (ignora el filtro de estado). */
+    static async getWebhookLogsPage(
+        companyId: number,
+        filters: { status?: string; q?: string },
+        pg: { skip: number; take: number }
+    ) {
+        const q = filters.q?.trim().slice(0, 100);
+        const search = q ? { OR: [{ eventType: { contains: q } }, { externalId: { contains: q } }] } : {};
+        const where = { companyId, ...search, ...(filters.status ? { status: filters.status } : {}) };
+        const [items, total, grouped] = await Promise.all([
+            prisma.pedidosYaWebhookLog.findMany({
+                where,
+                orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+                skip: pg.skip,
+                take: pg.take,
+            }),
+            prisma.pedidosYaWebhookLog.count({ where }),
+            prisma.pedidosYaWebhookLog.groupBy({ by: ['status'], where: { companyId, ...search }, _count: { _all: true } }),
+        ]);
+        const counts: Record<string, number> = { all: 0, RECEIVED: 0, PROCESSED: 0, FAILED: 0, IGNORED: 0 };
+        for (const g of grouped) {
+            counts[g.status] = g._count._all;
+            counts.all += g._count._all;
+        }
+        return { items, total, counts };
+    }
+
     // ── Order Syncs ──
+    private static readonly orderSyncInclude = {
+        order: {
+            select: { id: true, status: true, total: true, customerName: true, createdAt: true },
+        },
+    } as const;
+
     static async getOrderSyncs(companyId: number, filters?: { limit?: number }) {
         return prisma.pedidosYaOrderSync.findMany({
             where: { companyId },
-            include: {
-                order: {
-                    select: { id: true, status: true, total: true, customerName: true, createdAt: true },
-                },
-            },
+            include: this.orderSyncInclude,
             orderBy: { createdAt: 'desc' },
             take: filters?.limit || 50,
         });
+    }
+
+    /** Paginado (opt-in): búsqueda por id externo / cliente. */
+    static async getOrderSyncsPage(companyId: number, filters: { q?: string }, pg: { skip: number; take: number }) {
+        const q = filters.q?.trim().slice(0, 100);
+        const where = {
+            companyId,
+            ...(q ? { OR: [{ externalId: { contains: q } }, { order: { customerName: { contains: q } } }] } : {}),
+        };
+        const [items, total] = await Promise.all([
+            prisma.pedidosYaOrderSync.findMany({
+                where,
+                include: this.orderSyncInclude,
+                orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+                skip: pg.skip,
+                take: pg.take,
+            }),
+            prisma.pedidosYaOrderSync.count({ where }),
+        ]);
+        return { items, total };
     }
 
     // ── Menu Sync (push menu to PedidosYa) ──

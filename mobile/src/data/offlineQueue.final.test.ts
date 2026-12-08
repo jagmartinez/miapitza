@@ -213,6 +213,14 @@ describe('final review: queued state the screens show (Opus I3, Fable I5)', () =
         expect(lines[0].name).toBe('Cola');
         expect(await queue.queuedLines(77)).toHaveLength(1);
     });
+
+    it('queuedLines carries the seat of the line (cuentas por silla); null when it goes to the table', async () => {
+        const { queue, setOnline } = await setup();
+        setOnline(false);
+        await queue.enqueue({ ...add, data: { menuItemId: 4, quantity: 1, seat: 2 }, meta: { name: 'Cola' } });
+        await queue.enqueue({ ...add, data: { menuItemId: 5, quantity: 1 }, meta: { name: 'Agua' } });
+        expect((await queue.queuedLines(5)).map((l) => l.seat)).toEqual([2, null]);
+    });
 });
 
 describe('follow-up N1/M3: a synced create takes its draft along; a stale processing row is not replayed', () => {

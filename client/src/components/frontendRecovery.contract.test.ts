@@ -9,10 +9,10 @@ const operationalPages = [
     '../pages/ProductionOrders.tsx',
     '../pages/ProductionRecipes.tsx',
     '../pages/Warehouses.tsx',
-    '../pages/PurchaseOrders.tsx',
     '../pages/Users.tsx',
     '../pages/Reservations.tsx',
 ].map((path) => readFileSync(new URL(path, import.meta.url), 'utf8'));
+const purchaseOrdersSource = readFileSync(new URL('../pages/PurchaseOrders.tsx', import.meta.url), 'utf8');
 
 describe('frontend recovery and session safety', () => {
     it('clears the local session before awaiting remote logout', () => {
@@ -37,6 +37,9 @@ describe('frontend recovery and session safety', () => {
             expect(source).toContain('<LoadErrorState');
             expect(source).toMatch(/set\w*LoadError\(/);
         }
+        // Órdenes de compra paginan en el servidor (usePagedQuery): el error de carga va a DataTable, que muestra LoadErrorState con reintento.
+        expect(purchaseOrdersSource).toMatch(/error=\{ordersLoadError\}/);
+        expect(purchaseOrdersSource).toContain('list.error');
     });
 
     it('blocks stale mutable user and reservation surfaces until the failed scope reloads', () => {

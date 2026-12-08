@@ -4,7 +4,7 @@ import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import prisma from '../utils/prisma';
 import { isValidTimeZone, zonedDateKey } from '../utils/timezone';
-import { deserializeInvoiceSnapshot, type InvoiceData } from './invoice.service';
+import { deserializeInvoiceSnapshot, SPLIT_ORDER_BLOCK_MESSAGE, type InvoiceData } from './invoice.service';
 import { createRecipeRemovalApplier, InventoryConsumptionService, isRemovalModifier } from './inventory-consumption.service';
 import { DEFAULT_COMPANY_SETTINGS, validateConfiguredFiscalTaxId } from './setting.service';
 import { UnitConversionService } from './unit-conversion.service';
@@ -417,6 +417,10 @@ export class CreditNoteService {
                 if (existingByKey.orderId !== order.id || existingByKey.requestHash !== normalized.requestHash) throw new Error('La clave de idempotencia fue reutilizada con otra devolución');
                 return deserializeCreditNoteSnapshot(existingByKey.snapshot);
             }
+            if (order.invoiceFiscalStatus === 'SPLIT') {
+                // Credit notes over per-diner invoices are out of scope in this version.
+                throw new Error(SPLIT_ORDER_BLOCK_MESSAGE);
+            }
             if (!order.invoiceNumber || order.invoiceSnapshot === null || !['ISSUED', 'PARTIALLY_CREDITED'].includes(order.invoiceFiscalStatus)) {
                 throw new Error('Solo una factura emitida, íntegra y con saldo puede recibir nota de crédito');
             }
@@ -648,12 +652,35 @@ export class CreditNoteService {
         return { branchId: creditNote.branchId, data };
     }
 
+    private static listWhere(companyId: number, filters: { branchId?: number; startDate?: Date; endDate?: Date; q?: string }) {
+        const q = filters.q?.trim();
+        return {
+            companyId,
+            ...(filters.branchId ? { branchId: filters.branchId } : {}),
+            ...(filters.startDate || filters.endDate ? { issuedAt: { ...(filters.startDate ? { gte: filters.startDate } : {}), ...(filters.endDate ? { lte: filters.endDate } : {}) } } : {}),
+            ...(q ? { OR: [{ number: { contains: q } }, { originalInvoiceNumber: { contains: q } }, { reason: { contains: q } }] } : {})
+        };
+    }
+
+    private static readonly LIST_SELECT = { id: true, orderId: true, branchId: true, number: true, originalInvoiceNumber: true, reason: true, subtotal: true, tax: true, tipAmount: true, total: true, issuedAt: true, issuedBy: { select: { id: true, name: true } }, lines: { select: { orderItemId: true, quantity: true } } } as const;
+
     static async list(companyId: number, filters: { branchId?: number; startDate?: Date; endDate?: Date } = {}) {
         return prisma.fiscalCreditNote.findMany({
-            where: { companyId, ...(filters.branchId ? { branchId: filters.branchId } : {}), ...(filters.startDate || filters.endDate ? { issuedAt: { ...(filters.startDate ? { gte: filters.startDate } : {}), ...(filters.endDate ? { lte: filters.endDate } : {}) } } : {}) },
-            select: { id: true, orderId: true, branchId: true, number: true, originalInvoiceNumber: true, reason: true, subtotal: true, tax: true, tipAmount: true, total: true, issuedAt: true, issuedBy: { select: { id: true, name: true } }, lines: { select: { orderItemId: true, quantity: true } } },
+            where: this.listWhere(companyId, filters),
+            select: this.LIST_SELECT,
             orderBy: [{ issuedAt: 'desc' }, { id: 'desc' }]
         });
+    }
+
+    /** Listado paginado opt-in (q busca número, factura afectada o motivo). */
+    static async listPaged(companyId: number, filters: { branchId?: number; startDate?: Date; endDate?: Date; q?: string }, paging: { skip: number; take: number }) {
+        const where = this.listWhere(companyId, filters);
+        const [items, total, sums] = await Promise.all([
+            prisma.fiscalCreditNote.findMany({ where, select: this.LIST_SELECT, orderBy: [{ issuedAt: 'desc' }, { id: 'desc' }], skip: paging.skip, take: paging.take }),
+            prisma.fiscalCreditNote.count({ where }),
+            prisma.fiscalCreditNote.aggregate({ where, _sum: { total: true } })
+        ]);
+        return { items, total, totalAmount: Number(sums._sum.total ?? 0) };
     }
 
     static async generatePDF(orderId: number, companyId: number): Promise<Buffer> {

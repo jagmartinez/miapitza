@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Armchair, CopyPlus, LayoutDashboard, Link2, Lock, Maximize2, Plus, RotateCw, Save, Shapes, Trash2, Unlock, ZoomIn, ZoomOut } from 'lucide-react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Armchair, CopyPlus, LayoutDashboard, Link2, Lock, Maximize2, MoreHorizontal, Plus, RotateCw, Save, Scan, Shapes, Trash2, Unlock, ZoomIn, ZoomOut } from 'lucide-react';
+import { nextCompactState, type CompactState } from './tableMapToolbar';
+import { computeFitZoom, loadPlanRotation, nextRotation, rotatedFrame, savePlanRotation, type PlanRotation } from './tableMapView';
 import type { FloorArea, FloorAreaKind, FloorAreaShape, Table, TableFloorPlan } from '../types';
-import { AppSelect, Button, Field, Input, SegmentedControl, formatMoney } from '@/ui';
+import { AppSelect, Button, Field, IconButton, Input, SegmentedControl, formatMoney, formatNumber } from '@/ui';
 import { getChairPlacements } from './tableChairLayout';
 import { resolveTablePresentationState, type TablePresentationState } from '../utils/tablePresentation';
 import './TableMap.css';
@@ -44,8 +46,14 @@ interface TableMapProps {
     onReturnToAdministration?: () => void;
     branchControl?: ReactNode;
     themeControl?: ReactNode;
-    /** Indicadores del salón (tarjetas KPI); se despliegan desde el botón Indicadores. */
-    insights?: ReactNode;
+    /** Título y selector de vista de la página: el plano ocupa la pantalla y su barra hace de encabezado. */
+    heading?: ReactNode;
+    /** Acciones de página secundarias (históricos, avisos de cocina); en la barra compacta pasan a "Más". */
+    extraActions?: ReactNode;
+    /** Acción de página principal (orden para llevar): siempre visible al final de la barra. */
+    primaryAction?: ReactNode;
+    /** Tablet: el ajuste muestra el plano completo y se puede girar la vista. */
+    touchLayout?: boolean;
     /** Minutos abiertos y consumo por mesa; amount null = N/D. Si se omite, no se muestra. */
     tableMeta?: Map<number, { minutes: number; amount: number | null }>;
     /** Las órdenes no se pudieron cargar: minutos y consumo se muestran como N/D. */
@@ -92,8 +100,12 @@ type TableGroupConnection = {
 type SelectOption<T extends string = string> = { value: T; label: string };
 
 const FALLBACK_COLUMNS = 5;
+const MIN_ZOOM = 0.35;
+const MAX_ZOOM = 1.8;
+const FIT_PADDING = 24;
 const FALLBACK_X_GAP = 165;
 const FALLBACK_Y_GAP = 125;
+// Paleta con la que se crean los salones: se guarda como dato del plano (el usuario lo edita); sin color guardado se usa el token del tema.
 const AREA_COLORS = ['#DFF4E8', '#E4EEFF', '#F8E8FF', '#FFF1D6', '#E4F5F7', '#FBE5E7'];
 const STATUS_OPTIONS: SelectOption<TablePresentationState | ''>[] = [
     { value: '', label: 'Todas las mesas' },
@@ -176,7 +188,10 @@ export default function TableMap({
     onReturnToAdministration,
     branchControl,
     themeControl,
-    insights
+    heading,
+    extraActions,
+    primaryAction,
+    touchLayout = false
 }: TableMapProps) {
     const createDraft = () => {
         const nextAreas = plan.areas.length ? plan.areas.map(normalizeArea) : [newArea(0)];
@@ -192,12 +207,23 @@ export default function TableMap({
     const [canvasHeight, setCanvasHeight] = useState(plan.canvasHeight);
     const [editing, setEditing] = useState(false);
     const [zoom, setZoom] = useState(1);
-    const [showInsights, setShowInsights] = useState(false);
+    // Ajuste automático: el plano se escala al espacio visible (se recalcula al redimensionar o abrir el panel de mesa)
+    // hasta que el usuario elige un zoom manual; "Ajustar a la pantalla" lo reactiva.
+    const [autoFit, setAutoFit] = useState(true);
+    // Giro de la vista (solo tablet): por tablet y sucursal, no cambia el plano guardado.
+    const [rotation, setRotation] = useState<PlanRotation>(() => loadPlanRotation(plan.branchId));
     const [dirty, setDirty] = useState(false);
     const [selection, setSelection] = useState<Selection | null>(null);
     const [deletedAreaIds, setDeletedAreaIds] = useState<number[]>([]);
     const [focusedAreaKey, setFocusedAreaKey] = useState(() => initial.areas[0] ? areaKey(initial.areas[0]) : '');
     const viewportRef = useRef<HTMLDivElement>(null);
+    const viewRotation: PlanRotation = editing || !touchLayout ? 0 : rotation;
+    // Barra en una sola fila: si la barra completa no cabe (panel de mesa abierto, tablet), filtros y acciones secundarias van a "Más".
+    const toolbarRef = useRef<HTMLDivElement>(null);
+    const moreRef = useRef<HTMLDivElement>(null);
+    const [compactState, setCompactState] = useState<CompactState>({ compact: false, neededWidth: 0 });
+    const [moreOpen, setMoreOpen] = useState(false);
+    const compactToolbar = compactState.compact && !editing;
     const interactionRef = useRef<Interaction | null>(null);
     const canvasResizeRef = useRef<CanvasResize | null>(null);
     const dirtyRef = useRef(dirty);
@@ -216,6 +242,10 @@ export default function TableMap({
         setSelection(null);
         setDirty(false);
     }, [plan]);
+
+    useEffect(() => {
+        setRotation(loadPlanRotation(plan.branchId));
+    }, [plan.branchId]);
 
     useEffect(() => {
         const warn = (event: BeforeUnloadEvent) => {
@@ -370,6 +400,7 @@ export default function TableMap({
         // approximately 78x52 px target.
         const nextZoom = Math.min(1.15, Math.max(0.65, availableWidth / (area.mapWidth + 36)));
         setFocusedAreaKey(key);
+        setAutoFit(false);
         setZoom(nextZoom);
         window.requestAnimationFrame(() => {
             viewport.scrollTo({
@@ -388,6 +419,145 @@ export default function TableMap({
         const timer = window.setTimeout(() => focusArea(validKey), 0);
         return () => window.clearTimeout(timer);
     }, [areas, editing, focusArea, focusedAreaKey]);
+
+    // Extensión real del contenido (salones y mesas) para ajustar el zoom sin dejar salones fuera de la vista.
+    const contentBounds = useMemo(() => {
+        let right = 0;
+        let bottom = 0;
+        for (const item of [...areas, ...layout]) {
+            right = Math.max(right, item.mapX + item.mapWidth);
+            bottom = Math.max(bottom, item.mapY + item.mapHeight);
+        }
+        return {
+            width: right > 0 ? Math.min(canvasWidth, right + FIT_PADDING) : canvasWidth,
+            height: bottom > 0 ? Math.min(canvasHeight, bottom + FIT_PADDING) : canvasHeight,
+        };
+    }, [areas, layout, canvasWidth, canvasHeight]);
+    const contentBoundsRef = useRef(contentBounds);
+    // Sin giro se conserva el lienzo completo; girado, el marco se ajusta a la extensión real del contenido.
+    const frame = viewRotation === 0
+        ? { outerWidth: canvasWidth * zoom, outerHeight: canvasHeight * zoom, transform: `scale(${zoom})` }
+        : rotatedFrame(viewRotation, contentBounds.width, contentBounds.height, zoom);
+    const scaleWidth = viewRotation === 0 ? canvasWidth : contentBounds.width;
+    const scaleHeight = viewRotation === 0 ? canvasHeight : contentBounds.height;
+    contentBoundsRef.current = contentBounds;
+
+    const fitToViewport = useCallback(() => {
+        const viewport = viewportRef.current;
+        if (!viewport) return;
+        // offset* (incluye barras de desplazamiento) evita oscilar cuando aparece o desaparece una barra.
+        const availableWidth = viewport.offsetWidth - FIT_PADDING;
+        const availableHeight = viewport.offsetHeight - FIT_PADDING;
+        if (availableWidth <= 0 || availableHeight <= 0) return;
+        const bounds = contentBoundsRef.current;
+        const next = computeFitZoom({
+            availableWidth, availableHeight,
+            boundsWidth: bounds.width, boundsHeight: bounds.height,
+            rotation: viewRotation, fitWholePlan: touchLayout,
+        });
+        if (next !== null) setZoom(next);
+    }, [viewRotation, touchLayout]);
+
+    // Recalcula el ajuste cuando cambia el tamaño del lienzo visible (abrir/cerrar el panel de mesa, ventana, riel).
+    // En edición no se reajusta para que arrastrar elementos no cambie la escala bajo el puntero.
+    useEffect(() => {
+        if (!autoFit || editing) return;
+        const viewport = viewportRef.current;
+        if (!viewport) return;
+        fitToViewport();
+        if (typeof ResizeObserver === 'undefined') return;
+        let frame = 0;
+        const observer = new ResizeObserver(() => {
+            window.cancelAnimationFrame(frame);
+            frame = window.requestAnimationFrame(fitToViewport);
+        });
+        observer.observe(viewport);
+        return () => {
+            observer.disconnect();
+            window.cancelAnimationFrame(frame);
+        };
+    }, [autoFit, editing, fitToViewport, contentBounds]);
+
+    const zoomBy = (delta: number) => {
+        setAutoFit(false);
+        setZoom((value) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round((value + delta) * 100) / 100)));
+    };
+
+    const rotateView = () => {
+        const next = nextRotation(rotation);
+        setRotation(next);
+        savePlanRotation(plan.branchId, next);
+        setAutoFit(true);
+        viewportRef.current?.scrollTo?.({ left: 0, top: 0 });
+    };
+
+    // Mide el ancho natural de la barra completa (sus bloques no crecen ni se encogen) y decide si va compacta.
+    const measureToolbar = useCallback(() => {
+        const toolbar = toolbarRef.current;
+        if (!toolbar) return;
+        if (editingRef.current || window.matchMedia?.('(max-width: 600px)').matches) {
+            setCompactState((state) => (state.compact ? { compact: false, neededWidth: 0 } : state));
+            return;
+        }
+        const style = window.getComputedStyle(toolbar);
+        const gap = parseFloat(style.columnGap) || 0;
+        const padding = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
+        const blocks = Array.from(toolbar.children) as HTMLElement[];
+        const natural = blocks.reduce((sum, block) => sum + block.offsetWidth, 0) + gap * Math.max(0, blocks.length - 1) + padding;
+        setCompactState((state) => nextCompactState(state, { clientWidth: toolbar.clientWidth, scrollWidth: Math.round(natural) }));
+    }, []);
+
+    // Si cambia lo que lleva la barra completa (otra sucursal, zonas, permisos), se vuelve a medir desde cero.
+    const toolbarContentKey = `${plan.branchId}|${zoneOptions.length > 2}|${canEdit}|${Boolean(onCreateTable)}|${Boolean(onReturnToAdministration)}|${Boolean(primaryAction)}|${touchLayout}`;
+    useLayoutEffect(() => {
+        setCompactState((state) => (state.compact || state.neededWidth ? { compact: false, neededWidth: 0 } : state));
+    }, [toolbarContentKey]);
+
+    useLayoutEffect(() => {
+        measureToolbar();
+    });
+
+    useEffect(() => {
+        const toolbar = toolbarRef.current;
+        if (!toolbar || typeof ResizeObserver === 'undefined') return;
+        let frame = 0;
+        const observer = new ResizeObserver(() => {
+            window.cancelAnimationFrame(frame);
+            frame = window.requestAnimationFrame(measureToolbar);
+        });
+        observer.observe(toolbar);
+        return () => {
+            observer.disconnect();
+            window.cancelAnimationFrame(frame);
+        };
+    }, [measureToolbar]);
+
+    useEffect(() => {
+        if (!compactToolbar) setMoreOpen(false);
+    }, [compactToolbar]);
+
+    useEffect(() => {
+        if (!moreOpen) return;
+        const close = (event: PointerEvent) => {
+            const target = event.target as Node;
+            // Los menús de los selects se dibujan fuera del panel (portal): no cierran "Más".
+            if (moreRef.current?.contains(target) || (target as HTMLElement).closest?.('[class*="app-select__menu"]')) return;
+            setMoreOpen(false);
+        };
+        const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') setMoreOpen(false); };
+        document.addEventListener('pointerdown', close);
+        document.addEventListener('keydown', onKey);
+        return () => {
+            document.removeEventListener('pointerdown', close);
+            document.removeEventListener('keydown', onKey);
+        };
+    }, [moreOpen]);
+
+    const fitNow = () => {
+        setAutoFit(true);
+        fitToViewport();
+        viewportRef.current?.scrollTo?.({ left: 0, top: 0 });
+    };
 
     const activeGroupIds = useMemo(
         () => [...new Set(layout.map((table) => table.activeTableGroupId).filter((id): id is number => Boolean(id)))],
@@ -442,43 +612,61 @@ export default function TableMap({
         ? statusFilter
         : null;
 
+    const statusFilterControl = (
+        <div className="table-map-status-filter">
+            <AppSelect<string>
+                aria-label="Filtrar mesas por estado"
+                isSearchable={!touchLayout}
+                options={STATUS_OPTIONS}
+                value={activePresentationFilter || ''}
+                onChange={(value) => onStatusFilterChange(value || null)}
+                isClearable={false}
+            />
+        </div>
+    );
+    const zoneFilterControl = zoneOptions.length > 2 ? (
+        <div className="table-map-zone-filter">
+            <AppSelect<string>
+                aria-label="Filtrar por zona"
+                isSearchable={!touchLayout}
+                options={zoneOptions}
+                value={activeZone}
+                onChange={(value) => setZoneFilter(value ?? 'ALL')}
+                isClearable={false}
+            />
+        </div>
+    ) : null;
+    const secondaryActions = (
+        <>
+            {canEdit && <Button variant="secondary" icon={editing ? Unlock : Lock} className={styles.touch} onClick={toggleEditing}>{editing ? 'Salir' : 'Editar plano'}</Button>}
+            {!editing && onCreateTable && <Button variant="secondary" icon={Plus} className={styles.touch} onClick={onCreateTable}>Nueva mesa</Button>}
+            {!editing && onReturnToAdministration && <Button variant="secondary" icon={LayoutDashboard} className={styles.touch} onClick={onReturnToAdministration}>Administración</Button>}
+            {!editing && extraActions}
+        </>
+    );
+
     return (
         <section className={`table-map-shell ${editing ? 'is-editing' : ''}`} aria-label="Mapa de mesas">
-            <div className="table-map-toolbar">
-                <div className="table-map-title-block">
-                    <strong>{editing ? 'Gestión de mesas · Editor del plano' : 'Gestión de mesas · Mapa operativo'}</strong>
-                    <span>{editing ? 'Selecciona un salón o mesa para cambiar tamaño, forma y rotación' : `${layout.length} ${layout.length === 1 ? 'mesa' : 'mesas'} · ${areas.length} ${areas.length === 1 ? 'salón' : 'salones'} · selecciona una mesa para operarla`}</span>
-                </div>
-                <div className="table-map-actions">
-                    {!editing && (
-                        <div className="table-map-status-filter">
-                            <AppSelect<string>
-                                aria-label="Filtrar mesas por estado"
-                                options={STATUS_OPTIONS}
-                                value={activePresentationFilter || ''}
-                                onChange={(value) => onStatusFilterChange(value || null)}
-                                isClearable={false}
-                            />
-                        </div>
-                    )}
-                    {!editing && zoneOptions.length > 2 && (
-                        <div className="table-map-zone-filter">
-                            <SegmentedControl ariaLabel="Zona del salón" size="sm" options={zoneOptions} value={activeZone} onChange={setZoneFilter} />
-                        </div>
-                    )}
+            <div ref={toolbarRef} className={`table-map-toolbar ${compactToolbar ? 'is-compact' : ''}`}>
+                {heading && <div className="table-map-heading">{heading}</div>}
+                {editing && (
+                    <div className="table-map-title-block">
+                        <strong>Editor del plano</strong>
+                        <span>Selecciona un salón o mesa para cambiar tamaño, forma y rotación</span>
+                    </div>
+                )}
+                {/* Filtros a la izquierda; acciones (zoom, edición y de página) a la derecha.
+                    Si no cabe todo en una fila, filtros y acciones secundarias pasan al panel "Más". */}
+                <div className="table-map-filters">
+                    {!editing && !compactToolbar && statusFilterControl}
+                    {!editing && !compactToolbar && zoneFilterControl}
                     {!editing && branchControl}
                     {!editing && themeControl}
-                    {!editing && insights && (
-                        <Button variant={showInsights ? 'primary' : 'secondary'} className={styles.touch} aria-expanded={showInsights} aria-controls="table-map-insights" onClick={() => setShowInsights((value) => !value)}>
-                            <LayoutDashboard size={18} /> Indicadores
-                        </Button>
-                    )}
-                    {!editing && onCreateTable && <Button variant="primary" className={styles.touch} onClick={onCreateTable}><Plus size={18} /> Nueva mesa</Button>}
-                    {!editing && onReturnToAdministration && <Button variant="secondary" className={styles.touch} onClick={onReturnToAdministration}><LayoutDashboard size={18} /> Administración</Button>}
                     {editing && (
                         <div className="table-map-area-selector">
                             <AppSelect<string>
                                 aria-label="Editar salón"
+                                isSearchable={!touchLayout}
                                 options={areas.map((area) => ({ value: areaKey(area), label: area.name }))}
                                 value={selectedArea ? areaKey(selectedArea) : null}
                                 onChange={(value) => setSelection(value ? { kind: 'area', key: value } : null)}
@@ -486,40 +674,64 @@ export default function TableMap({
                             />
                         </div>
                     )}
-                    <span className="table-map-action-divider table-map-zoom-only" aria-hidden="true" />
-                    <div className="table-map-zoom-controls">
-                        <Button variant="secondary" className={styles.touch} onClick={() => setZoom((value) => Math.max(0.35, value - 0.1))} aria-label="Alejar plano"><ZoomOut size={18} /></Button>
-                        <output aria-label="Nivel de zoom">{Math.round(zoom * 100)}%</output>
-                        <Button variant="secondary" className={styles.touch} onClick={() => setZoom((value) => Math.min(1.8, value + 0.1))} aria-label="Acercar plano"><ZoomIn size={18} /></Button>
+                </div>
+                <div className="table-map-actions">
+                    <div className="table-map-zoom-controls table-map-zoom-only" role="group" aria-label="Zoom del plano">
+                        <IconButton size="sm" icon={ZoomOut} label="Alejar plano" tooltip="Alejar" onClick={() => zoomBy(-0.1)} />
+                        <output aria-label="Nivel de zoom">{formatNumber(zoom * 100, 0)}%</output>
+                        <IconButton size="sm" icon={ZoomIn} label="Acercar plano" tooltip="Acercar" onClick={() => zoomBy(0.1)} />
+                        <IconButton size="sm" icon={Scan} label="Ajustar plano a la pantalla" tooltip="Ajustar a la pantalla" aria-pressed={autoFit} onClick={fitNow} />
+                        {touchLayout && !editing && <IconButton size="sm" icon={RotateCw} label={`Girar plano (ahora ${viewRotation}°)`} tooltip="Girar 90°" onClick={rotateView} />}
                     </div>
-                    {editing && <Button variant="secondary" className={styles.touch} onClick={addArea}><CopyPlus size={18} /> Agregar salón</Button>}
-                    {canEdit && <Button variant={editing ? 'primary' : 'secondary'} className={styles.touch} onClick={toggleEditing}>{editing ? <Unlock size={18} /> : <Lock size={18} />}{editing ? 'Salir' : 'Editar plano'}</Button>}
-                    {editing && <Button variant="primary" className={styles.touch} disabled={saving || !dirty} onClick={() => void save()}><Save size={18} /> {saving ? 'Guardando…' : 'Guardar plano'}</Button>}
+                    {editing && <Button variant="secondary" icon={CopyPlus} className={styles.touch} onClick={addArea}>Agregar salón</Button>}
+                    {(editing || !compactToolbar) && secondaryActions}
+                    {editing && <Button variant="primary" icon={Save} className={styles.touch} loading={saving} disabled={saving || !dirty} onClick={() => void save()}>{saving ? 'Guardando…' : 'Guardar plano'}</Button>}
+                    {!editing && compactToolbar && (
+                        <div className="table-map-more" ref={moreRef}>
+                            <Button variant="secondary" icon={MoreHorizontal} className={styles.touch}
+                                aria-haspopup="true" aria-expanded={moreOpen} aria-controls={moreOpen ? 'table-map-more-panel' : undefined}
+                                onClick={() => setMoreOpen((open) => !open)}>
+                                Más
+                            </Button>
+                            {moreOpen && (
+                                <div id="table-map-more-panel" className="table-map-more-panel" role="group" aria-label="Más filtros y acciones del plano"
+                                    onClick={(event) => {
+                                        // Las acciones (botones de texto) cierran el panel; la campana de cocina (botón de ícono) abre su propio aviso.
+                                        if ((event.target as HTMLElement).closest('.ui-button')) setMoreOpen(false);
+                                    }}>
+                                    {statusFilterControl}
+                                    {zoneFilterControl}
+                                    {secondaryActions}
+                                </div>
+                            )}
+                        </div>
+                    )}
+                    {!editing && primaryAction}
                 </div>
             </div>
-
-            {!editing && insights && showInsights && <div id="table-map-insights" className="table-map-insights">{insights}</div>}
 
             {!editing && areas.length > 0 && (
                 <nav className="table-map-mobile-areas" aria-label="Enfocar salón">
                     {areas.map((area) => {
                         const key = areaKey(area);
-                        return <button key={key} type="button" className={focusedAreaKey === key ? 'active' : ''} onClick={() => focusArea(key)}>{area.name}</button>;
+                        return <Button key={key} size="sm" variant={focusedAreaKey === key ? 'primary' : 'secondary'} aria-pressed={focusedAreaKey === key} onClick={() => focusArea(key)}>{area.name}</Button>;
                     })}
                 </nav>
             )}
 
             <div className="table-map-workspace">
                 <div ref={viewportRef} className="table-map-viewport">
-                    <div className="table-map-canvas" style={{ width: canvasWidth * zoom, height: canvasHeight * zoom }}>
-                        <div className="table-map-scale" style={{ width: canvasWidth, height: canvasHeight, transform: `scale(${zoom})` }} onClick={() => editing && setSelection(null)}>
+                    <div className="table-map-canvas" style={{ width: frame.outerWidth, height: frame.outerHeight }}>
+                        <div className="table-map-scale" data-view-rotation={viewRotation}
+                            style={{ width: scaleWidth, height: scaleHeight, transform: frame.transform, '--plan-view-rotation': `${viewRotation}deg` } as React.CSSProperties}
+                            onClick={() => editing && setSelection(null)}>
                             <div className="table-map-floor-outline" aria-hidden="true" />
                             {areas.map((area) => {
                                 const key = areaKey(area);
                                 const selected = selection?.kind === 'area' && selection.key === key;
                                 return (
                                     <div key={key} className={`table-floor-area shape-${area.mapShape.toLowerCase()} ${selected ? 'selected' : ''}`}
-                                        style={{ left: area.mapX, top: area.mapY, width: area.mapWidth, height: area.mapHeight, transform: `rotate(${area.mapRotation}deg)`, '--area-color': area.color || '#E4EEFF' } as React.CSSProperties}
+                                        style={{ left: area.mapX, top: area.mapY, width: area.mapWidth, height: area.mapHeight, transform: `rotate(${area.mapRotation}deg)`, ...(area.color ? { '--area-color': area.color } : {}) } as React.CSSProperties}
                                         role={editing ? 'button' : undefined}
                                         tabIndex={editing ? 0 : -1}
                                         aria-label={editing ? `Editar salón ${area.name}` : undefined}
@@ -531,13 +743,13 @@ export default function TableMap({
                                             setSelection({ kind: 'area', key });
                                         }}
                                         onPointerMove={moveInteraction} onPointerUp={endInteraction} onPointerCancel={endInteraction}>
-                                        <div className="table-floor-area-label"><span>{area.name}</span><small>{area.kind === 'TERRACE' ? 'Terraza' : area.kind === 'BAR' ? 'Barra' : area.kind === 'PRIVATE' ? 'Privado' : 'Salón'}</small></div>
+                                        <div className="table-floor-area-label"><span>{area.name}</span><small>{AREA_KIND_OPTIONS.find((option) => option.value === area.kind)?.label ?? 'Salón'}</small></div>
                                         {editing && <span className="map-resize-handle" role="button" aria-label={`Redimensionar ${area.name}`} onPointerDown={(event) => beginInteraction(event, { kind: 'area', key }, 'RESIZE')} />}
                                     </div>
                                 );
                             })}
                             {!editing && groupConnections.length > 0 && (
-                                <svg className="table-group-connections" width={canvasWidth} height={canvasHeight} aria-hidden="true">
+                                <svg className="table-group-connections" width={scaleWidth} height={scaleHeight} aria-hidden="true">
                                     {groupConnections.map((group) => (
                                         <g key={group.key}>
                                             {group.lines.map((line) => <g key={line.key}>
@@ -576,7 +788,11 @@ export default function TableMap({
                                 return (
                                     <button key={table.id} type="button"
                                         className={`map-table state-${presentationState.toLowerCase()} shape-${table.mapShape.toLowerCase()} ${group ? 'is-grouped' : ''} ${isGroupPrimary ? 'is-group-primary' : ''} ${selected ? 'selected' : ''} ${filteredOut ? 'filtered-out' : ''}`}
-                                        style={{ left: table.mapX, top: table.mapY, width: table.mapWidth, height: table.mapHeight, transform: `rotate(${table.mapRotation}deg)` }}
+                                        style={{
+                                            left: table.mapX, top: table.mapY, width: table.mapWidth, height: table.mapHeight, transform: `rotate(${table.mapRotation}deg)`,
+                                            // Con la vista girada 90°/270° el texto contrarrotado ocupa el alto de la mesa: se limita a ese alto.
+                                            ...(viewRotation === 90 || viewRotation === 270 ? { '--table-label-max': `${Math.max(40, table.mapHeight - 34)}px` } : {})
+                                        } as React.CSSProperties}
                                         aria-label={`Mesa ${table.number}, ${presentationLabel}, ${table.capacity} ${table.capacity === 1 ? 'silla' : 'sillas'}, capacidad para ${table.capacity} ${table.capacity === 1 ? 'comensal' : 'comensales'}${group ? `, ${groupLabel}, ${groupCapacity} comensales en el grupo` : ''}`}
                                         data-chair-count={chairs.length}
                                         data-group-size={groupMembers.length || undefined}
@@ -594,16 +810,23 @@ export default function TableMap({
                                         <span className="map-table-surface">
                                             <span className="map-table-state-dot" aria-hidden="true" />
                                             {group && <span className="map-table-group-badge"><Link2 size={10} /> {isGroupPrimary ? `Grupo de ${groupMembers.length} mesas` : `Mesa ${groupPosition}/${groupMembers.length}`}</span>}
-                                            <span className="map-table-number">{table.number}</span>
+                                            <span className="map-table-label">
+                                            <span className="map-table-number" title={table.number}>{table.number}</span>
+                                            {/* El estado se lee por color, punto y leyenda; el texto queda para lectores de pantalla. */}
                                             <span className="map-table-status">{presentationLabel}</span>
-                                            <span className="map-table-capacity">{table.capacity} {table.capacity === 1 ? 'silla' : 'sillas'}</span>
-                                            {isOpen && (
+                                            {isOpen ? (
                                                 <span className="map-table-consumption">
-                                                    {tableMetaUnavailable
-                                                        ? 'N/D'
-                                                        : `${meta ? `${meta.minutes} min` : 'N/D'} · ${meta?.amount != null ? formatMoney(meta.amount, currencySymbol || 'C$') : 'N/D'}`}
+                                                    {tableMetaUnavailable ? 'N/D' : (
+                                                        <>
+                                                            <span>{meta?.amount != null ? formatMoney(meta.amount, currencySymbol || 'C$') : 'N/D'}</span>
+                                                            <span className="map-table-minutes">{meta ? `${formatNumber(meta.minutes, 0)} min` : 'N/D'}</span>
+                                                        </>
+                                                    )}
                                                 </span>
+                                            ) : (
+                                                <span className="map-table-capacity">{table.capacity} {table.capacity === 1 ? 'silla' : 'sillas'}</span>
                                             )}
+                                            </span>
                                         </span>
                                         {editing && <span className="map-resize-handle" role="button" aria-label={`Redimensionar mesa ${table.number}`} onPointerDown={(event) => beginInteraction(event, { kind: 'table', key: table.id }, 'RESIZE')} />}
                                     </button>
@@ -633,8 +856,7 @@ export default function TableMap({
                                     <Armchair size={18} aria-hidden="true" />
                                     <div><strong>{selectedTable.capacity} {selectedTable.capacity === 1 ? 'silla' : 'sillas'} = {selectedTable.capacity} {selectedTable.capacity === 1 ? 'comensal' : 'comensales'}</strong><span>Relación automática según la capacidad de la mesa.</span></div>
                                 </div>
-                                <div className="inspector-field">
-                                    <label htmlFor="map-table-area">Salón</label>
+                                <Field label="Salón" htmlFor="map-table-area">
                                     <AppSelect<string>
                                         inputId="map-table-area"
                                         options={[{ value: '', label: 'Sin asignar' }, ...areas.map((area) => ({ value: areaKey(area), label: area.name }))]}
@@ -645,7 +867,7 @@ export default function TableMap({
                                             patchTable({ floorAreaId: area?.id ?? null, floorAreaClientKey: area?.id ? null : area?.clientKey ?? null });
                                         }}
                                     />
-                                </div>
+                                </Field>
                                 <SegmentedControl<'RECTANGLE' | 'SQUARE' | 'ROUND'>
                                     ariaLabel="Forma de la mesa"
                                     options={[{ value: 'RECTANGLE', label: 'Rectangular' }, { value: 'SQUARE', label: 'Cuadrada' }, { value: 'ROUND', label: 'Redonda' }]}
@@ -663,8 +885,7 @@ export default function TableMap({
                             <>
                                 <div className="inspector-heading"><Shapes size={20} /><div><strong>{selectedArea.name}</strong><span>Diseño del salón</span></div></div>
                                 <Field label="Nombre" htmlFor="map-area-name"><Input id="map-area-name" value={selectedArea.name} maxLength={100} onChange={(event) => patchArea({ name: event.target.value })} /></Field>
-                                <div className="inspector-field">
-                                    <label htmlFor="map-area-kind">Tipo</label>
+                                <Field label="Tipo" htmlFor="map-area-kind">
                                     <AppSelect<FloorAreaKind>
                                         inputId="map-area-kind"
                                         options={AREA_KIND_OPTIONS}
@@ -672,9 +893,8 @@ export default function TableMap({
                                         isClearable={false}
                                         onChange={(value) => value && patchArea({ kind: value })}
                                     />
-                                </div>
-                                <div className="inspector-field">
-                                    <label htmlFor="map-area-shape">Forma</label>
+                                </Field>
+                                <Field label="Forma" htmlFor="map-area-shape">
                                     <AppSelect<FloorAreaShape>
                                         inputId="map-area-shape"
                                         options={AREA_SHAPE_OPTIONS}
@@ -682,11 +902,14 @@ export default function TableMap({
                                         isClearable={false}
                                         onChange={(value) => value && patchArea({ mapShape: value })}
                                     />
-                                </div>
-                                <label>Color<input type="color" value={selectedArea.color || '#E4EEFF'} onChange={(event) => patchArea({ color: event.target.value })} /></label>
+                                </Field>
+                                <label className="inspector-color" htmlFor="map-area-color">
+                                    <span>Color</span>
+                                    <input id="map-area-color" type="color" value={selectedArea.color || AREA_COLORS[1]} onChange={(event) => patchArea({ color: event.target.value })} />
+                                </label>
                                 <div className="inspector-grid"><Field label="Ancho" htmlFor="map-field-3"><Input id="map-field-3" type="number" min="160" max="10000" value={selectedArea.mapWidth} onChange={(event) => patchArea({ mapWidth: Number(event.target.value) })} /></Field><Field label="Alto" htmlFor="map-field-4"><Input id="map-field-4" type="number" min="140" max="10000" value={selectedArea.mapHeight} onChange={(event) => patchArea({ mapHeight: Number(event.target.value) })} /></Field></div>
                                 <label><span className="label-with-icon"><RotateCw size={15} /> Rotación</span><input type="range" min="0" max="359" value={selectedArea.mapRotation} onChange={(event) => patchArea({ mapRotation: Number(event.target.value) })} /><output>{selectedArea.mapRotation}°</output></label>
-                                <Button variant="danger" className={styles.touch} disabled={areas.length === 1} onClick={removeSelectedArea}><Trash2 size={16} /> Eliminar salón</Button>
+                                <Button variant="danger" icon={Trash2} className={styles.touch} disabled={areas.length === 1} onClick={removeSelectedArea}>Eliminar salón</Button>
                             </>
                         ) : (
                             <>

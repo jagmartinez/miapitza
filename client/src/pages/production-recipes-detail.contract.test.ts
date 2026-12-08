@@ -6,8 +6,12 @@ describe('production recipe detail contract', () => {
     it('loads the canonical recipe detail and exposes its components and costs', () => {
         const source = readFileSync(fileURLToPath(new URL('./ProductionRecipes.tsx', import.meta.url)), 'utf8');
         expect(source).toContain('productionRecipesAPI.getById(recipe.id)');
-        // Maestro-detalle del mockup: panel lateral con tabla de componentes (sin la ficha heredada inventory-detail).
-        expect(source).toContain('aria-label="Detalle de la receta"');
+        // El detalle abre en un FullScreenModal; la tabla ya no se parte en maestro-detalle.
+        expect(source).toContain('<FullScreenModal');
+        expect(source).toContain('onClose={closeView}');
+        expect(source).not.toContain('masterDetail');
+        expect(source).not.toContain('MASTER_KEYS');
+        expect(source).not.toContain('<aside');
         expect(source).toContain('data-testid="production-recipe-detail"');
         expect(source).toContain('ariaLabel="Componentes de la receta"');
         expect(source).not.toContain('inventory-detail');

@@ -4,6 +4,10 @@ import { formatCurrency } from '../utils/currency';
 import { SettingService } from './setting.service';
 import { getZonedMonthBounds, zonedDateKey } from '../utils/timezone';
 
+type PendingShiftRow = Prisma.CashShiftGetPayload<{
+    include: { cashRegister: true; user: { select: { name: true } }; movements: true };
+}>;
+
 /**
  * Bank Reconciliation Service
  * Handles matching cash register totals with bank deposits
@@ -366,24 +370,40 @@ export class BankReconciliationService {
      * Get pending reconciliations
      */
     static async getPendingReconciliations(companyId: number, branchId?: number) {
-        const tolerance = await SettingService.getCashReconciliationTolerance(companyId);
-        // Get shifts without matching deposits
-        const unreconciledShifts = await prisma.cashShift.findMany({
-            where: {
-                companyId,
-                ...(branchId ? { cashRegister: { branchId } } : {}),
-                endDate: { not: null },
-                depositLinks: { none: { deposit: { status: 'ACTIVE' } } }
-            },
-            include: {
-                cashRegister: true,
-                user: { select: { name: true } },
-                movements: true
-            },
-            orderBy: { endDate: 'desc' },
-            take: 50
-        });
+        const { items } = await this.getPendingReconciliationsPage(companyId, branchId);
+        return items;
+    }
 
+    /**
+     * Turnos cerrados sin depósito. Sin `pg` mantiene el tope histórico de 50;
+     * con `pg` pagina (fecha desc, id desc) y devuelve el total.
+     */
+    static async getPendingReconciliationsPage(companyId: number, branchId?: number, pg?: { skip: number; take: number }) {
+        const tolerance = await SettingService.getCashReconciliationTolerance(companyId);
+        const where = {
+            companyId,
+            ...(branchId ? { cashRegister: { branchId } } : {}),
+            endDate: { not: null },
+            depositLinks: { none: { deposit: { status: 'ACTIVE' as const } } }
+        };
+        const [unreconciledShifts, total] = await Promise.all([
+            prisma.cashShift.findMany({
+                where,
+                include: {
+                    cashRegister: true,
+                    user: { select: { name: true } },
+                    movements: true
+                },
+                orderBy: pg ? [{ endDate: 'desc' }, { id: 'desc' }] : { endDate: 'desc' },
+                ...(pg ? { skip: pg.skip, take: pg.take } : { take: 50 } as { skip?: number; take: number })
+            }),
+            pg ? prisma.cashShift.count({ where }) : Promise.resolve(0)
+        ]);
+        const items = this.mapPendingShifts(unreconciledShifts, tolerance);
+        return { items, total: pg ? total : items.length };
+    }
+
+    private static mapPendingShifts(unreconciledShifts: PendingShiftRow[], tolerance: Awaited<ReturnType<typeof SettingService.getCashReconciliationTolerance>>) {
         return unreconciledShifts.map((shift) => {
             const diff = this.requireClosedShiftMoney(shift.difference, 'diferencia de cierre', shift.id);
             let salesTotal = 0;
@@ -485,25 +505,30 @@ export class BankReconciliationService {
         });
     }
 
-    static async getDeposits(companyId: number, branchId?: number) {
-        return prisma.bankDeposit.findMany({
-            where: {
-                companyId,
-                ...(branchId ? {
-                    shifts: {
-                        some: { shift: { cashRegister: { branchId } } },
-                        every: { shift: { cashRegister: { branchId } } }
-                    }
-                } : {})
-            },
-            include: {
-                createdBy: { select: { id: true, name: true } },
-                reversedBy: { select: { id: true, name: true } },
-                shifts: { select: { shiftId: true } }
-            },
-            orderBy: [{ date: 'desc' }, { id: 'desc' }],
-            take: 100
-        });
+    static async getDeposits(companyId: number, branchId?: number, pg?: { skip: number; take: number }) {
+        const where = {
+            companyId,
+            ...(branchId ? {
+                shifts: {
+                    some: { shift: { cashRegister: { branchId } } },
+                    every: { shift: { cashRegister: { branchId } } }
+                }
+            } : {})
+        };
+        const [items, total] = await Promise.all([
+            prisma.bankDeposit.findMany({
+                where,
+                include: {
+                    createdBy: { select: { id: true, name: true } },
+                    reversedBy: { select: { id: true, name: true } },
+                    shifts: { select: { shiftId: true } }
+                },
+                orderBy: [{ date: 'desc' }, { id: 'desc' }],
+                ...(pg ? { skip: pg.skip, take: pg.take } : { take: 100 } as { skip?: number; take: number })
+            }),
+            pg ? prisma.bankDeposit.count({ where }) : Promise.resolve(0)
+        ]);
+        return pg ? { items, total } : items;
     }
 
     static async reverseDeposit(companyId: number, depositId: number, userId: number, reason: string, branchId?: number) {

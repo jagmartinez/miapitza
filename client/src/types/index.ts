@@ -300,7 +300,7 @@ export interface Order {
   invoiceNumber?: string;
   invoicedAt?: string;
   preInvoicedAt?: string;
-  invoiceFiscalStatus?: 'NOT_ISSUED' | 'ISSUED' | 'PARTIALLY_CREDITED' | 'CREDITED' | 'CANCELLED';
+  invoiceFiscalStatus?: 'NOT_ISSUED' | 'ISSUED' | 'PARTIALLY_CREDITED' | 'CREDITED' | 'CANCELLED' | 'SPLIT';
   fiscalCreditNote?: { id: number; number: string; status: 'ISSUED'; issuedAt: string } | null;
   fiscalInvoiceCancellation?: { id: number; cancelledAt: string; reason: string } | null;
   closedAt?: string;
@@ -337,6 +337,12 @@ export interface OrderItem {
   price: number;
   subtotal: number;
   notes?: string;
+  /** Cuentas por silla: null = de la mesa. */
+  seat?: number | null;
+  /** Mesa de la que vino la línea por traslado o unión (null = de esta mesa). */
+  originTableId?: number | null;
+  /** Número de la mesa de `originTableId`; lo envía el servidor en las tandas de cocina (null/ausente = desconocido). */
+  originTableNumber?: string | null;
   status: 'PENDING' | 'IN_PROGRESS' | 'DONE';
   sentAt?: string;
   startedAt?: string;
@@ -820,4 +826,48 @@ export interface Company {
   payrollTaxProfileReady: boolean;
   active: boolean;
   createdAt: string;
+}
+
+/** Modo de impresión de la factura: SUMMARY colapsa el detalle a "Consumo de restaurante". */
+export type InvoiceDisplayMode = 'DETAILED' | 'SUMMARY';
+
+/** Datos enmendables de una factura emitida (nunca montos ni número). */
+export interface InvoiceDetailsInput {
+  customerName?: string;
+  customerTaxId?: string;
+  customerTaxIdType?: string;
+  displayMode?: InvoiceDisplayMode;
+}
+
+export type SplitPlanStrategy = 'evenly' | 'by-items' | 'by-amount';
+
+export interface SplitPlanPayer extends InvoiceDetailsInput {
+  payerName: string;
+  amount: number;
+  units?: Array<{ orderItemId: number; quantity: number }>;
+}
+
+export interface SplitPlanInput {
+  strategy: SplitPlanStrategy;
+  payers: SplitPlanPayer[];
+}
+
+export type SplitInvoiceFiscalStatus = 'ISSUED' | 'CANCELLED';
+
+/** Factura fiscal de un comensal (orden dividida). `data` es el documento imprimible. */
+export interface SplitInvoice {
+  id: number;
+  orderId: number;
+  branchId?: number;
+  payerName: string;
+  splitIndex?: number;
+  total?: number | string;
+  customerName?: string | null;
+  customerTaxId?: string | null;
+  invoiceNumber: string;
+  invoicedAt: string;
+  fiscalStatus: SplitInvoiceFiscalStatus;
+  cancelledAt?: string | null;
+  cancellationReason?: string | null;
+  data?: unknown;
 }

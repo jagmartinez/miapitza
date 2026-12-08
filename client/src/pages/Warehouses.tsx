@@ -1,17 +1,19 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { warehousesAPI, inventoryMovementsAPI, branchesAPI, productsAPI, unitsAPI } from '../services/api';
+import { collectAllPages } from '../components/hr/collectAllPages';
+import { warehousesAPI, inventoryMovementsAPI, branchesAPI, unitsAPI } from '../services/api';
+import ProductAsyncSelect from '../components/ProductAsyncSelect';
 import { ToastContainer } from '../components/Toast';
 import { useToast } from '../hooks/useToast';
 import { useAuth } from '../hooks/useAuth';
 import { useConfirmDialog } from '../context/ConfirmContext';
 import { hasAnyRole } from '../utils/authz';
 import { newIdempotencyKey } from '../utils/idempotency';
-import { Warehouse as WarehouseIcon, Plus, ArrowRightLeft, Eye, Trash2, Edit2, Search, History } from 'lucide-react';
+import { Warehouse as WarehouseIcon, Plus, ArrowRightLeft, Eye, Trash2, Pencil, Search, History } from 'lucide-react';
 import type { Branch, InventoryMovement, Product, ProductAllowedUnit, Warehouse } from '../types';
 import styles from './catalog.module.css';
 import {
     AppSelect, Badge, Button, DataTable, EmptyState, Field, FormGrid, FormSection, FullScreenModal, IconButton, Input,
-    LoadErrorState, PageContent, PageHeader, SegmentedControl, TableToolbar, type Column,
+    LoadErrorState, PageContent, PageHeader, TableToolbar, Tabs, type Column,
 } from '@/ui';
 import { getApiErrorMessage } from '../utils/apiError';
 
@@ -66,7 +68,8 @@ export default function Warehouses() {
     const canTransferStock = hasAnyRole(user, ['SUPERADMIN', 'ADMIN', 'BODEGA']);
     const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
     const [branches, setBranches] = useState<Branch[]>([]);
-    const [products, setProducts] = useState<Product[]>([]);
+    // Producto elegido en el buscador del traslado (búsqueda en el servidor).
+    const [transferProduct, setTransferProduct] = useState<Product | null>(null);
     const [loading, setLoading] = useState(true);
     const [loadError, setLoadError] = useState<string | null>(null);
     const [warehouseTypeFilter, setWarehouseTypeFilter] = useState<TypeFilter>('ALL');
@@ -101,14 +104,12 @@ export default function Warehouses() {
     const loadData = async () => {
         setLoading(true);
         try {
-            const [whRes, brRes, prRes] = await Promise.all([
+            const [whRes, brRes] = await Promise.all([
                 warehousesAPI.getAll(),
                 branchesAPI.getAll(),
-                productsAPI.getAll({ active: true, limit: 500 })
             ]);
             setWarehouses(whRes.data.data);
             setBranches(brRes.data.data);
-            setProducts(prRes.data.data || []);
             setLoadError(null);
         } catch (e) {
             console.error(e);
@@ -168,8 +169,14 @@ export default function Warehouses() {
         }
     };
 
-    const handleTransferProductChange = useCallback(async (productId: string) => {
-        const product = products.find(p => p.id === parseInt(productId));
+    const handleTransferProductChange = useCallback(async (id: number | null, product: Product | null) => {
+        setTransferProduct(product);
+        if (!id) {
+            setTransferUnits([]);
+            setTransferData(prev => ({ ...prev, productId: '', unit: '' }));
+            return;
+        }
+        const productId = String(id);
         try {
             const res = await unitsAPI.getProductUnits(Number(productId));
             const units: ProductAllowedUnit[] = res.data.data || [];
@@ -191,7 +198,7 @@ export default function Warehouses() {
             setTransferUnits([{ unitId: 0, abbreviation: baseUnit, name: baseUnit, conversionFactor: 1, isBase: true, isDefault: true }] as ProductAllowedUnit[]);
             setTransferData(prev => ({ ...prev, productId, unit: baseUnit }));
         }
-    }, [products]);
+    }, []);
 
     const handleTransfer = async (e: React.FormEvent) => {
         e.preventDefault();
@@ -215,6 +222,7 @@ export default function Warehouses() {
             showSuccess('Traslado realizado correctamente');
             setShowTransfer(false);
             setTransferData({ fromWarehouseId: '', toWarehouseId: '', productId: '', quantity: '', reference: '', unit: '' });
+            setTransferProduct(null);
             setTransferUnits([]);
             loadData();
         } catch (err: unknown) {
@@ -226,8 +234,13 @@ export default function Warehouses() {
 
     const viewTransferHistory = async () => {
         try {
-            const res = await inventoryMovementsAPI.getAll({ type: 'TRANSFER' });
-            setTransferHistory(res.data.data || []);
+            // Cada traslado tiene dos movimientos (salida y entrada): se agrupan en el cliente,
+            // así que se recorren todas las páginas (500 por vez) en lugar de quedar cortado en 100.
+            const all = await collectAllPages<InventoryMovement>(async (page) => {
+                const res = await inventoryMovementsAPI.getAll({ type: 'TRANSFER', page, limit: 500 });
+                return { items: res.data.data || [], pagination: res.data.pagination };
+            });
+            setTransferHistory(all);
             setShowHistory(true);
         } catch (error) {
             showError(getApiErrorMessage(error, 'Error al cargar historial de transferencias'));
@@ -300,6 +313,7 @@ export default function Warehouses() {
         {
             key: 'type',
             header: 'Tipo',
+            type: 'status',
             render: (w) => <Badge tone={w.type === 'CENTRAL' ? 'primary' : 'neutral'}>{w.type === 'CENTRAL' ? 'Central' : 'Sucursal'}</Badge>
         },
         { key: 'products', header: 'Productos', type: 'number', decimals: 0, accessor: (w) => w._count?.stocks || 0 },
@@ -308,11 +322,12 @@ export default function Warehouses() {
             key: 'actions',
             header: 'Acciones',
             type: 'actions',
+            width: '136px',
             render: (w) => (
                 <div className={styles.rowActions}>
-                    <IconButton size="sm" icon={Eye} label={`Ver stock de ${w.name}`} onClick={() => viewStock(w)} />
-                    {canMutateWarehouse && <IconButton size="sm" icon={Edit2} label={`Editar ${w.name}`} onClick={() => openEdit(w)} />}
-                    {canDeleteWarehouse && <IconButton size="sm" icon={Trash2} label={`Eliminar ${w.name}`} onClick={() => handleDelete(w.id)} />}
+                    <IconButton size="sm" icon={Eye} tooltip="Ver detalle" label={`Ver stock de ${w.name}`} onClick={() => viewStock(w)} />
+                    {canMutateWarehouse && <IconButton size="sm" icon={Pencil} tooltip="Editar" label={`Editar ${w.name}`} onClick={() => openEdit(w)} />}
+                    {canDeleteWarehouse && <IconButton size="sm" icon={Trash2} tone="danger" tooltip="Eliminar" label={`Eliminar ${w.name}`} onClick={() => handleDelete(w.id)} />}
                 </div>
             )
         }
@@ -330,16 +345,17 @@ export default function Warehouses() {
             )
         },
         { key: 'quantity', header: 'Existencia', type: 'qty', decimals: 2, accessor: (s) => s.quantity },
-        { key: 'unit', header: 'Unidad', width: '7rem', accessor: (s) => s.product.baseUnit?.abbreviation || s.product.unit },
+        { key: 'unit', header: 'Unidad', accessor: (s) => s.product.baseUnit?.abbreviation || s.product.unit },
         { key: 'min', header: 'Mín. agregado', type: 'qty', decimals: 2, accessor: (s) => Number(s.product.minStock) },
     ];
 
     const historyColumns: Column<TransferRow>[] = [
-        { key: 'date', header: 'Fecha', width: '11rem', accessor: (r) => new Date(r.first?.createdAt || Date.now()).toLocaleString('es-NI') },
+        { key: 'date', header: 'Fecha', type: 'date', render: (r) => new Date(r.first?.createdAt || Date.now()).toLocaleString('es-NI') },
         { key: 'product', header: 'Producto', render: (r) => <span className={styles.cellTitle}>{r.first?.product?.name}</span> },
         {
             key: 'route',
             header: 'Ruta',
+            type: 'text',
             accessor: (r) => `${r.source?.warehouse?.name || 'Origen desconocido'} → ${r.destination?.warehouse?.name || 'Destino desconocido'}`
         },
         { key: 'quantity', header: 'Cantidad', type: 'qty', decimals: 2, accessor: (r) => r.first?.quantity || 0 },
@@ -350,23 +366,47 @@ export default function Warehouses() {
     return (
         <PageContent>
             <ToastContainer toasts={toasts} onRemove={removeToast} />
-            {loadError && <LoadErrorState message={loadError} onRetry={() => { void loadData(); }} />}
 
             <PageHeader
                 title="Bodegas"
                 description="Bodegas por sucursal, existencias y traslados."
+                actions={canMutateWarehouse ? (
+                    <Button variant="primary" icon={Plus} onClick={openCreate}>Nueva bodega</Button>
+                ) : undefined}
+            />
+
+            {loadError && <LoadErrorState message={loadError} onRetry={() => { void loadData(); }} />}
+
+            <Tabs
+                ariaLabel="Filtrar por tipo de bodega"
+                active={warehouseTypeFilter}
+                onChange={(id) => setWarehouseTypeFilter(id as TypeFilter)}
+                tabs={TYPE_FILTERS.map(({ value, label }) => ({
+                    id: value,
+                    label,
+                    badge: loadError ? undefined : value === 'ALL' ? warehouses.length : warehouses.filter((w) => w.type === value).length,
+                }))}
+            />
+
+            <TableToolbar
                 actions={(
                     <>
                         <Button icon={History} onClick={viewTransferHistory}>Historial de traslados</Button>
                         {canTransferStock && (
                             <Button icon={ArrowRightLeft} onClick={() => setShowTransfer(true)}>Nuevo traslado</Button>
                         )}
-                        {canMutateWarehouse && (
-                            <Button variant="primary" icon={Plus} onClick={openCreate}>Nueva bodega</Button>
-                        )}
                     </>
                 )}
-            />
+            >
+                <Input
+                    type="search"
+                    aria-label="Buscar bodega"
+                    placeholder="Buscar por nombre, código o sucursal"
+                    prefix={<Search size={14} aria-hidden="true" />}
+                    value={warehouseSearch}
+                    onChange={(e) => setWarehouseSearch(e.target.value)}
+                />
+            </TableToolbar>
 
             <DataTable<Warehouse>
                 ariaLabel="Listado de bodegas"
@@ -383,24 +423,6 @@ export default function Warehouses() {
                         action={canMutateWarehouse ? <Button variant="primary" onClick={openCreate}>Crear primera bodega</Button> : undefined}
                     />
                 ) : 'Sin resultados. Ajusta o limpia los filtros.'}
-                toolbar={(
-                    <TableToolbar>
-                        <Input
-                            type="search"
-                            aria-label="Buscar bodega"
-                            placeholder="Buscar por nombre, código o sucursal"
-                            prefix={<Search size={14} aria-hidden="true" />}
-                            value={warehouseSearch}
-                            onChange={(e) => setWarehouseSearch(e.target.value)}
-                        />
-                        <SegmentedControl
-                            ariaLabel="Tipo de bodega"
-                            options={TYPE_FILTERS}
-                            value={warehouseTypeFilter}
-                            onChange={setWarehouseTypeFilter}
-                        />
-                    </TableToolbar>
-                )}
             />
 
             {/* Create/Edit Warehouse */}
@@ -530,13 +552,16 @@ export default function Warehouses() {
                     <FormSection step={2} title="Producto y cantidad" description="La cantidad se descuenta del origen en la unidad elegida.">
                         <FormGrid>
                             <Field label="Producto" htmlFor="transfer-product" required>
-                                <AppSelect
+                                <ProductAsyncSelect
                                     isClearable={false}
                                     inputId="transfer-product"
-                                    options={products.map((p) => ({ value: p.id.toString(), label: `${p.name} (${p.unit})` }))}
-                                    value={transferData.productId || null}
-                                    onChange={(v) => { if (v) void handleTransferProductChange(v); }}
-                                    placeholder="Seleccionar producto..."
+                                    // Solo productos con existencia registrada en la bodega origen.
+                                    warehouseId={transferData.fromWarehouseId ? Number(transferData.fromWarehouseId) : null}
+                                    formatLabel={(p) => `${p.name} (${p.unit})`}
+                                    selectedLabel={transferProduct ? `${transferProduct.name} (${transferProduct.unit})` : undefined}
+                                    value={transferData.productId ? Number(transferData.productId) : null}
+                                    onChange={(id, product) => { if (id) void handleTransferProductChange(id, product); }}
+                                    placeholder="Buscar producto por nombre o SKU..."
                                 />
                             </Field>
                             <Field label="Cantidad" htmlFor="transfer-quantity" required>

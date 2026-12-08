@@ -30,6 +30,8 @@ export interface PrepareInput {
 
 export interface LegOutcome {
     fiscalInvoice: Json | null;
+    /** One snapshot per diner when the order was settled with a split plan (then `fiscalInvoice` is null). */
+    fiscalInvoices: Json[] | null;
     fiscalInvoiceError: string | null;
 }
 
@@ -171,7 +173,7 @@ export function createPaymentFlow({ api, orderId, ownerKey, preinvoiced = false,
                 confirmed.push(leg.id);
                 attempts.delete(leg.id);
                 await save();
-                return { fiscalInvoice: res.fiscalInvoice ?? null, fiscalInvoiceError: res.fiscalInvoiceError ?? null };
+                return { fiscalInvoice: res.fiscalInvoice ?? null, fiscalInvoices: Array.isArray(res.fiscalInvoices) ? res.fiscalInvoices : null, fiscalInvoiceError: res.fiscalInvoiceError ?? null };
             } catch (cause: unknown) {
                 // Only an ambiguous failure may have been applied: its key stays for the retry.
                 if (!isAmbiguousMutationFailure(cause)) {
@@ -189,7 +191,7 @@ export function createPaymentFlow({ api, orderId, ownerKey, preinvoiced = false,
 
     /** Charges the pending legs one after another; stops at the first failure. Resolves with the outcome of the last leg. */
     async function pay(legs: Leg[]): Promise<LegOutcome> {
-        let last: LegOutcome = { fiscalInvoice: null, fiscalInvoiceError: null };
+        let last: LegOutcome = { fiscalInvoice: null, fiscalInvoices: null, fiscalInvoiceError: null };
         for (const leg of legs) {
             if (confirmed.includes(leg.id)) continue;
             last = await send(leg);
@@ -249,6 +251,43 @@ export interface ChargeMeta {
 
 export type ChargeFn = (legs: Leg[], meta: ChargeMeta) => Promise<void>;
 
+/** A web split plan as the tablet charges it. */
+export interface WebPlan {
+    /** Diners in the saved plan (some may have paid already). */
+    count: number;
+    /** Every diner name of the saved plan, paid or not. */
+    names: string[];
+    /** Diners still owing, in plan order, with what each still owes. */
+    diners: { payerName: string; amount: number }[];
+}
+
+/** The server's payer identity (trim + lowercase). */
+export const payerIdentity = (name: unknown) => (typeof name === 'string' ? name.trim().toLocaleLowerCase('es-NI') : '');
+
+/**
+ * The saved plan (GET /orders/:id/split-plan) against the order's ACTIVE payments: a diner who already paid their amount is
+ * left out, one who paid part owes the rest (the server accepts a diner's leg up to what they still owe). Null when there is
+ * no usable plan or it does not add up to what the server says is owed: then the split stays the tablet's own.
+ */
+export function webPlanOf(plan: Json | null | undefined, payments: Json[] | null | undefined, remaining: number): WebPlan | null {
+    const payers = Array.isArray(plan?.payers) ? (plan!.payers as Json[]) : [];
+    if (payers.length === 0) return null;
+    const paid = new Map<string, number>();
+    for (const p of payments ?? []) {
+        if (p.status && p.status !== 'ACTIVE') continue;
+        const who = payerIdentity(p.payerName);
+        if (who) paid.set(who, (paid.get(who) ?? 0) + moneyToCents(Number(p.amount) || 0));
+    }
+    const diners = payers.flatMap((payer) => {
+        const name = typeof payer.payerName === 'string' ? payer.payerName : '';
+        const owed = moneyToCents(Number(payer.amount) || 0) - (paid.get(payerIdentity(name)) ?? 0);
+        return name.trim() && owed > 0 ? [{ payerName: name, amount: centsToMoney(owed) }] : [];
+    });
+    const owedCents = diners.reduce((n, d) => n + moneyToCents(d.amount), 0);
+    if (diners.length === 0 || owedCents !== moneyToCents(remaining)) return null;
+    return { count: payers.length, names: payers.map((p) => (typeof p.payerName === 'string' ? p.payerName : '')).filter((n) => n.trim()), diners };
+}
+
 /** What PaymentScreen hands every mode. */
 export interface ModeCtx {
     methods: Method[];
@@ -272,6 +311,17 @@ export interface ModeCtx {
     onError: (message: string | null) => void;
     /** Opens the cash-shift flow (only offered to cash roles when cash is blocked by a missing shift). */
     onOpenShift?: () => void;
+    /**
+     * The per-diner plan saved on the web (caja), already reduced to the diners still owing: the split follows it with its exact
+     * names and amounts, locked. Absent: the split is built on the tablet as always.
+     */
+    webPlan?: WebPlan | null;
+    /** Table of the order (cuentas por silla: seats of this table carry no table number). */
+    tableId?: number | null;
+    /** "Cuentas por silla" is on for the order's branch: only then "Cada silla paga lo suyo" is offered. */
+    seatAccounts?: boolean;
+    /** Table numbers by id (floor plan), to name the seats of a joined table; absent, failing or without that table: "Otra mesa". */
+    tableNumbers?: () => Promise<Map<number, string>>;
     /** Why cash is blocked although the cashier HAS a shift (another day, another branch, unreadable): never "open a shift". */
     shiftIssue?: { text: string; actionLabel?: string; onAction?: () => void } | null;
 }

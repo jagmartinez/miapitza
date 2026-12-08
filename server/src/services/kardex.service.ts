@@ -19,7 +19,7 @@ export class KardexService {
         dateFrom?: Date;
         dateTo?: Date;
         type?: 'IN' | 'OUT' | 'ADJUSTMENT' | 'TRANSFER';
-    }) {
+    }, page?: { skip: number; take: number }) {
         try {
             // Get product information
             const product = await prisma.product.findFirst({
@@ -78,8 +78,40 @@ export class KardexService {
                 where.type = filters.type;
             }
 
-            // Get movements
-            const movements = await prisma.inventoryMovement.findMany({
+            // Get movements. Paginated mode (opt-in) replays the whole range with
+            // scalar columns only (totals, closing balance and the running balance at
+            // the page start stay exact) and loads relation names for the page rows.
+            const movementInclude = {
+                warehouse: {
+                    select: {
+                        id: true,
+                        name: true,
+                        branch: {
+                            select: {
+                                name: true
+                            }
+                        }
+                    }
+                },
+                user: {
+                    select: {
+                        name: true
+                    }
+                }
+            } satisfies Prisma.InventoryMovementInclude;
+            type MovementRelations = {
+                warehouse: { id: number; name: string; branch: { name: string } | null };
+                user: { name: string };
+            };
+            const movements: (Prisma.InventoryMovementGetPayload<object> & Partial<MovementRelations>)[] = page
+                ? await prisma.inventoryMovement.findMany({
+                    where,
+                    orderBy: [
+                        { createdAt: 'asc' },
+                        { id: 'asc' }
+                    ]
+                })
+                : await prisma.inventoryMovement.findMany({
                 where,
                 include: {
                     warehouse: {
@@ -175,7 +207,17 @@ export class KardexService {
                 runningByWarehouse.set(warehouseId, { quantity: bal.quantity, cost: bal.cost });
             }
 
-            const enrichedMovements = movements.map((movement) => {
+            const pageStart = page ? Math.min(page.skip, movements.length) : 0;
+            const pageOpeningBalance = { quantity: 0, cost: 0 };
+            const snapshotPageOpening = () => {
+                for (const bal of runningByWarehouse.values()) {
+                    pageOpeningBalance.quantity += bal.quantity;
+                    pageOpeningBalance.cost += bal.cost;
+                }
+            };
+
+            const enrichedMovements = movements.map((movement, index) => {
+                if (page && index === pageStart) snapshotPageOpening();
                 const quantity = Number(movement.quantity);
                 const persistedUnitCost = movement.unitCost === null
                     ? Number.NaN
@@ -251,9 +293,9 @@ export class KardexService {
                     originalQuantity: movement.originalQuantity !== null
                         ? Number(movement.originalQuantity)
                         : null,
-                    warehouse: movement.warehouse.name,
-                    branch: movement.warehouse.branch?.name || '-',
-                    user: movement.user.name,
+                    warehouse: movement.warehouse?.name ?? '-',
+                    branch: movement.warehouse?.branch?.name || '-',
+                    user: movement.user?.name ?? '-',
                     reversalOfId: movement.reversalOfId,
                     reversalGroupId: movement.reversalGroupId,
                     isReversal: movement.reversalOfId != null
@@ -277,6 +319,65 @@ export class KardexService {
             for (const bal of runningByWarehouse.values()) {
                 closingBalance.quantity += bal.quantity;
                 closingBalance.cost += bal.cost;
+            }
+
+            if (page) {
+                if (pageStart >= movements.length) snapshotPageOpening();
+                const pageRows = enrichedMovements.slice(page.skip, page.skip + page.take);
+                const [details, warehouseInfo] = await Promise.all([
+                    pageRows.length
+                        ? prisma.inventoryMovement.findMany({
+                            where: { id: { in: pageRows.map((row) => row.id) }, companyId },
+                            select: { id: true, ...movementInclude }
+                        })
+                        : Promise.resolve([]),
+                    filters.warehouseId
+                        ? prisma.warehouse.findFirst({
+                            where: { id: filters.warehouseId, companyId },
+                            select: movementInclude.warehouse.select
+                        })
+                        : Promise.resolve(null)
+                ]);
+                const detailById = new Map(details.map((detail) => [detail.id, detail]));
+                const rows = pageRows.map((row) => {
+                    const detail = detailById.get(row.id);
+                    return detail
+                        ? {
+                            ...row,
+                            warehouse: detail.warehouse.name,
+                            branch: detail.warehouse.branch?.name || '-',
+                            user: detail.user.name
+                        }
+                        : row;
+                });
+                return {
+                    product,
+                    productCostQuality: resolveEffectiveUnitCost(
+                        product.currentAverageCost,
+                        product.cost,
+                        {
+                            averageCostKnown: product.averageCostKnown,
+                            referenceCostKnown: product.referenceCostKnown
+                        }
+                    ),
+                    baseUnitAbbr,
+                    // A movement in the range means the warehouse exists in the ledger;
+                    // keep the legacy null when the filtered warehouse has no movement.
+                    warehouse: filters.warehouseId && movements.length > 0 ? warehouseInfo : null,
+                    dateRange: {
+                        from: filters.dateFrom,
+                        to: filters.dateTo
+                    },
+                    openingBalance,
+                    pageOpeningBalance,
+                    movements: rows,
+                    total: movements.length,
+                    closingBalance,
+                    totals: {
+                        ...totals,
+                        netChange: totals.totalIn - totals.totalOut
+                    }
+                };
             }
 
             return {

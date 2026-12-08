@@ -1,25 +1,21 @@
-.survey-report { display: flex; flex-direction: column; gap: var(--spacing-xl); }
-.survey-report .kpi-grid { margin-bottom: 0; grid-template-columns: repeat(6, minmax(0, 1fr)); }
-@media (max-width: 1100px) { .survey-report .kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
-@media (max-width: 600px) { .survey-report .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-.survey-filters { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--spacing-md); margin-bottom: var(--spacing-lg); }
-.survey-filters > .ui-field { min-width: 180px; }
-.survey-section { display: flex; flex-direction: column; gap: var(--spacing-md); }
-.survey-section h2 { font-size: var(--font-size-lg); font-weight: 700; color: var(--ui-text); margin: 0; }
-.survey-section-head { display: flex; align-items: center; justify-content: space-between; gap: var(--spacing-md); }
-.survey-split { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: var(--spacing-xl); }
+.survey-report { display: flex; flex-direction: column; gap: var(--ui-space-6); }
+.survey-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: var(--ui-space-4); min-width: 0; }
+.survey-section { display: flex; flex-direction: column; gap: var(--ui-space-3); }
+.survey-section h2 { font-size: var(--ui-text-lg); font-weight: 600; color: var(--ui-text); margin: 0; }
+.survey-section-head { display: flex; align-items: center; justify-content: space-between; gap: var(--ui-space-3); }
+.survey-split { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: var(--ui-space-6); }
 .survey-chart { width: 100%; min-height: 220px; }
 .survey-bars, .survey-branches, .survey-alerts, .survey-ineligible { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
-.survey-bars li { display: grid; grid-template-columns: 140px 1fr 40px; align-items: center; gap: var(--spacing-md); padding: var(--spacing-xs) 0; }
-.survey-bar-track { height: 10px; background: var(--ui-border); border-radius: 999px; overflow: hidden; }
+.survey-bars li { display: grid; grid-template-columns: 140px 1fr 40px 90px; align-items: center; gap: var(--ui-space-3); padding: var(--ui-space-1) 0; }
+.survey-bar-track { height: 10px; background: var(--ui-surface-2); border-radius: 999px; overflow: hidden; }
 .survey-bar-fill { display: block; height: 100%; background: var(--ui-primary); }
 .survey-bar-fill.is-weak { background: var(--ui-warning); }
 .survey-bar-value { font-weight: 700; text-align: right; }
-.survey-best { display: flex; align-items: center; flex-wrap: wrap; gap: var(--spacing-md); margin: 0; color: var(--ui-text); }
+.survey-best { display: flex; align-items: center; flex-wrap: wrap; gap: var(--ui-space-3); margin: 0; color: var(--ui-text); }
 .survey-best span { color: var(--ui-text-muted); display: inline-flex; align-items: center; gap: 4px; }
 .survey-muted, .survey-empty { color: var(--ui-text-muted); margin: 0; }
 .survey-empty { font-weight: 600; }
-.survey-ineligible li, .survey-branches li, .survey-alerts li { display: flex; align-items: center; gap: var(--spacing-md); padding: var(--spacing-sm) 0; border-bottom: 1px solid var(--ui-border); }
+.survey-ineligible li, .survey-branches li, .survey-alerts li { display: flex; align-items: center; gap: var(--ui-space-3); padding: var(--ui-space-2) 0; border-bottom: 1px solid var(--ui-border); }
 .survey-ineligible li span { color: var(--ui-text-muted); }
 .survey-branches li span:first-child { flex: 1; font-weight: 600; }
 .survey-nps-text.kpi-success { color: var(--ui-success); }
@@ -31,8 +27,6 @@
 .survey-nps { font-weight: 700; }
 .survey-nps-detractor { color: var(--ui-danger); }
 .survey-nps-promoter { color: var(--ui-success); }
-.survey-toggle { display: inline-flex; align-items: center; gap: var(--spacing-sm); cursor: pointer; }
-.survey-retry { background: none; border: 0; color: var(--ui-primary); font-weight: 600; cursor: pointer; text-decoration: underline; }
 .survey-loading { opacity: 0.5; pointer-events: none; }
 
 .survey-trend-svg {
@@ -40,3 +34,27 @@
     width: 100%;
     height: auto;
 }
+
+.survey-bar-delta { font-size: var(--ui-text-xs); color: var(--ui-text-muted); white-space: nowrap; }
+.survey-bar-delta.is-up { color: var(--ui-success); }
+.survey-bar-delta.is-down { color: var(--ui-danger); }
+.survey-scale { position: relative; display: block; height: 8px; margin-top: var(--ui-space-2); border-radius: 999px; background: linear-gradient(90deg, var(--ui-danger), var(--ui-warning) 50%, var(--ui-success)); }
+.survey-scale-marker { position: absolute; top: -3px; width: 4px; height: 14px; margin-left: -2px; border-radius: 2px; background: var(--ui-text); }
+.survey-scale-ends { display: flex; justify-content: space-between; font-size: var(--ui-text-xs); color: var(--ui-text-muted); }
+.survey-context-line { display: block; }
+.survey-stack { display: flex; height: 28px; border-radius: var(--ui-radius-md, 8px); overflow: hidden; background: var(--ui-surface-2); }
+.survey-stack-seg { display: flex; align-items: center; justify-content: center; min-width: 4px; font-size: var(--ui-text-xs); font-weight: 700; color: var(--ui-primary-fg, #fff); }
+.survey-seg-detractor { background: var(--ui-danger); }
+.survey-seg-passive { background: var(--ui-warning); }
+.survey-seg-promoter { background: var(--ui-success); }
+.survey-legend { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.survey-legend li { display: grid; grid-template-columns: 12px 1fr auto 48px; align-items: center; gap: var(--ui-space-3); padding: var(--ui-space-2) 0; border-bottom: 1px solid var(--ui-border); }
+.survey-dot { width: 10px; height: 10px; border-radius: 50%; }
+.survey-legend-count, .survey-legend-pct { text-align: right; font-variant-numeric: tabular-nums; }
+.survey-legend-pct { font-weight: 700; }
+.survey-rating { display: inline-flex; align-items: center; gap: 3px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.survey-rating svg { fill: currentColor; }
+.survey-rating-good { color: var(--ui-success); }
+.survey-rating-mid { color: var(--ui-warning); }
+.survey-rating-bad { color: var(--ui-danger); }
+.survey-nps-passive { color: var(--ui-warning); }

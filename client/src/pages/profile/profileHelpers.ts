@@ -1,7 +1,8 @@
-export type ProfileTab = 'resumen' | 'seguridad' | 'preferencias' | 'notificaciones';
+export type ProfileTab = 'resumen' | 'datos' | 'seguridad' | 'preferencias' | 'notificaciones';
 
 export const PROFILE_TABS: { id: ProfileTab; label: string }[] = [
     { id: 'resumen', label: 'Resumen' },
+    { id: 'datos', label: 'Mis datos' },
     { id: 'seguridad', label: 'Seguridad y accesos' },
     { id: 'preferencias', label: 'Preferencias' },
     { id: 'notificaciones', label: 'Notificaciones' },
@@ -9,7 +10,7 @@ export const PROFILE_TABS: { id: ProfileTab; label: string }[] = [
 
 /** Los enlaces antiguos (`?tab=hr`, `?tab=2fa`...) siguen abriendo la pestaña que ahora contiene esa información. */
 const LEGACY_TAB: Record<string, ProfileTab> = {
-    info: 'resumen',
+    info: 'datos',
     hr: 'resumen',
     stats: 'resumen',
     permissions: 'seguridad',

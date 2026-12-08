@@ -2,6 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import { UserService } from '../services/user.service';
 import { PreferencesValidationError, UserPreferencesService } from '../services/user-preferences.service';
 import { getErrorMessage } from '../utils/error';
+import { buildPagination, parsePagination, sendPaged } from '../utils/pagination';
 import {
     isPlatformOperator,
     parseCompanyIdInput,
@@ -15,6 +16,16 @@ export class UserController {
         try {
             const requested = parseCompanyIdInput(req.query?.companyId);
             const companyId = await resolveActingCompanyId(req.user!, requested);
+            const pg = parsePagination(req.query);
+            if (pg) {
+                const str = (v: unknown) => (typeof v === 'string' ? v : undefined);
+                const page = await UserService.getPage(
+                    companyId,
+                    { q: str(req.query.q) ?? str(req.query.search), role: str(req.query.role), status: str(req.query.status) },
+                    pg
+                );
+                return sendPaged(res, page.items, buildPagination(pg.page, pg.limit, page.total), { counts: page.counts });
+            }
             const users = await UserService.getAll(companyId);
             res.json({
                 success: true,

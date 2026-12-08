@@ -1,0 +1,66 @@
+/* Va entre el encabezado del ticket y el carrito: mismo margen lateral que el encabezado (space-4). */
+.seat-selector {
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 0;
+    gap: var(--ui-space-2);
+    padding: var(--ui-space-3) var(--ui-space-4);
+    border-bottom: 1px solid var(--ui-border);
+    min-width: 0;
+}
+
+.seat-selector__label {
+    margin: 0;
+    font-size: var(--ui-text-xs, 0.75rem);
+    font-weight: 600;
+    color: var(--ui-text-muted, var(--ui-text));
+}
+
+/* Todas las opciones en una sola fila: se reparten el ancho; si no caben (muchas sillas), se desplaza de lado. */
+.seat-selector {
+    container-type: inline-size;
+}
+
+.seat-selector__chips {
+    display: flex;
+    flex-wrap: nowrap;
+    gap: var(--ui-space-2);
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: thin;
+}
+
+.seat-selector__chip {
+    flex: 1 0 auto;
+    min-height: 36px;
+    min-width: 40px;
+    padding: 0 var(--ui-space-2);
+    border-radius: 999px;
+    border: 1px solid var(--ui-border);
+    background: transparent;
+    color: var(--ui-text, inherit);
+    font-size: var(--ui-text-sm, 0.85rem);
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+/* Panel angosto: "Silla 1" pasa a "1" (el lector de pantalla sigue diciendo "Silla 1"). */
+@container (max-width: 380px) {
+    .seat-selector__word { display: none; }
+}
+
+.seat-selector__chip:hover:not(.is-active) {
+    border-color: var(--ui-primary);
+}
+
+.seat-selector__chip:focus-visible {
+    outline: 2px solid var(--ui-primary);
+    outline-offset: 2px;
+}
+
+.seat-selector__chip.is-active {
+    background: var(--ui-primary);
+    border-color: var(--ui-primary);
+    color: var(--ui-primary-fg);
+}

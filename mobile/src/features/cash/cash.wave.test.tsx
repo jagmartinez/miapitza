@@ -50,9 +50,9 @@ describe('W4 history date bounds', () => {
         expect(Date.parse('2026-11-21T00:30:00.000Z')).toBeLessThanOrEqual(Date.parse(b.end));
     });
     it('the screen sends those instants', async () => {
-        const api = makeCash({ history: vi.fn().mockResolvedValue([]) });
+        const api = makeCash({ historyPage: vi.fn().mockResolvedValue({ items: [], total: 0 }) });
         render(<ShiftHistoryScreen api={api} onOpen={vi.fn()} onBack={vi.fn()} now={() => new Date(2026, 10, 20, 23, 0)} tzOffset={360} />);
-        await waitFor(() => expect(api.history).toHaveBeenCalledWith({ from: '2026-10-21T06:00:00.000Z', to: '2026-11-21T05:59:59.999Z' }));
+        await waitFor(() => expect(api.historyPage).toHaveBeenCalledWith({ from: '2026-10-21T06:00:00.000Z', to: '2026-11-21T05:59:59.999Z' }, 1, 25));
     });
 });
 

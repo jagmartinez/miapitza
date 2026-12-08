@@ -1,0 +1,47 @@
+.update-banner {
+    position: fixed;
+    left: 50%;
+    top: calc(env(safe-area-inset-top, 0px) + 12px);
+    /* Debajo de los modales (1000+): nunca tapa un cobro en curso. */
+    z-index: 900;
+    display: flex;
+    align-items: center;
+    gap: var(--ui-space-3);
+    max-width: calc(100vw - 32px);
+    padding: var(--ui-space-2) var(--ui-space-2) var(--ui-space-2) var(--ui-space-4);
+    transform: translateX(-50%);
+    border: 1px solid var(--ui-border);
+    border-radius: 999px;
+    background: var(--ui-surface-raised, var(--ui-surface));
+    color: var(--ui-text);
+    box-shadow: 0 8px 24px rgb(0 0 0 / 0.25);
+    font-size: var(--ui-text-sm, 0.875rem);
+    font-weight: 600;
+}
+
+.update-banner__action {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--ui-space-1);
+    min-height: 36px;
+    padding: 0 var(--ui-space-3);
+    border: 0;
+    border-radius: 999px;
+    background: var(--ui-primary);
+    color: var(--ui-primary-fg);
+    font-weight: 700;
+    cursor: pointer;
+}
+
+.update-banner__close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    border: 0;
+    border-radius: 999px;
+    background: transparent;
+    color: var(--ui-text-muted);
+    cursor: pointer;
+}

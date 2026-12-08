@@ -36,6 +36,20 @@ import {
     type StatutoryCalculationInput,
 } from '../../services/hr-payroll-statutory';
 
+const mockAutoTableCalls: Array<{ page: number; opts: any }> = [];
+jest.mock('jspdf-autotable', () => {
+    const actual = jest.requireActual('jspdf-autotable');
+    const real = actual.default ?? actual;
+    return {
+        __esModule: true,
+        ...actual,
+        default: (doc: any, opts: any) => {
+            mockAutoTableCalls.push({ page: doc.internal.getCurrentPageInfo().pageNumber, opts });
+            return real(doc, opts);
+        },
+    };
+});
+
 const statutory: PayrollStatutoryConfiguration = {
     companyTaxRegime: { code: 'GENERAL' as const, sourceReference: 'Ley 822', incomeTaxApplicability: 'APPLIES' as const },
     inss: {
@@ -757,6 +771,41 @@ describe('HR payroll receipt document', () => {
         expect(result.buffer.subarray(0, 4).toString('ascii')).toBe('%PDF');
         expect(result.buffer.length).toBeGreaterThan(4_000);
         get.mockRestore();
+    });
+
+    it('lays incomes and deductions side by side with totals per column and no employer contributions', async () => {
+        mockAutoTableCalls.length = 0;
+        const get = jest.spyOn(PayrollReceiptService, 'get').mockResolvedValue(input as never);
+        await PayrollReceiptService.pdf(3, input.id, { publishedOnly: true });
+        get.mockRestore();
+        const side = mockAutoTableCalls.filter(c => JSON.stringify(c.opts.head) === JSON.stringify([['Concepto', 'Importe']]));
+        expect(side).toHaveLength(2);
+        const [incomes, deductions] = side;
+        expect(incomes.opts.margin.left).toBeLessThan(deductions.opts.margin.left);
+        expect(incomes.opts.tableWidth).toBe(deductions.opts.tableWidth);
+        expect(incomes.opts.foot[0][0]).toBe('Total ingresos');
+        expect(deductions.opts.foot[0][0]).toBe('Total deducciones');
+        expect(incomes.opts.body.map((r: string[]) => r[0])).toEqual(['Salario ordinario', 'Horas extra']);
+        expect(mockAutoTableCalls.some(c => JSON.stringify(c.opts.body).includes('NETO A PAGAR'))).toBe(true);
+        expect(JSON.stringify(mockAutoTableCalls.map(c => [c.opts.head, c.opts.body]))).not.toMatch(/Aporte|patronal|Referencia/i);
+    });
+
+    it('starts the deductions table on the same page as incomes when incomes span pages', async () => {
+        mockAutoTableCalls.length = 0;
+        const many = {
+            ...input,
+            components: [
+                ...Array.from({ length: 45 }, (_, i) => ({ code: `ING${i}`, name: `Ingreso ${i}`, type: 'INCOME' as const, amount: '100.00' })),
+                ...input.components.filter(c => c.type === 'DEDUCTION'),
+            ],
+        };
+        const get = jest.spyOn(PayrollReceiptService, 'get').mockResolvedValue(many as never);
+        const result = await PayrollReceiptService.pdf(3, input.id, { publishedOnly: true });
+        get.mockRestore();
+        const side = mockAutoTableCalls.filter(c => JSON.stringify(c.opts.head) === JSON.stringify([['Concepto', 'Importe']]));
+        expect(side).toHaveLength(2);
+        expect(side[1].page).toBe(side[0].page);
+        expect(result.buffer.toString('latin1').match(/\/Type\s*\/Page[^s]/g)!.length).toBeGreaterThan(1);
     });
 });
 

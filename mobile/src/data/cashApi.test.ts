@@ -167,3 +167,20 @@ describe('cashApi', () => {
         await expect(api.openShift({ cashRegisterId: 1, startAmount: 1 })).rejects.toBeInstanceOf(SessionChangedError);
     });
 });
+
+describe('cashApi.historyPage', () => {
+    it('opts into the server pagination with page/limit and closed shifts only, and reads the total', async () => {
+        const { api, seen, reply } = await setup();
+        reply(() => ({ data: { success: true, data: [{ id: 41 }], pagination: { page: 2, limit: 25, pageSize: 25, total: 26, totalPages: 2 }, counts: { all: 30 } } }));
+        expect(await api.historyPage({ registerId: 2, from: 'a', to: 'b' }, 2, 25)).toEqual({ items: [{ id: 41 }], total: 26 });
+        expect(seen[0].url).toBe('/cash-shifts');
+        expect(seen[0].params).toEqual({ cashRegisterId: 2, startDate: 'a', endDate: 'b', status: 'CLOSED', page: 2, limit: 25 });
+    });
+
+    it('history without page/limit keeps the legacy whole-list request', async () => {
+        const { api, seen, reply } = await setup();
+        reply(() => ({ data: { success: true, data: [{ id: 1 }] } }));
+        expect(await api.history({ from: 'a' })).toEqual([{ id: 1 }]);
+        expect(seen[0].params).toEqual({ startDate: 'a' });
+    });
+});

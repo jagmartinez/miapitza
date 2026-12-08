@@ -13,18 +13,35 @@ afterEach(() => {
 
 describe('invoice list', () => {
     it('searches number/customer/NIT server-side and returns page and global totals', async () => {
-        const findMany = jest.spyOn(prisma.order, 'findMany').mockResolvedValue([
-            { id: 1, total: 100, fiscalCreditNotes: [] },
-            { id: 2, total: 50.5, fiscalCreditNotes: [{ number: 'NC-1' }] },
+        const rawKeys = jest.spyOn(prisma, '$queryRaw').mockResolvedValue([
+            { kind: 'ORDER', id: 1 },
+            { kind: 'SPLIT', id: 70 },
+            { kind: 'ORDER', id: 2 },
         ] as never);
-        jest.spyOn(prisma.order, 'count').mockResolvedValue(42 as never);
+        jest.spyOn(prisma.order, 'findMany').mockResolvedValue([
+            { id: 2, total: 50.5, invoiceFiscalStatus: 'ISSUED', fiscalCreditNotes: [{ number: 'NC-1' }] },
+            { id: 1, total: 100, invoiceFiscalStatus: 'ISSUED', fiscalCreditNotes: [] },
+        ] as never);
+        jest.spyOn(prisma.splitInvoice, 'findMany').mockResolvedValue([{
+            id: 70, orderId: 5, splitIndex: 2, payerName: 'Ana', invoiceNumber: 'FAC-3-000070', invoicedAt: new Date(),
+            total: 25, customerName: 'Ana SA', customerTaxId: null, fiscalStatus: 'ISSUED', cancelledAt: null,
+            cancellationReason: null, cancelledBy: null,
+            order: { id: 5, total: 50, payments: [{ id: 1, payerName: 'ana ', amount: 25 }, { id: 2, payerName: 'Luis', amount: 25 }] },
+        }] as never);
+        jest.spyOn(prisma.orderSplitPlan, 'findMany').mockResolvedValue([{ orderId: 5, payers: [{}, {}] }] as never);
+        const count = jest.spyOn(prisma.order, 'count').mockResolvedValue(40 as never);
+        jest.spyOn(prisma.splitInvoice, 'count').mockResolvedValue(2 as never);
         const aggregate = jest.spyOn(prisma.order, 'aggregate')
             .mockResolvedValueOnce({ _sum: { total: 2000 } } as never)
             .mockResolvedValueOnce({ _sum: { total: 300 } } as never);
+        jest.spyOn(prisma.splitInvoice, 'aggregate')
+            .mockResolvedValueOnce({ _sum: { total: 100 } } as never)
+            .mockResolvedValueOnce({ _sum: { total: 25 } } as never);
 
         const result = await InvoiceService.listInvoices(4, { search: ' J001 ', page: 2, limit: 20, branchId: 3 });
 
-        const where = (findMany.mock.calls[0][0] as { where: Record<string, unknown> }).where;
+        expect(rawKeys).toHaveBeenCalledTimes(1);
+        const where = (count.mock.calls[0][0] as { where: Record<string, unknown> }).where;
         expect(where).toEqual(expect.objectContaining({
             companyId: 4,
             branchId: 3,
@@ -35,11 +52,17 @@ describe('invoice list', () => {
                 { customerTaxId: { contains: 'J001' } },
             ],
         }));
-        expect(findMany).toHaveBeenCalledWith(expect.objectContaining({ skip: 20, take: 20 }));
         expect(aggregate).toHaveBeenCalledTimes(2);
         expect(result.pagination).toEqual({ page: 2, limit: 20, total: 42, totalPages: 3 });
-        expect(result.totals).toEqual({ pageTotal: 150.5, aggregateTotal: 2000, aggregateNetTotal: 1700 });
-        expect(result.data[1].fiscalCreditNote).toEqual({ number: 'NC-1' });
+        expect(result.totals).toEqual({ pageTotal: 175.5, aggregateTotal: 2100, aggregateNetTotal: 1775 });
+        // Rows keep the UNION order (date desc) across both tables.
+        expect(result.data.map((row) => [row.kind, row.id])).toEqual([['ORDER', 1], ['SPLIT', 5], ['ORDER', 2]]);
+        expect(result.data[2].fiscalCreditNote).toEqual({ number: 'NC-1' });
+        expect(result.data[1]).toEqual(expect.objectContaining({
+            kind: 'SPLIT', orderId: 5, splitInvoiceId: 70, payerName: 'Ana', fiscalStatus: 'ISSUED',
+            splitIndex: 2, splitCount: 2, invoiceNumber: 'FAC-3-000070', fiscalCreditNote: null,
+        }));
+        expect((result.data[1] as { payments: Array<{ id: number }> }).payments.map((p) => p.id)).toEqual([1]);
     });
 });
 

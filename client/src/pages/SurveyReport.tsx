@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
-import { AppSelect, DateInput, Field, PageContent, PageHeader } from '@/ui';
+import { AppSelect, DateInput, Field, LoadErrorState, PageContent, PageHeader, Skeleton, TableToolbar } from '@/ui';
 import { branchesAPI, surveysAPI } from '../services/api';
-import { monthRange, rankingMonth, type SurveyRanking, type SurveyResponseRow, type SurveyResponsesPage, type SurveySummary } from '../utils/surveyReport';
+import { monthRange, previousRange, rangeLabel, rankingMonth, type SurveyRanking, type SurveyResponseRow, type SurveyResponsesPage, type SurveySummary } from '../utils/surveyReport';
 import type { Branch } from '../types';
 import SurveyReportView from './survey/SurveyReportView';
 
@@ -12,6 +12,8 @@ export default function SurveyReport() {
     const [filters, setFilters] = useState({ ...monthRange(), branchId: '' });
     const [branches, setBranches] = useState<Branch[]>([]);
     const [summary, setSummary] = useState<SurveySummary | null>(null);
+    const [previous, setPrevious] = useState<SurveySummary | null>(null);
+    const [previousLabel, setPreviousLabel] = useState<string | undefined>(undefined);
     const [ranking, setRanking] = useState<SurveyRanking | null>(null);
     const [alerts, setAlerts] = useState<SurveyResponseRow[]>([]);
     const [responses, setResponses] = useState<SurveyResponsesPage>({ items: [], total: 0, page: 1, pageSize: PAGE_SIZE });
@@ -43,18 +45,28 @@ export default function SurveyReport() {
         setLoading(true);
         setError(null);
         const month = rankingMonth(filters);
+        const prevRange = previousRange(filters);
+        const prevLabel = prevRange ? rangeLabel(prevRange) : undefined;
+        // El periodo anterior es solo contexto: si falla, la vista sigue sin variaciones.
+        const prevPromise = prevRange
+            ? surveysAPI.summary({ ...prevRange, ...(filters.branchId ? { branchId: filters.branchId } : {}) }).then((r) => r.data.data as SurveySummary).catch(() => null)
+            : Promise.resolve(null);
         Promise.all([
             surveysAPI.summary(range()),
             surveysAPI.ranking({ ...(filters.branchId ? { branchId: filters.branchId } : {}), ...(month ? { month } : {}) }),
             surveysAPI.responses({ ...range(), detractorsOnly: true, pageSize: 50 }),
-        ]).then(([s, r, a]) => {
+            prevPromise,
+        ]).then(([s, r, a, prev]) => {
             if (cancelled) return;
             setSummary(s.data.data);
+            setPrevious(prev);
+            setPreviousLabel(prev ? prevLabel : undefined);
             setRanking(r.data.data);
             setAlerts(a.data.data.items);
         }).catch((e) => {
             if (cancelled) return;
             setSummary(null);
+            setPrevious(null);
             setRanking(null);
             setAlerts([]);
             setError(messageOf(e, 'Error al cargar las encuestas'));
@@ -84,7 +96,7 @@ export default function SurveyReport() {
                 title="Encuestas NPS"
                 description="Qué opinan tus clientes: indicadores para ajustar el servicio y reconocer a tus meseros."
             />
-            <div className="survey-filters">
+            <TableToolbar>
                 <Field label="Desde" htmlFor="survey-from">
                     <DateInput id="survey-from" value={filters.dateFrom} onChange={(e) => changeFilters({ ...filters, dateFrom: e.target.value })} />
                 </Field>
@@ -100,13 +112,15 @@ export default function SurveyReport() {
                         onChange={(v) => changeFilters({ ...filters, branchId: v ?? '' })}
                     />
                 </Field>
-            </div>
-            {error && <p className="state-error" role="alert">{error}</p>}
-            {loading && <p className="state-placeholder" role="status">Cargando...</p>}
+            </TableToolbar>
+            {error && <LoadErrorState message={error} onRetry={() => changeFilters({ ...filters })} />}
+            {loading && !summary && <Skeleton height={96} />}
             {summary && !error && (
                 <div className={loading ? 'survey-loading' : undefined}>
                 <SurveyReportView
                     summary={summary}
+                    previous={previous}
+                    previousLabel={previousLabel}
                     ranking={ranking}
                     alerts={alerts}
                     responses={responses}

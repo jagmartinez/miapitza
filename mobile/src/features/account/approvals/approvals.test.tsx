@@ -13,8 +13,12 @@ const ot = { id: 2, userId: 9, user: { id: 9, name: 'Luis Gómez' }, date: '2026
 const corr = { id: 3, userId: 10, user: null, type: 'ADD_PUNCH', requestedAction: 'CHECK_OUT', requestedOccurredAt: '2026-11-19T04:00:00.000Z', requestedTimezone: 'America/Managua', reason: 'Olvidé marcar', status: 'PENDING' };
 const swap = { id: 4, status: 'ACCEPTED', requestedBy: { id: 9, name: 'Luis Gómez' }, targetUser: { id: 11, name: 'Rosa Díaz' }, requesterShift: { id: 50, startAt: '2026-11-25T15:00:00.000Z', endAt: '2026-11-25T23:00:00.000Z', timezoneSnapshot: 'America/Guatemala', branch: { id: 1, name: 'Centro' } }, reason: 'Cita' };
 
+const asPage = (fn: unknown) => vi.fn(async () => {
+    const items = (await (fn as () => Promise<unknown[]>)()) ?? [];
+    return { items, total: items.length };
+});
 function makeHr(over: Record<string, unknown> = {}) {
-    return {
+    const base: Record<string, unknown> = {
         pendingLeave: vi.fn().mockResolvedValue([leave]),
         pendingOvertime: vi.fn().mockResolvedValue([ot]),
         pendingCorrections: vi.fn().mockResolvedValue([corr]),
@@ -25,6 +29,12 @@ function makeHr(over: Record<string, unknown> = {}) {
         approveSwap: vi.fn().mockResolvedValue({}),
         rejectSwap: vi.fn().mockResolvedValue({}),
         ...over,
+    };
+    return {
+        pendingLeavePage: asPage(base.pendingLeave),
+        pendingOvertimePage: asPage(base.pendingOvertime),
+        pendingCorrectionsPage: asPage(base.pendingCorrections),
+        ...base,
     } as unknown as HrApi & Record<string, ReturnType<typeof vi.fn>>;
 }
 function mount(hr: HrApi) {
@@ -36,6 +46,46 @@ function mount(hr: HrApi) {
         </ToastProvider>,
     );
 }
+
+describe('ApprovalsScreen paging', () => {
+    const leaves = (from: number, n: number) => Array.from({ length: n }, (_, i) => ({ ...leave, id: from + i, user: { id: 9, name: `Empleado ${from + i}` } }));
+
+    it('the tab badge is the server total, a decision counts out of it, and Cargar más re-reads from the loaded count', async () => {
+        const pendingLeavePage = vi
+            .fn()
+            .mockResolvedValueOnce({ items: leaves(1, 20), total: 45 })
+            // After one decision 19 rows are loaded: page 1 again (offsets moved back), its repeated rows are dropped.
+            .mockResolvedValueOnce({ items: leaves(2, 20), total: 44 });
+        const hr = makeHr({ pendingLeavePage });
+        mount(hr);
+        await screen.findByText('Empleado 1');
+        const tab = screen.getByRole('tab', { name: /Permisos/ });
+        expect(within(tab).getByText('45')).toBeInTheDocument();
+        fireEvent.click(screen.getAllByRole('button', { name: 'Aprobar' })[0]);
+        await waitFor(() => expect(within(tab).getByText('44')).toBeInTheDocument());
+        expect(screen.queryByText('Empleado 1')).toBeNull();
+        fireEvent.click(screen.getByRole('button', { name: /Cargar más/ }));
+        await screen.findByText('Empleado 21');
+        expect(pendingLeavePage).toHaveBeenLastCalledWith(1, 20);
+        expect(screen.getAllByText(/^Empleado \d+$/)).toHaveLength(20);
+        expect(screen.getByRole('button', { name: /Cargar más/ })).toHaveTextContent('20 de 44');
+    });
+});
+
+describe('ApprovalsScreen paging: emptied page', () => {
+    it('deciding every loaded row while the server has more reads the rest instead of showing an empty tab', async () => {
+        const pendingLeavePage = vi
+            .fn()
+            .mockResolvedValueOnce({ items: [{ ...leave, id: 1 }], total: 2 })
+            .mockResolvedValueOnce({ items: [{ ...leave, id: 2, user: { id: 8, name: 'Rosa Díaz' } }], total: 1 });
+        mount(makeHr({ pendingLeavePage }));
+        await screen.findByText('Luis Gómez');
+        fireEvent.click(screen.getByRole('button', { name: 'Aprobar' }));
+        expect(await screen.findByText('Rosa Díaz')).toBeInTheDocument();
+        expect(pendingLeavePage).toHaveBeenLastCalledWith(1, 20);
+        expect(screen.queryByText('Sin solicitudes pendientes')).toBeNull();
+    });
+});
 
 describe('ApprovalsScreen', () => {
     it('hidden for non-admin even with approve permission', async () => {

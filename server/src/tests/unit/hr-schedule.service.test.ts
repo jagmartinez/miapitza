@@ -153,12 +153,12 @@ describe('HR weekly schedule invariants', () => {
     });
 
     it('detects a concurrent supersession while publishing', async () => {
-        jest.spyOn(WeeklyScheduleService, 'getById').mockResolvedValue({
+        const getById = jest.spyOn(WeeklyScheduleService, 'getById');
+        jest.spyOn(prisma.weeklySchedule, 'findFirst').mockResolvedValue({
             id: 9, companyId: 4, status: 'DRAFT', revision: 2, version: 2,
             weekStart: new Date('2026-07-13T00:00:00Z'), supersedesScheduleId: 5,
-            shifts: [publishedShift],
         } as never);
-        jest.spyOn(prisma.scheduledShift, 'findMany').mockResolvedValue([] as never);
+        const lightShifts = jest.spyOn(prisma.scheduledShift, 'findMany').mockResolvedValue([publishedShift] as never);
         const tx = {
             user: { findMany: jest.fn().mockResolvedValue([{
                 id: 8, branchId: 10, allowedBranches: [],
@@ -180,14 +180,20 @@ describe('HR weekly schedule invariants', () => {
         expect(tx.weeklySchedule.updateMany).toHaveBeenCalledWith(expect.objectContaining({
             where: expect.objectContaining({ id: 5, companyId: 4, status: 'PUBLISHED' }),
         }));
+        // Publication reads only the minimal shift columns, never the joined full schedule.
+        expect(getById).not.toHaveBeenCalled();
+        expect(lightShifts).toHaveBeenCalledWith(expect.objectContaining({
+            where: { companyId: 4, scheduleId: 9 },
+            select: expect.not.objectContaining({ user: expect.anything() }),
+        }));
     });
 
     it('revalidates employee eligibility inside publication transaction', async () => {
-        jest.spyOn(WeeklyScheduleService, 'getById').mockResolvedValue({
+        jest.spyOn(prisma.weeklySchedule, 'findFirst').mockResolvedValue({
             id: 9, companyId: 4, status: 'DRAFT', revision: 2, version: 2,
             weekStart: new Date('2026-07-13T00:00:00Z'), supersedesScheduleId: null,
-            shifts: [publishedShift],
         } as never);
+        jest.spyOn(prisma.scheduledShift, 'findMany').mockResolvedValue([publishedShift] as never);
         const tx = {
             user: { findMany: jest.fn().mockResolvedValue([] as never) },
             scheduledShift: { findMany: jest.fn() },
@@ -236,10 +242,10 @@ describe('HR weekly schedule invariants', () => {
                 companyId: 4,
                 status: 'ACTIVE',
                 accountType: 'INTERNAL',
-                OR: [
+                AND: [{ OR: [
                     { branchId: 10 },
                     { allowedBranches: { some: { branchId: 10 } } },
-                ],
+                ] }],
                 employee: {
                     is: expect.objectContaining({
                         status: 'ACTIVE',

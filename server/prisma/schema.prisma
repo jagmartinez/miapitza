@@ -69,6 +69,7 @@ model Company {
   creditNoteSequences             CreditNoteSequence[]
   fiscalCreditNotes               FiscalCreditNote[]
   fiscalInvoiceCancellations      FiscalInvoiceCancellation[]
+  splitInvoices                   SplitInvoice[]
   cateringFiscalInvoices          CateringFiscalInvoice[]
   cateringFiscalCreditNotes       CateringFiscalCreditNote[]
   apiKeys                         ApiKey[]
@@ -215,6 +216,7 @@ model Branch {
   invoiceSequences                InvoiceSequence[]
   fiscalCreditNotes               FiscalCreditNote[]
   fiscalInvoiceCancellations      FiscalInvoiceCancellation[]
+  splitInvoices                   SplitInvoice[]
   cateringFiscalInvoices          CateringFiscalInvoice[]
   cateringFiscalCreditNotes       CateringFiscalCreditNote[]
   pedidosYaConfigs                PedidosYaConfig[]
@@ -266,6 +268,65 @@ enum InvoiceFiscalStatus {
   PARTIALLY_CREDITED
   CREDITED
   CANCELLED
+  // The order was invoiced per diner (SplitInvoice rows); it has no
+  // order-level invoice and blocks order-level cancellation/credit notes.
+  SPLIT
+}
+
+enum SplitInvoiceFiscalStatus {
+  ISSUED
+  CANCELLED
+}
+
+// One fiscal invoice per diner of a split bill. Numbers come from the same
+// InvoiceSequence as order invoices (FAC-{branch}-NNNNNN).
+model SplitInvoice {
+  id                 Int                      @id @default(autoincrement())
+  companyId          Int
+  branchId           Int
+  orderId            Int
+  splitIndex         Int
+  payerName          String                   @db.VarChar(191)
+  invoiceNumber      String                   @unique @db.VarChar(191)
+  invoicedAt         DateTime
+  total              Decimal                  @db.Decimal(10, 2)
+  customerName       String?                  @db.VarChar(191)
+  customerTaxId      String?                  @db.VarChar(100)
+  snapshot           Json
+  fiscalStatus       SplitInvoiceFiscalStatus @default(ISSUED)
+  cancelledAt        DateTime?
+  cancelledById      Int?
+  cancellationReason String?                  @db.VarChar(500)
+  createdAt          DateTime                 @default(now())
+
+  company     Company @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  branch      Branch  @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  order       Order   @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  cancelledBy User?   @relation("SplitInvoiceCancelledBy", fields: [cancelledById], references: [id], onDelete: Restrict)
+
+  @@index([orderId, splitIndex])
+  @@index([orderId])
+  @@index([companyId, invoicedAt])
+  @@index([branchId])
+  @@index([cancelledById])
+}
+
+// Per-diner invoicing plan, replaceable while the order is not invoiced.
+model OrderSplitPlan {
+  id          Int      @id @default(autoincrement())
+  companyId   Int
+  orderId     Int      @unique
+  strategy    String   @db.VarChar(20)
+  payers      Json
+  createdById Int
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  order     Order @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  createdBy User  @relation("OrderSplitPlanCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+
+  @@index([companyId])
+  @@index([createdById])
 }
 
 enum FiscalCreditNoteStatus {
@@ -482,6 +543,8 @@ model User {
   legacyTableConsolidationReviews   LegacyTableConsolidationReview[]   @relation("LegacyTableConsolidationReviewedBy")
   fiscalCreditNotesIssued           FiscalCreditNote[]                 @relation("FiscalCreditNoteIssuedBy")
   fiscalInvoicesCancelled           FiscalInvoiceCancellation[]        @relation("FiscalInvoiceCancelledBy")
+  splitInvoicesCancelled            SplitInvoice[]                     @relation("SplitInvoiceCancelledBy")
+  orderSplitPlansCreated            OrderSplitPlan[]                   @relation("OrderSplitPlanCreatedBy")
   cateringFiscalInvoicesIssued      CateringFiscalInvoice[]            @relation("CateringFiscalInvoiceIssuedBy")
   cateringFiscalCreditNotesIssued   CateringFiscalCreditNote[]         @relation("CateringFiscalCreditNoteIssuedBy")
   cateringPaymentsRegistered        CateringPayment[]                  @relation("CateringPaymentRegisteredBy")
@@ -4115,6 +4178,8 @@ model Order {
   invoiceNumber           String?              @unique
   invoicedAt              DateTime?
   invoiceFiscalStatus     InvoiceFiscalStatus  @default(NOT_ISSUED)
+  // DETAILED | SUMMARY ("Consumo de restaurante") chosen at payment time.
+  invoiceDisplayMode      String?              @db.VarChar(20)
   // A pre-invoice freezes the payable account without consuming a fiscal
   // sequence. The fiscal invoice is assigned only after full payment.
   preInvoicedAt           DateTime?
@@ -4162,6 +4227,8 @@ model Order {
   surveyResponse                SurveyResponse?
   fiscalCreditNotes             FiscalCreditNote[]
   fiscalInvoiceCancellation     FiscalInvoiceCancellation?
+  splitInvoices                 SplitInvoice[]
+  splitPlan                     OrderSplitPlan?
   primaryTableConsolidations    TableConsolidation[]       @relation("TableConsolidationPrimaryOrder")
   tableConsolidationSnapshots   TableConsolidationOrder[]  @relation("TableConsolidationSnapshotOrder")
   tableConsolidationItemSources TableConsolidationItem[]   @relation("TableConsolidationItemSourceOrder")
@@ -4253,6 +4320,8 @@ model OrderItem {
   price          Decimal         @db.Decimal(10, 2)
   subtotal       Decimal         @db.Decimal(10, 2)
   notes          String?
+  // Cuentas por silla: null = de la mesa (compartido); 1..50 = número de silla.
+  seat           Int?
   status         OrderItemStatus @default(PENDING)
   sentAt         DateTime? // When sent to kitchen
   startedAt      DateTime? // When kitchen started preparing

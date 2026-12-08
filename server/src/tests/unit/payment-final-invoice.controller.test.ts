@@ -44,6 +44,7 @@ describe('payment to final invoice controller handoff', () => {
                 invoiceNumber: 'FAC-2-000041',
             } as never);
         jest.spyOn(PaymentService, 'create').mockResolvedValue({ id: 8, orderId: 41 } as never);
+        jest.spyOn(InvoiceService, 'shouldIssueSplit').mockResolvedValue(false);
         const fiscalInvoice = {
             orderId: 41,
             invoiceNumber: 'FAC-2-000041',
@@ -61,6 +62,7 @@ describe('payment to final invoice controller handoff', () => {
         expect(json).toHaveBeenCalledWith(expect.objectContaining({
             success: true,
             fiscalInvoice,
+            fiscalInvoices: [],
             fiscalInvoiceError: null,
         }));
         expect(next).not.toHaveBeenCalled();
@@ -71,6 +73,7 @@ describe('payment to final invoice controller handoff', () => {
             .mockResolvedValueOnce({ id: 41, branchId: 2, financialStatus: 'UNPAID' } as never)
             .mockResolvedValueOnce({ id: 41, branchId: 2, financialStatus: 'PAID' } as never);
         jest.spyOn(PaymentService, 'create').mockResolvedValue({ id: 8, orderId: 41 } as never);
+        jest.spyOn(InvoiceService, 'shouldIssueSplit').mockResolvedValue(false);
         jest.spyOn(InvoiceService, 'generateInvoice').mockRejectedValue(new Error('Secuencia fiscal temporalmente no disponible'));
         jest.spyOn(WebSocketService, 'broadcastOrderUpdate').mockImplementation(() => undefined);
         const { response, json } = responseRecorder();
@@ -85,5 +88,34 @@ describe('payment to final invoice controller handoff', () => {
             fiscalInvoiceError: 'Secuencia fiscal temporalmente no disponible',
         }));
         expect(next).not.toHaveBeenCalled();
+    });
+
+    it('returns one invoice per diner when the order was settled with a split plan', async () => {
+        jest.spyOn(OrderService, 'getById')
+            .mockResolvedValueOnce({ id: 41, branchId: 2, financialStatus: 'PARTIAL' } as never)
+            .mockResolvedValueOnce({ id: 41, branchId: 2, financialStatus: 'PAID' } as never)
+            .mockResolvedValueOnce({ id: 41, branchId: 2, financialStatus: 'PAID', invoiceNumber: null } as never);
+        jest.spyOn(PaymentService, 'create').mockResolvedValue({ id: 9, orderId: 41 } as never);
+        jest.spyOn(InvoiceService, 'shouldIssueSplit').mockResolvedValue(true);
+        const split = [
+            { orderId: 41, invoiceNumber: 'FAC-2-000050', total: 60, splitIndex: 1, splitCount: 2 },
+            { orderId: 41, invoiceNumber: 'FAC-2-000051', total: 40, splitIndex: 2, splitCount: 2 },
+        ];
+        const issueSplit = jest.spyOn(InvoiceService, 'issueSplitInvoices').mockResolvedValue(split as never);
+        const issueOrder = jest.spyOn(InvoiceService, 'generateInvoice');
+        jest.spyOn(WebSocketService, 'broadcastOrderUpdate').mockImplementation(() => undefined);
+        const { response, json } = responseRecorder();
+        const next = jest.fn() as unknown as NextFunction;
+
+        await PaymentController.create(paymentRequest(), response, next);
+
+        expect(issueSplit).toHaveBeenCalledWith(41, 1, 7);
+        expect(issueOrder).not.toHaveBeenCalled();
+        expect(json).toHaveBeenCalledWith(expect.objectContaining({
+            success: true,
+            fiscalInvoice: null,
+            fiscalInvoices: split,
+            fiscalInvoiceError: null,
+        }));
     });
 });

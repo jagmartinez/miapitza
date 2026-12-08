@@ -195,6 +195,15 @@ export class TicketPrintingService {
             throw new Error('Orden no encontrada');
         }
 
+        // Cuentas por silla: una línea traída de otra mesa lleva el número de esa mesa ("M2 · Silla 2").
+        const originIds = Array.from(new Set(order.items
+            .map((item) => item.originTableId)
+            .filter((id): id is number => typeof id === 'number' && id !== order.tableId)));
+        const originNumbers = new Map(originIds.length === 0 ? [] : (await prisma.table.findMany({
+            where: { id: { in: originIds }, companyId },
+            select: { id: true, number: true },
+        })).map((table) => [table.id, table.number]));
+
         return {
             orderNumber: order.id.toString().padStart(6, '0'),
             table: order.table?.number || 'PARA LLEVAR',
@@ -204,7 +213,11 @@ export class TicketPrintingService {
                 quantity: item.quantity,
                 name: item.menuItem.name,
                 modifiers: item.modifiers?.map((m) => m.name) || [],
-                notes: item.notes || ''
+                notes: item.notes || '',
+                seat: item.seat ?? null,
+                originTableNumber: item.originTableId && item.originTableId !== order.tableId
+                    ? originNumbers.get(item.originTableId) ?? null
+                    : null,
             })),
             notes: order.customerName ? `Cliente: ${order.customerName}` : ''
         };

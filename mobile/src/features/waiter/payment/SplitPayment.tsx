@@ -3,6 +3,8 @@ import { getApiErrorMessage } from '@web/utils/apiError';
 import { hasUniqueNormalizedPayerNames, moneyToCents, normalizePayerName, summarizePaymentAllocation } from '@web/utils/payment';
 import { IconPlus, IconX } from '../../../ui/Icon';
 import { money, type ServerLine } from '../order/orderModel';
+import { foreignTable } from '../order/seats';
+import { buildSeatSplitPlan } from '@web/utils/seatAccounts';
 import { parseTyped } from './controls';
 import { cashChange, isCashType, type Leg, type ModeCtx } from './paymentFlow';
 import { firstUsable } from './SinglePayment';
@@ -25,23 +27,37 @@ const STRATEGIES: { id: Strategy; label: string }[] = [
     { id: 'amount', label: 'Por monto' },
 ];
 
+type SeatPlan = NonNullable<ReturnType<typeof buildSeatSplitPlan>>;
+
+/** How a table the floor plan does not bring is named: never by its database id. */
+const UNKNOWN_TABLE = 'Otra mesa';
+
 const emptyOwners = (line: ServerLine): (string | null)[] => Array<string | null>(line.quantity).fill(null);
+
+/** «2 comensales», or «1 de 3 comensales pendientes» once some diners of the plan have paid. */
+const planNote = (pending: number, total: number) =>
+    pending >= total ? `División guardada en caja: ${total} ${total === 1 ? 'comensal' : 'comensales'}` : `División guardada en caja: ${pending} de ${total} comensales pendientes`;
 
 export function SplitPayment({ ctx }: { ctx: ModeCtx }) {
     const { methods, shiftOk, payable, busy, paid, lines, orderId, api, onError } = ctx;
     const defaultMethod = firstUsable(methods, shiftOk);
     const makePerson = (n: number): Person => ({ id: `p${n}`, name: `Persona ${n}`, methodId: defaultMethod, reference: '', received: '', amountText: '' });
-    const saved = (ctx.restored ?? null) as { persons: Person[]; counter: number; strategy: Strategy; owners: Record<number, (string | null)[]>; shares: Record<string, number>; shareSig: string } | null;
-    const [persons, setPersons] = useState<Person[]>(() => saved?.persons ?? [makePerson(1), makePerson(2)]);
+    const saved = (ctx.restored ?? null) as { persons: Person[]; counter: number; strategy: Strategy; owners: Record<number, (string | null)[]>; shares: Record<string, number>; shareSig: string; fromPlan?: boolean } | null;
+    // A plan saved on the web (caja) fixes who pays and how much: its diners come preloaded and only the method is chosen here.
+    const webPlan = saved ? null : (ctx.webPlan ?? null);
+    const planPersons = (): Person[] => webPlan!.diners.map((d, i) => ({ id: `w${i + 1}`, name: d.payerName, methodId: defaultMethod, reference: '', received: '', amountText: String(d.amount) }));
+    const [fromPlan] = useState(() => saved?.fromPlan ?? !!webPlan);
+    const [persons, setPersons] = useState<Person[]>(() => saved?.persons ?? (webPlan ? planPersons() : [makePerson(1), makePerson(2)]));
     const [counter, setCounter] = useState(saved?.counter ?? 3);
-    const [strategy, setStrategy] = useState<Strategy>(saved?.strategy ?? 'items');
+    const [strategy, setStrategy] = useState<Strategy>(saved?.strategy ?? (webPlan ? 'amount' : 'items'));
     const [owners, setOwners] = useState<Record<number, (string | null)[]>>(saved?.owners ?? {});
     const [selectedLine, setSelectedLine] = useState<number | null>(null);
-    const [shares, setShares] = useState<Record<string, number>>(saved?.shares ?? {});
-    const [shareSig, setShareSig] = useState(saved?.shareSig ?? '');
+    const [shares, setShares] = useState<Record<string, number>>(() => saved?.shares ?? (webPlan ? Object.fromEntries(webPlan.diners.map((d, i) => [`w${i + 1}`, d.amount])) : {}));
+    const [shareSig, setShareSig] = useState(saved?.shareSig ?? (webPlan ? 'web-plan' : ''));
     const seq = useRef(0);
-    // once a leg was attempted the plan is fixed: the calculators would now split what is left, not the original bill
-    const locked = ctx.locked;
+    // once a leg was attempted the plan is fixed: the calculators would now split what is left, not the original bill.
+    // A web plan is fixed from the start.
+    const locked = ctx.locked || fromPlan;
 
     const ownersOf = (line: ServerLine) => owners[line.id] ?? emptyOwners(line);
     const namesUnique = hasUniqueNormalizedPayerNames(persons.map((p) => p.name));
@@ -57,7 +73,7 @@ export function SplitPayment({ ctx }: { ctx: ModeCtx }) {
     );
     const itemsSig = JSON.stringify(assignments);
     const evenSig = `${persons.length}|${payable}`;
-    const amountSig = JSON.stringify(persons.map((p) => [normalizePayerName(p.name), p.amountText]));
+    const amountSig = fromPlan ? 'web-plan' : JSON.stringify(persons.map((p) => [normalizePayerName(p.name), p.amountText]));
 
     // Amounts per person come from the server's calculators (previews: nothing is stored). A new request makes older ones stale.
     useEffect(() => {
@@ -125,6 +141,8 @@ export function SplitPayment({ ctx }: { ctx: ModeCtx }) {
     };
     const changeStrategy = (next: Strategy) => {
         if (locked) return;
+        seatSeq.current++;
+        setSeatAsk(null);
         setStrategy(next);
         setOwners({});
         setSelectedLine(null);
@@ -156,21 +174,113 @@ export function SplitPayment({ ctx }: { ctx: ModeCtx }) {
         if (!method || busy || !reconciles || amount <= 0) return;
         const cash = isCashType(method.type);
         const received = p.received === '' ? amount : (parseTyped(p.received) ?? 0);
-        const leg: Leg = { id: p.id, paymentMethodId: method.id, amount, payerName: normalizePayerName(p.name), ...(!cash && p.reference.trim() ? { reference: p.reference.trim() } : {}) };
+        // a web plan's diner is charged under the plan's exact name (the server matches it to the plan)
+        const leg: Leg = { id: p.id, paymentMethodId: method.id, amount, payerName: fromPlan ? p.name : normalizePayerName(p.name), ...(!cash && p.reference.trim() ? { reference: p.reference.trim() } : {}) };
         void ctx.charge([leg], {
             allIds: persons.map((x) => x.id),
             changeOf: { [p.id]: cash ? cashChange(received, amount) : 0 },
             methodOf: Object.fromEntries(persons.map((x) => [x.id, methods.find((m) => m.id === x.methodId)?.name ?? ''])),
             expected: payable,
-            plan: { persons, counter, strategy, owners, shares, shareSig },
+            plan: { persons, counter, strategy, owners, shares, shareSig, fromPlan },
         });
     };
+
+    // Cuentas por silla: one diner per seat with products, each unit on its seat; the table's lines stay for the cashier.
+    // As on the web caja and the printed ticket, a seat is (origin table, seat): one that came from another table always
+    // carries that table in its name, so the floor plan is needed whenever a seated line is foreign.
+    const seatTable = ctx.tableId ?? 0; // without a table the split by seat is not offered (canSeatSplit)
+    const seatsForeign = ctx.tableId != null && lines.some((l) => l.seat != null && foreignTable(l, ctx.tableId) != null);
+    const seatPreview = useMemo(() => buildSeatSplitPlan(lines, seatTable, new Map()), [lines, seatTable]);
+    // As on the web caja: only with the branch's setting on, a real table and no plan saved in caja (its diners are charged
+    // under their exact names; replacing them would break the match).
+    const canSeatSplit = !locked && !fromPlan && !ctx.webPlan && ctx.seatAccounts === true && ctx.tableId != null && strategy === 'items' && !!seatPreview && seatPreview.payers.length <= MAX_PEOPLE;
+    // The floor plan may take a moment and the confirmation waits for a tap: a later change (strategy, a charge, another
+    // order read) makes the answer stale.
+    const seatSeq = useRef(0);
+    // `busy`: a charge on its way already carries these persons, even before the plan is marked as attempted.
+    const live = useRef({ ok: canSeatSplit && !busy, lines, persons, owners });
+    live.current = { ok: canSeatSplit && !busy, lines, persons, owners };
+    const [seatLoading, setSeatLoading] = useState(false);
+    /** The seat plan waiting for the cashier's «Reemplazar» (there is manual work it would wipe). */
+    const [seatAsk, setSeatAsk] = useState<{ plan: SeatPlan; lines: ServerLine[]; seq: number } | null>(null);
+    const seatStale = (mine: number, forLines: ServerLine[]) => mine !== seatSeq.current || !live.current.ok || live.current.lines !== forLines;
+    useEffect(() => {
+        // locked, another strategy or a fresh read of the order: whatever was loading or asked no longer applies
+        seatSeq.current++;
+        setSeatAsk(null);
+    }, [canSeatSplit, lines]);
+
+    const applySeatPlan = (plan: SeatPlan) => {
+        const next = plan.payers.map((payer, i): Person => ({ id: `s${i + 1}`, name: payer.payerName, methodId: defaultMethod, reference: '', received: '', amountText: '' }));
+        setPersons(next);
+        setCounter(next.length + 1);
+        setOwners(Object.fromEntries(Object.entries(plan.owners).map(([lineId, units]) => [lineId, units.map((o) => (o == null ? null : next[o].id))])));
+        setSelectedLine(null);
+        setShares({});
+        setShareSig('');
+        onError(null);
+    };
+    const splitBySeat = async () => {
+        if (!canSeatSplit || busy || seatLoading || seatAsk) return;
+        const mine = ++seatSeq.current;
+        const numbers = new Map<number, string>();
+        if (seatsForeign) {
+            if (ctx.tableNumbers) {
+                setSeatLoading(true);
+                try {
+                    for (const [id, number] of await ctx.tableNumbers()) numbers.set(id, number);
+                } catch {
+                    /* without the floor plan the other tables are "Otra mesa" */
+                } finally {
+                    setSeatLoading(false);
+                }
+                if (seatStale(mine, lines)) return;
+            }
+            // Another table the floor plan does not bring: the shared util would name it by its database id. Several
+            // unknown tables get a counter ("Otra mesa 1", "Otra mesa 2") so the util never falls back to "(#id)".
+            const unknown = new Set<number>();
+            for (const l of lines) {
+                const origin = l.seat != null ? foreignTable(l, ctx.tableId) : null;
+                if (origin != null && !numbers.get(origin)) unknown.add(origin);
+            }
+            [...unknown].sort((a, b) => a - b).forEach((id, i) => numbers.set(id, unknown.size > 1 ? `${UNKNOWN_TABLE} ${i + 1}` : UNKNOWN_TABLE));
+        }
+        const plan = buildSeatSplitPlan(lines, seatTable, numbers);
+        if (!plan || plan.payers.length > MAX_PEOPLE) return;
+        // What is on screen now (the cashier may have kept working while the floor plan loaded).
+        const { persons: people, owners: assigned } = live.current;
+        const unitsOf = (l: ServerLine) => assigned[l.id] ?? emptyOwners(l);
+        const already = people.length === plan.payers.length && people.every((p, i) => p.name === plan.payers[i].payerName) && lines.every((l) => unitsOf(l).length === l.quantity && unitsOf(l).every((o, i) => o === (plan.owners[l.id]?.[i] == null ? null : people[plan.owners[l.id][i] as number].id)));
+        if (already) return; // nothing to do: applying again would only reset each person's method and reference
+        const untouched = people.length === 2 && people.every((p, i) => p.name === `Persona ${i + 1}`) && lines.every((l) => unitsOf(l).every((o) => o === null));
+        if (untouched) applySeatPlan(plan);
+        else setSeatAsk({ plan, lines, seq: mine });
+    };
+    const confirmSeatSplit = () => {
+        const ask = seatAsk;
+        if (!ask) return;
+        setSeatAsk(null);
+        if (!seatStale(ask.seq, ask.lines)) applySeatPlan(ask.plan);
+    };
+
+    // The question replaces the button that was tapped (it unmounts): focus goes to the safe answer instead of the body.
+    // From an effect: the question may open after the floor plan arrived, long after the tap.
+    const seatCancel = useRef<HTMLButtonElement>(null);
+    const seatAsking = canSeatSplit && !!seatAsk;
+    useEffect(() => {
+        if (seatAsking) seatCancel.current?.focus();
+    }, [seatAsking]);
 
     const unassignedLines = lines.filter((l) => ownersOf(l).some((o) => o === null));
 
     return (
         <>
             <section className="pay-col pay-center" aria-label="Dividir cuenta">
+                {fromPlan && (
+                    <p className="muted pay-web-plan" role="status">
+                        {planNote(persons.length, ctx.webPlan?.count ?? persons.length)}
+                    </p>
+                )}
                 <div className="seg pay-seg" role="group" aria-label="Forma de dividir">
                     {STRATEGIES.map((s) => (
                         <button key={s.id} type="button" className="seg-item" aria-pressed={strategy === s.id} disabled={locked} onClick={() => changeStrategy(s.id)}>
@@ -178,6 +288,26 @@ export function SplitPayment({ ctx }: { ctx: ModeCtx }) {
                         </button>
                     ))}
                 </div>
+                {canSeatSplit && !seatAsk && (
+                    <button type="button" className="btn btn-outline pay-seat-split" disabled={seatLoading || busy} onClick={() => void splitBySeat()}>
+                        Cada silla paga lo suyo
+                    </button>
+                )}
+                {seatAsking && (
+                    <div className="pay-seat-confirm" role="group" aria-label="Cada silla paga lo suyo" aria-describedby="pay-seat-ask">
+                        <p id="pay-seat-ask" className="muted" role="status">
+                            ¿Reemplazar la división actual por sillas?
+                        </p>
+                        <div className="pay-modal-actions">
+                            <button type="button" className="btn" ref={seatCancel} onClick={() => setSeatAsk(null)}>
+                                Cancelar
+                            </button>
+                            <button type="button" className="btn btn-primary" disabled={busy} onClick={confirmSeatSplit}>
+                                Reemplazar
+                            </button>
+                        </div>
+                    </div>
+                )}
                 {strategy === 'items' && (
                     <div className="pay-unassigned">
                         <h3 className="pay-h">Sin asignar</h3>
@@ -200,7 +330,7 @@ export function SplitPayment({ ctx }: { ctx: ModeCtx }) {
                     </div>
                 )}
                 {strategy === 'evenly' && <p className="muted">{`La cuenta se divide en ${persons.length} partes iguales. Usa + Persona para cambiar el número.`}</p>}
-                {strategy === 'amount' && <p className="muted">Escribe lo que paga cada persona; la suma debe ser exactamente el total.</p>}
+                {strategy === 'amount' && !fromPlan && <p className="muted">Escribe lo que paga cada persona; la suma debe ser exactamente el total.</p>}
             </section>
 
             <section className="pay-col pay-people" aria-label="Personas">

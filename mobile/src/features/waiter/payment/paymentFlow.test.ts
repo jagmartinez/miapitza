@@ -235,3 +235,15 @@ describe('final review: a plan belongs to the session that started it (I2)', () 
         expect(flow.confirmedIds()).toEqual(['a']);
     });
 });
+
+describe('diner invoices in the leg outcome', () => {
+    it('the settling leg carries fiscalInvoices; an answer without them reads as null', async () => {
+        const diners = [{ splitInvoiceId: 7, invoiceNumber: 'FAC-1', payerName: 'Ana' }];
+        const payLeg = vi.fn().mockResolvedValueOnce(ok()).mockResolvedValueOnce(ok({ fiscalInvoices: diners }));
+        const flow = createPaymentFlow({ api: makeFlowApi({ payLeg }), orderId: 5 });
+        const out = await flow.pay([leg('a', 100, { payerName: 'Luis' }), leg('b', 130, { payerName: 'Ana' })]);
+        expect(out).toEqual({ fiscalInvoice: null, fiscalInvoices: diners, fiscalInvoiceError: null });
+        const single = createPaymentFlow({ api: makeFlowApi(), orderId: 6 });
+        expect((await single.pay([leg('c', 230)])).fiscalInvoices).toBeNull();
+    });
+});

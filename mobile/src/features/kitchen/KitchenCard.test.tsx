@@ -30,6 +30,58 @@ describe('KitchenCard', () => {
         expect(screen.getByText('Tanda 2')).toBeInTheDocument();
     });
 
+    it('cuentas por silla: la silla de cada línea; la de otra mesa unida lo dice', () => {
+        render(
+            <KitchenCard
+                batch={mk({ tableId: 4, items: [
+                    { id: 1, quantity: 1, sentAt: '2026-11-21T10:05:00.000Z', menuItem: { name: 'Pizza' }, seat: 2 },
+                    { id: 2, quantity: 1, sentAt: '2026-11-21T10:05:00.000Z', menuItem: { name: 'Cola' }, seat: 1, originTableId: 9 },
+                    { id: 3, quantity: 1, sentAt: '2026-11-21T10:05:00.000Z', menuItem: { name: 'Pan' }, seat: null },
+                ] })}
+                {...base}
+            />,
+        );
+        expect(screen.getByText('Silla 2')).toBeInTheDocument();
+        expect(screen.getByText('Otra mesa · Silla 1')).toBeInTheDocument();
+        expect(screen.getAllByText(/Silla/)).toHaveLength(2);
+    });
+
+    // Replaces the "transfer" test: a full transfer stamps no origin, so a line with another origin is always foreign
+    // (same rule as the web and the printed ticket), even when every line of the card comes from that table.
+    it('cuentas por silla: aunque todas las líneas vengan de la misma otra mesa, lo dice', () => {
+        render(
+            <KitchenCard
+                batch={mk({ tableId: 4, items: [
+                    { id: 1, quantity: 1, sentAt: '2026-11-21T10:05:00.000Z', menuItem: { name: 'Pizza' }, seat: 2, originTableId: 9 },
+                    { id: 2, quantity: 1, sentAt: '2026-11-21T10:05:00.000Z', menuItem: { name: 'Cola' }, seat: 1, originTableId: 9 },
+                ] })}
+                {...base}
+            />,
+        );
+        expect(screen.getByText('Otra mesa · Silla 2')).toBeInTheDocument();
+        expect(screen.getByText('Otra mesa · Silla 1')).toBeInTheDocument();
+    });
+
+    it('cuentas por silla: el número de la mesa de origen viene en la línea y distingue dos mesas unidas', () => {
+        const joined = mk({ tableId: 4, items: [
+            { id: 1, quantity: 1, sentAt: '2026-11-21T10:05:00.000Z', menuItem: { name: 'Pizza' }, seat: 1, originTableId: 7, originTableNumber: '7' },
+            { id: 2, quantity: 1, sentAt: '2026-11-21T10:05:00.000Z', menuItem: { name: 'Cola' }, seat: 1, originTableId: 9, originTableNumber: '9' },
+            { id: 3, quantity: 1, sentAt: '2026-11-21T10:05:00.000Z', menuItem: { name: 'Pan' }, seat: 1, originTableId: 4, originTableNumber: '4' },
+            { id: 4, quantity: 1, sentAt: '2026-11-21T10:05:00.000Z', menuItem: { name: 'Flan' }, seat: 2, originTableId: 12, originTableNumber: null },
+            { id: 5, quantity: 1, sentAt: '2026-11-21T10:05:00.000Z', menuItem: { name: 'Sopa' }, seat: 3, originTableId: 13, originTableNumber: '' },
+            { id: 6, quantity: 1, sentAt: '2026-11-21T10:05:00.000Z', menuItem: { name: 'Agua' }, seat: null, originTableId: 7, originTableNumber: '7' },
+        ] });
+        render(<KitchenCard batch={joined} {...base} />);
+        expect(screen.getByText('7 · Silla 1')).toBeInTheDocument();
+        expect(screen.getByText('9 · Silla 1')).toBeInTheDocument();
+        // The card's own table needs no prefix; a table whose number the server does not know keeps the fallback.
+        expect(screen.getByText('Silla 1')).toBeInTheDocument();
+        expect(screen.getByText('Otra mesa · Silla 2')).toBeInTheDocument();
+        expect(screen.getByText('Otra mesa · Silla 3')).toBeInTheDocument();
+        // A line of the table (no seat) gets no seat label, whatever its origin.
+        expect(screen.getAllByText(/Silla/)).toHaveLength(5);
+    });
+
     it('warning/urgent classes from thresholds', () => {
         const { rerender } = render(<KitchenCard batch={mk()} {...base} />);
         expect(screen.getByTestId('kitchen-card')).toHaveClass('time-warning');

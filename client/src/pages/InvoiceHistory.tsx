@@ -1,10 +1,12 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { getApiErrorMessage } from '../utils/apiError';
 import { notifyError } from '../services/notify';
-import { Download, CreditCard, RotateCcw } from 'lucide-react';
+import { Ban, CreditCard, Download, FileMinus, Pencil, Printer, RotateCcw } from 'lucide-react';
+import { renderInvoiceHtml, renderInvoiceLoadingHtml, snapshotFromResponse, writeAndPrint } from '../utils/invoicePrint';
+import InvoiceDetailsModal, { type InvoiceDetailsTarget } from '../components/InvoiceDetailsModal';
 import {
-    AppSelect, Badge, Button, DataTable, Field, FormGrid, FormSection, FullScreenModal, Input, NumberInput,
-    PageContent, PageHeader, SegmentedControl, TableToolbar, Textarea, formatMoney,
+    AppSelect, Badge, Button, DataTable, Field, FormGrid, FormSection, FullScreenModal, IconButton, Input, NumberInput,
+    PageContent, PageHeader, TableToolbar, Tabs, Textarea, formatMoney, formatNumber,
     type Column,
 } from '@/ui';
 import { ordersAPI, invoicesAPI, settingsAPI, paymentsAPI, warehousesAPI } from '../services/api';
@@ -12,17 +14,33 @@ import type { Order, Payment, Warehouse } from '../types';
 import { useAuth } from '../hooks/useAuth';
 import { useConfirmDialog } from '../context/ConfirmContext';
 import { useAppToast } from '../context/ToastContext';
-import { canReversePayment, canCancelInvoice, canIssueCreditNote } from '../utils/authz';
+import { canReversePayment, canCancelInvoice, canIssueCreditNote, hasPermission } from '../utils/authz';
 import type { CurrencySettings } from '../utils/currency';
 import { formatLocalDateInput } from '../utils/dateInput';
-import styles from './compras.module.css';
+import styles from './InvoiceHistory.module.css';
 import { readServerPagination } from '../utils/serverPagination';
 import { useDebounce } from '../utils/useDebounce';
 
 const PAGE_SIZE = 20;
 
+/** Fila de `GET /invoices`: órdenes (kind ORDER) y facturas de comensal (kind SPLIT). */
+type InvoiceListRow = Order & {
+    kind?: 'ORDER' | 'SPLIT';
+    orderId?: number;
+    splitInvoiceId?: number;
+    payerName?: string | null;
+    fiscalStatus?: Order['invoiceFiscalStatus'];
+};
+
+const invoiceRowKey = (invoice: Invoice) => `${invoice.kind}-${invoice.splitInvoiceId ?? invoice.id}`;
+
 interface Invoice {
+    /** ORDER = factura de la orden; SPLIT = factura de un comensal (orden dividida). */
+    kind: 'ORDER' | 'SPLIT';
+    /** Id de la orden (también en filas SPLIT). */
     id: number;
+    splitInvoiceId?: number;
+    payerName?: string;
     invoiceNumber: string;
     date: string;
     customerName?: string;
@@ -93,6 +111,8 @@ export default function InvoiceHistory() {
     const [reversingPaymentId, setReversingPaymentId] = useState<number | null>(null);
     const mayReversePayments = canReversePayment(user);
     const mayCancelInvoice = canCancelInvoice(user);
+    // PATCH /invoices/.../details exige invoices.issue.
+    const mayEditInvoice = hasPermission(user, 'invoices.issue', ['SUPERADMIN', 'ADMIN', 'CAJERO']);
     const mayIssueCreditNote = canIssueCreditNote(user);
     const [fiscalInvoice, setFiscalInvoice] = useState<Invoice | null>(null);
     const [fiscalAction, setFiscalAction] = useState<'CANCEL' | 'CREDIT_NOTE' | null>(null);
@@ -106,6 +126,10 @@ export default function InvoiceHistory() {
     const [fiscalWasteWarehouseId, setFiscalWasteWarehouseId] = useState<number | null>(null);
     const [fiscalIdempotencyKey, setFiscalIdempotencyKey] = useState('');
     const [fiscalProcessing, setFiscalProcessing] = useState(false);
+    const [detailsTarget, setDetailsTarget] = useState<InvoiceDetailsTarget | null>(null);
+    const [splitCancelInvoice, setSplitCancelInvoice] = useState<Invoice | null>(null);
+    const [splitCancelReason, setSplitCancelReason] = useState('');
+    const [splitCancelling, setSplitCancelling] = useState(false);
 
     const loadSettings = useCallback(async () => {
         try {
@@ -144,10 +168,13 @@ export default function InvoiceHistory() {
             setTotalInvoices(pagination.total);
             setTotalPages(pagination.totalPages);
             if (page > pagination.totalPages) setPage(pagination.totalPages);
-            const invoiceData = rows
-                .filter((order: Order) => Boolean(order.invoiceNumber))
-                .map((order: Order) => ({
-                    id: order.id,
+            const invoiceData: Invoice[] = rows
+                .filter((order: InvoiceListRow) => Boolean(order.invoiceNumber))
+                .map((order: InvoiceListRow): Invoice => ({
+                    kind: order.kind === 'SPLIT' ? 'SPLIT' : 'ORDER',
+                    id: order.kind === 'SPLIT' ? Number(order.orderId ?? order.id) : order.id,
+                    splitInvoiceId: order.kind === 'SPLIT' ? Number(order.splitInvoiceId ?? order.id) : undefined,
+                    payerName: order.payerName || undefined,
                     invoiceNumber: order.invoiceNumber!,
                     date: order.invoicedAt || order.createdAt,
                     customerName: order.customerName,
@@ -159,7 +186,7 @@ export default function InvoiceHistory() {
                     status: order.financialStatus,
                     orderStatus: order.status,
                     branchId: order.branchId,
-                    fiscalStatus: order.invoiceFiscalStatus || 'ISSUED',
+                    fiscalStatus: order.fiscalStatus || order.invoiceFiscalStatus || 'ISSUED',
                     creditNoteNumber: order.fiscalCreditNote?.number,
                     cancellationReason: order.fiscalInvoiceCancellation?.reason,
                 }));
@@ -195,8 +222,39 @@ export default function InvoiceHistory() {
         setPage(1);
     }, [dateFilter, debouncedSearch]);
 
-    const downloadPdf = async (orderId: number, invoiceNumber: string) => {
+    /** Reimprime el ticket (80 mm) desde el snapshot fiscal persistido; la ventana se abre dentro del clic para evitar el bloqueo de emergentes. */
+    const printTicket = async (invoice: Invoice) => {
+        const ticketWindow = window.open('', '_blank');
+        if (!ticketWindow) {
+            showError('No se pudo abrir el ticket. Permite ventanas emergentes e inténtalo de nuevo.');
+            return;
+        }
         try {
+            ticketWindow.document.write(renderInvoiceLoadingHtml(invoice.id));
+            ticketWindow.document.close();
+            const res = invoice.kind === 'SPLIT' && invoice.splitInvoiceId
+                ? await invoicesAPI.getSplit(invoice.splitInvoiceId)
+                : await invoicesAPI.getData(invoice.id);
+            writeAndPrint(ticketWindow, renderInvoiceHtml(snapshotFromResponse(res.data?.data)));
+        } catch (err) {
+            if (!ticketWindow.closed) ticketWindow.close();
+            showError(getApiErrorMessage(err, 'No se pudo preparar el ticket de la factura.'));
+        }
+    };
+
+    const downloadPdf = async (row: Invoice) => {
+        const { id: orderId, invoiceNumber } = row;
+        try {
+            if (row.kind === 'SPLIT' && row.splitInvoiceId) {
+                const res = await invoicesAPI.downloadSplitPdf(row.splitInvoiceId);
+                const url = URL.createObjectURL(new Blob([res.data], { type: 'application/pdf' }));
+                const link = document.createElement('a');
+                link.href = url;
+                link.download = `${invoiceNumber}.pdf`;
+                link.click();
+                URL.revokeObjectURL(url);
+                return;
+            }
             const invoice = await invoicesAPI.getData(orderId);
             const officialNumber = (invoice.data.data?.invoiceNumber as string | undefined) || invoiceNumber;
             const res = await invoicesAPI.downloadPdf(orderId);
@@ -210,7 +268,7 @@ export default function InvoiceHistory() {
             await loadInvoices(false);
         } catch (err) {
             console.error('Error downloading invoice PDF:', err);
-            setError(getApiErrorMessage(err, 'No se pudo descargar el PDF de la factura.'));
+            showError(getApiErrorMessage(err, 'No se pudo descargar el PDF de la factura.'));
         }
     };
 
@@ -222,7 +280,12 @@ export default function InvoiceHistory() {
         setPaymentsLoading(true);
         try {
             const response = await paymentsAPI.getByOrderId(invoice.id);
-            setPayments(Array.isArray(response.data?.data) ? response.data.data : []);
+            const rows: Payment[] = Array.isArray(response.data?.data) ? response.data.data : [];
+            // Factura de comensal: sólo los pagos de ese comensal.
+            const payer = invoice.kind === 'SPLIT' ? (invoice.payerName || '').trim().toLowerCase() : '';
+            setPayments(payer
+                ? rows.filter((payment) => (payment.payerName || '').trim().toLowerCase() === payer)
+                : rows);
         } catch (err) {
             showError(errorMessage(err, 'No se pudo consultar el historial de pagos.'));
         } finally {
@@ -402,6 +465,40 @@ export default function InvoiceHistory() {
         }
     };
 
+    const openDetailsEditor = (invoice: Invoice) => {
+        setDetailsTarget(invoice.kind === 'SPLIT' && invoice.splitInvoiceId
+            ? { kind: 'SPLIT', splitInvoiceId: invoice.splitInvoiceId, invoiceNumber: invoice.invoiceNumber, payerName: invoice.payerName }
+            : { kind: 'ORDER', orderId: invoice.id, invoiceNumber: invoice.invoiceNumber });
+    };
+
+    const closeSplitCancel = () => {
+        if (splitCancelling) return;
+        setSplitCancelInvoice(null);
+        setSplitCancelReason('');
+    };
+
+    /** Anula sólo la factura de este comensal; las demás de la orden siguen vigentes. */
+    const submitSplitCancel = async () => {
+        if (!splitCancelInvoice?.splitInvoiceId) return;
+        const reason = splitCancelReason.trim();
+        if (reason.length < 5) {
+            showWarning('Indica un motivo de al menos 5 caracteres.');
+            return;
+        }
+        setSplitCancelling(true);
+        try {
+            await invoicesAPI.cancelSplit(splitCancelInvoice.splitInvoiceId, { reason });
+            showSuccess(`Factura ${splitCancelInvoice.invoiceNumber} anulada. Las demás facturas de la orden siguen vigentes.`);
+            setSplitCancelInvoice(null);
+            setSplitCancelReason('');
+            await loadInvoices(false);
+        } catch (err) {
+            showError(getApiErrorMessage(err, 'No se pudo anular la factura del comensal.'));
+        } finally {
+            setSplitCancelling(false);
+        }
+    };
+
     // Search (invoice number / customer / NIT) runs server-side across all pages.
     const filteredInvoices = invoices;
 
@@ -415,21 +512,78 @@ export default function InvoiceHistory() {
                     : 'Emitida'
     );
 
-    const columns: Column<Invoice>[] = [
-        { key: 'invoiceNumber', header: 'Número', width: '1.2fr' },
+    const formatPaymentDate = (value?: string | null) => {
+        const date = value ? new Date(value) : null;
+        return date && !Number.isNaN(date.getTime()) ? date.toLocaleString('es-NI') : 'No disponible';
+    };
+
+    const paymentColumns: Column<Payment>[] = [
+        { key: 'id', header: 'Pago', render: (payment) => `#${payment.id}` },
+        { key: 'method', header: 'Método', render: (payment) => payment.paymentMethod?.name || 'No disponible' },
+        { key: 'amount', header: `Monto (${symbol})`, type: 'money', accessor: (payment) => Number(payment.amount) },
+        { key: 'payer', header: 'Pagador', hideBelow: 'md', render: (payment) => payment.payerName || 'No indicado' },
+        { key: 'reference', header: 'Referencia', hideBelow: 'md', render: (payment) => payment.reference || 'Sin referencia' },
+        { key: 'createdAt', header: 'Fecha', type: 'date', render: (payment) => formatPaymentDate(payment.createdAt) },
         {
-            key: 'date', header: 'Fecha', width: '1.3fr',
-            render: (invoice) => {
-                const d = new Date(invoice.date);
-                return `${d.toLocaleDateString('es-ES')} ${d.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' })}`;
+            key: 'status', header: 'Estado', type: 'status',
+            render: (payment) => {
+                const reversed = payment.status === 'REVERSED';
+                return (
+                    <span>
+                        <Badge tone={reversed ? 'danger' : 'success'} dot>{reversed ? 'Revertido' : 'Activo'}</Badge>
+                        {reversed && (
+                            <span className={styles.muted}>
+                                {' '}{payment.reversalReason || 'Motivo no disponible'}
+                                {payment.reversedAt ? ` · ${formatPaymentDate(payment.reversedAt)}` : ''}
+                            </span>
+                        )}
+                    </span>
+                );
             },
         },
-        { key: 'customer', header: 'Cliente', width: '1.4fr', hideBelow: 'md', render: (invoice) => invoice.customerName || 'Cliente General' },
-        { key: 'waiterName', header: 'Mesero', width: '1.2fr', hideBelow: 'lg' },
-        { key: 'paymentMethod', header: 'Método de Pago', width: '1.1fr', hideBelow: 'lg', render: (invoice) => <Badge>{invoice.paymentMethod}</Badge> },
-        { key: 'total', header: `Total (${symbol})`, width: '1fr', type: 'money' },
+        ...(mayReversePayments ? [{
+            key: 'actions', header: '', width: '64px', type: 'actions' as const,
+            render: (payment: Payment) => payment.status === 'REVERSED' ? null : (
+                <IconButton
+                    size="sm"
+                    icon={RotateCcw}
+                    tone="danger"
+                    tooltip="Revertir pago"
+                    label={`Revertir pago #${payment.id}`}
+                    onClick={() => beginReversal(payment.id)}
+                    disabled={reversingPaymentId !== null}
+                />
+            ),
+        }] : []),
+    ];
+
+    const columns: Column<Invoice>[] = [
+        { key: 'invoiceNumber', header: 'Número' },
         {
-            key: 'fiscalStatus', header: 'Estado fiscal', width: '1.4fr',
+            key: 'date', header: 'Fecha', type: 'date',
+            render: (invoice) => {
+                const d = new Date(invoice.date);
+                return `${d.toLocaleDateString('es-NI')} ${d.toLocaleTimeString('es-NI', { hour: '2-digit', minute: '2-digit' })}`;
+            },
+        },
+        {
+            key: 'customer', header: 'Cliente', hideBelow: 'md',
+            render: (invoice) => invoice.kind === 'SPLIT'
+                ? (
+                    <span>
+                        {invoice.customerName || 'Cliente General'}
+                        {invoice.payerName && invoice.payerName !== invoice.customerName && (
+                            <span className={styles.muted}> · {/^comensal/i.test(invoice.payerName) ? invoice.payerName : `Comensal ${invoice.payerName}`}</span>
+                        )}
+                    </span>
+                )
+                : invoice.customerName || 'Cliente General',
+        },
+        { key: 'waiterName', header: 'Mesero', hideBelow: 'lg' },
+        { key: 'paymentMethod', header: 'Método de Pago', type: 'status', hideBelow: 'lg', render: (invoice) => <Badge>{invoice.paymentMethod}</Badge> },
+        { key: 'total', header: `Total (${symbol})`, type: 'money' },
+        {
+            key: 'fiscalStatus', header: 'Estado fiscal', type: 'status',
             render: (invoice) => (
                 <Badge tone={invoice.fiscalStatus === 'ISSUED' ? 'success' : invoice.fiscalStatus === 'CANCELLED' ? 'neutral' : 'warning'} dot>
                     {fiscalLabel(invoice)}
@@ -437,37 +591,41 @@ export default function InvoiceHistory() {
             ),
         },
         {
-            key: 'actions', header: 'Acciones', width: '3fr', type: 'actions',
-            render: (invoice) => (
+            key: 'actions', header: 'Acciones', width: '248px', type: 'actions',
+            render: (invoice) => invoice.kind === 'SPLIT' ? (
                 <span className={styles.rowActions}>
-                    <Button size="sm" icon={Download} onClick={() => void downloadPdf(invoice.id, invoice.invoiceNumber)}>
-                        PDF
-                    </Button>
-                    <Button variant="ghost" size="sm" icon={CreditCard} onClick={() => void openPaymentHistory(invoice)}>
-                        Pagos
-                    </Button>
+                    <IconButton size="sm" icon={Download} tooltip="Descargar PDF" label={`Descargar PDF de ${invoice.invoiceNumber}`} onClick={() => void downloadPdf(invoice)} />
+                    <IconButton size="sm" icon={Printer} tooltip="Imprimir ticket" label={`Imprimir ticket de ${invoice.invoiceNumber}`} onClick={() => void printTicket(invoice)} />
+                    {invoice.fiscalStatus === 'ISSUED' && mayEditInvoice && (
+                        <IconButton size="sm" icon={Pencil} tooltip="Editar datos de factura" label={`Editar datos de factura ${invoice.invoiceNumber}`} onClick={() => openDetailsEditor(invoice)} />
+                    )}
+                    <IconButton size="sm" icon={CreditCard} tooltip="Pagos" label={`Pagos de ${invoice.invoiceNumber}`} onClick={() => void openPaymentHistory(invoice)} />
+                    {invoice.fiscalStatus === 'ISSUED' && mayCancelInvoice && (
+                        <IconButton size="sm" icon={Ban} tone="danger" tooltip="Anular factura del comensal" label={`Anular factura ${invoice.invoiceNumber}`} onClick={() => { setSplitCancelInvoice(invoice); setSplitCancelReason(''); }} />
+                    )}
+                </span>
+            ) : (
+                <span className={styles.rowActions}>
+                    <IconButton size="sm" icon={Download} tooltip="Descargar PDF" label={`Descargar PDF de ${invoice.invoiceNumber}`} onClick={() => void downloadPdf(invoice)} />
+                    <IconButton size="sm" icon={Printer} tooltip="Imprimir ticket" label={`Imprimir ticket de ${invoice.invoiceNumber}`} onClick={() => void printTicket(invoice)} />
+                    {invoice.fiscalStatus === 'ISSUED' && mayEditInvoice && (
+                        <IconButton size="sm" icon={Pencil} tooltip="Editar datos de factura" label={`Editar datos de factura ${invoice.invoiceNumber}`} onClick={() => openDetailsEditor(invoice)} />
+                    )}
+                    <IconButton size="sm" icon={CreditCard} tooltip="Pagos" label={`Pagos de ${invoice.invoiceNumber}`} onClick={() => void openPaymentHistory(invoice)} />
                     {invoice.fiscalStatus === 'ISSUED' && invoice.status === 'UNPAID'
                         && invoice.orderStatus !== 'DELIVERED' && mayCancelInvoice && (
-                        <Button variant="danger" size="sm" icon={RotateCcw} onClick={() => void openFiscalAction(invoice, 'CANCEL')}>
-                            Anular factura
-                        </Button>
+                        <IconButton size="sm" icon={Ban} tone="danger" tooltip="Anular" label={`Anular factura ${invoice.invoiceNumber}`} onClick={() => void openFiscalAction(invoice, 'CANCEL')} />
                     )}
                     {['ISSUED', 'PARTIALLY_CREDITED'].includes(invoice.fiscalStatus)
                         && ['PAID', 'PARTIAL'].includes(invoice.status)
                         && invoice.orderStatus === 'DELIVERED' && mayIssueCreditNote && (
-                        <Button variant="danger" size="sm" icon={RotateCcw} onClick={() => void openFiscalAction(invoice, 'CREDIT_NOTE')}>
-                            {invoice.fiscalStatus === 'PARTIALLY_CREDITED' ? 'Otra nota' : 'Nota de crédito'}
-                        </Button>
+                        <IconButton size="sm" icon={FileMinus} tone="danger" tooltip={invoice.fiscalStatus === 'PARTIALLY_CREDITED' ? 'Otra nota de crédito' : 'Nota de crédito'} label={`${invoice.fiscalStatus === 'PARTIALLY_CREDITED' ? 'Otra nota de crédito' : 'Nota de crédito'} de ${invoice.invoiceNumber}`} onClick={() => void openFiscalAction(invoice, 'CREDIT_NOTE')} />
                     )}
                     {['PARTIALLY_CREDITED', 'CREDITED'].includes(invoice.fiscalStatus) && (
-                        <Button size="sm" icon={Download} onClick={() => void downloadCounterDocument(invoice, 'CREDIT_NOTE')}>
-                            Nota de crédito
-                        </Button>
+                        <IconButton size="sm" icon={Download} tooltip="Descargar nota" label={`Descargar nota de crédito de ${invoice.invoiceNumber}`} onClick={() => void downloadCounterDocument(invoice, 'CREDIT_NOTE')} />
                     )}
                     {invoice.fiscalStatus === 'CANCELLED' && (
-                        <Button size="sm" icon={Download} onClick={() => void downloadCounterDocument(invoice, 'CANCEL')}>
-                            Constancia
-                        </Button>
+                        <IconButton size="sm" icon={Download} tooltip="Descargar constancia" label={`Descargar constancia de ${invoice.invoiceNumber}`} onClick={() => void downloadCounterDocument(invoice, 'CANCEL')} />
                     )}
                 </span>
             ),
@@ -481,6 +639,7 @@ export default function InvoiceHistory() {
         { value: 'all', label: 'Todas' },
     ];
 
+    const reversalPayment = payments.find((payment) => payment.id === reversalPaymentId) ?? null;
     const nonCashFiscalPayments = payments.filter((payment) => payment.paymentMethod?.type !== 'CASH');
     const fiscalDirty = fiscalReason.trim() !== '' || Object.values(externalRefundReferences).some((v) => v.trim() !== '')
         || Object.values(creditQuantities).some((v) => v > 0);
@@ -493,7 +652,7 @@ export default function InvoiceHistory() {
                     ? undefined
                     : (
                         <>
-                            {totalInvoices} facturas
+                            {formatNumber(totalInvoices, 0)} facturas
                             {aggregateAmount !== null && (
                                 <> • Total del período: <span className={styles.nowrap}>{formatMoney(aggregateAmount, symbol)}</span></>
                             )}
@@ -504,50 +663,35 @@ export default function InvoiceHistory() {
                     )}
             />
 
-            {error && (
-                <div className={styles.alert} role="alert">
-                    <span className={styles.inline}>
-                        {error}
-                        <Button size="sm" onClick={() => void loadInvoices()}>Reintentar</Button>
-                    </span>
-                </div>
-            )}
+            <Tabs
+                ariaLabel="Período de facturas"
+                active={dateFilter}
+                onChange={(id) => setDateFilter(id)}
+                tabs={DATE_FILTERS.map((f) => ({ id: f.value, label: f.label }))}
+            />
+
+            <TableToolbar>
+                <Input
+                    type="search"
+                    aria-label="Buscar facturas por número, cliente o NIT"
+                    placeholder="Buscar por número, cliente o NIT..."
+                    value={searchTerm}
+                    onChange={(e) => setSearchTerm(e.target.value)}
+                />
+            </TableToolbar>
 
             <DataTable
                 ariaLabel="Facturas"
                 columns={columns}
                 rows={filteredInvoices}
-                rowKey={(invoice) => invoice.id}
+                rowKey={invoiceRowKey}
                 loading={loading}
                 resetKey={`${dateFilter}|${debouncedSearch}`}
                 pagination={{ mode: 'server', page, pageSize: PAGE_SIZE, total: totalInvoices, onChange: (nextPage) => setPage(nextPage) }}
                 pageSizeOptions={[PAGE_SIZE]}
-                empty={error
-                    ? 'No disponible: las facturas no se pudieron cargar.'
-                    : 'No se encontraron facturas pagadas en el período seleccionado. Prueba ampliar el filtro a «Este Mes» o «Todas».'}
-                toolbar={(
-                    <TableToolbar>
-                        <div className={styles.filters}>
-                            <SegmentedControl
-                                ariaLabel="Período"
-                                options={DATE_FILTERS}
-                                value={dateFilter}
-                                onChange={setDateFilter}
-                            />
-                            <div className={`${styles.filterField} ${styles.search}`}>
-                                <label htmlFor="invoice-search">Buscar</label>
-                                <Input
-                                    id="invoice-search"
-                                    type="search"
-                                    aria-label="Buscar facturas por número, cliente o NIT"
-                                    placeholder="Buscar por número, cliente o NIT..."
-                                    value={searchTerm}
-                                    onChange={(e) => setSearchTerm(e.target.value)}
-                                />
-                            </div>
-                        </div>
-                    </TableToolbar>
-                )}
+                error={error}
+                onRetry={() => void loadInvoices()}
+                empty="No se encontraron facturas pagadas en el período seleccionado. Prueba ampliar el filtro a «Este Mes» o «Todas»."
             />
 
             <FullScreenModal
@@ -556,121 +700,57 @@ export default function InvoiceHistory() {
                 title={`Pagos de ${selectedInvoice?.invoiceNumber || ''}`}
                 subtitle="Historial financiero inmutable de la orden. Los pagos revertidos permanecen visibles para auditoría."
                 footer={(
-                    <Button onClick={closePaymentHistory} disabled={reversingPaymentId !== null}>
+                    <Button variant="ghost" onClick={closePaymentHistory} disabled={reversingPaymentId !== null}>
                         Cerrar
                     </Button>
                 )}
             >
                 {paymentsLoading ? (
-                    <p role="status">Cargando pagos...</p>
-                ) : payments.length === 0 ? (
-                    <p className={styles.muted}>Sin pagos registrados. Esta factura no tiene movimientos de pago disponibles.</p>
+                    <p className={styles.muted} role="status">Cargando pagos...</p>
                 ) : (
-                    <div>
-                        {payments.map(payment => {
-                            const reversed = payment.status === 'REVERSED';
-                            const editingReversal = reversalPaymentId === payment.id;
-                            const paymentDate = payment.createdAt ? new Date(payment.createdAt) : null;
-                            const reversedDate = payment.reversedAt ? new Date(payment.reversedAt) : null;
-
-                            return (
-                                <article className={`${styles.paymentCard} ${reversed ? styles.reversed : ''}`} key={payment.id}>
-                                    <div className={styles.summaryRow}>
-                                        <strong>Pago #{payment.id}</strong>
-                                        <Badge tone={reversed ? 'danger' : 'success'} dot>{reversed ? 'Revertido' : 'Activo'}</Badge>
-                                    </div>
-                                    <dl className={styles.details}>
-                                        <div>
-                                            <dt>Método</dt>
-                                            <dd>{payment.paymentMethod?.name || 'No disponible'}</dd>
-                                        </div>
-                                        <div>
-                                            <dt>Monto</dt>
-                                            <dd className={styles.num}>{formatMoney(Number(payment.amount), symbol)}</dd>
-                                        </div>
-                                        <div>
-                                            <dt>Pagador</dt>
-                                            <dd>{payment.payerName || 'No indicado'}</dd>
-                                        </div>
-                                        <div>
-                                            <dt>Referencia</dt>
-                                            <dd>{payment.reference || 'Sin referencia'}</dd>
-                                        </div>
-                                        <div>
-                                            <dt>Fecha</dt>
-                                            <dd>
-                                                {paymentDate && !Number.isNaN(paymentDate.getTime())
-                                                    ? paymentDate.toLocaleString('es-NI')
-                                                    : 'No disponible'}
-                                            </dd>
-                                        </div>
-                                    </dl>
-
-                                    {reversed && (
-                                        <p className={styles.muted}>
-                                            <strong>Motivo:</strong> {payment.reversalReason || 'No disponible'}
-                                            {reversedDate && !Number.isNaN(reversedDate.getTime()) && (
-                                                <span> · Revertido el {reversedDate.toLocaleString('es-NI')}</span>
-                                            )}
-                                        </p>
-                                    )}
-
-                                    {!reversed && mayReversePayments && !editingReversal && (
-                                        <div>
-                                            <Button
-                                                variant="danger"
-                                                size="sm"
-                                                icon={RotateCcw}
-                                                onClick={() => beginReversal(payment.id)}
-                                                disabled={reversingPaymentId !== null}
-                                            >
-                                                Revertir pago
-                                            </Button>
-                                        </div>
-                                    )}
-
-                                    {!reversed && mayReversePayments && editingReversal && (
-                                        <div className={styles.stack}>
-                                            <Field label="Motivo del reverso" htmlFor={`payment-reversal-reason-${payment.id}`} required>
-                                                <Textarea
-                                                    id={`payment-reversal-reason-${payment.id}`}
-                                                    value={reversalReason}
-                                                    onChange={event => setReversalReason(event.target.value)}
-                                                    placeholder="Ej.: cobro duplicado o medio de pago incorrecto"
-                                                    maxLength={500}
-                                                    disabled={reversingPaymentId !== null}
-                                                    autoFocus
-                                                />
-                                            </Field>
-                                            <div className={styles.inline}>
-                                                <Button
-                                                    variant="ghost"
-                                                    size="sm"
-                                                    onClick={() => {
-                                                        setReversalPaymentId(null);
-                                                        setReversalReason('');
-                                                    }}
-                                                    disabled={reversingPaymentId !== null}
-                                                >
-                                                    Cancelar
-                                                </Button>
-                                                <Button
-                                                    variant="danger"
-                                                    size="sm"
-                                                    icon={RotateCcw}
-                                                    onClick={() => void reversePayment(payment)}
-                                                    disabled={!reversalReason.trim() || reversingPaymentId !== null}
-                                                >
-                                                    {reversingPaymentId === payment.id ? 'Revirtiendo...' : 'Continuar'}
-                                                </Button>
-                                            </div>
-                                        </div>
-                                    )}
-                                </article>
-                            );
-                        })}
-                    </div>
+                    <DataTable
+                        ariaLabel="Pagos de la factura"
+                        columns={paymentColumns}
+                        rows={payments}
+                        rowKey={(payment) => payment.id}
+                        empty="Sin pagos registrados. Esta factura no tiene movimientos de pago disponibles."
+                    />
                 )}
+            </FullScreenModal>
+
+            <FullScreenModal
+                isOpen={reversalPayment !== null}
+                size="compact"
+                onClose={() => { if (reversingPaymentId === null) { setReversalPaymentId(null); setReversalReason(''); } }}
+                title={`Revertir pago #${reversalPayment?.id ?? ''}`}
+                subtitle="La factura emitida se conserva; el pago queda visible para auditoría."
+                dirty={reversalReason.trim() !== '' && reversingPaymentId === null}
+                footer={({ requestClose }) => (
+                    <>
+                        <Button variant="ghost" onClick={requestClose} disabled={reversingPaymentId !== null}>Cancelar</Button>
+                        <Button
+                            variant="danger"
+                            icon={RotateCcw}
+                            onClick={() => reversalPayment && void reversePayment(reversalPayment)}
+                            loading={reversingPaymentId !== null}
+                            disabled={!reversalReason.trim() || reversingPaymentId !== null}
+                        >
+                            {reversingPaymentId !== null ? 'Revirtiendo...' : 'Continuar'}
+                        </Button>
+                    </>
+                )}
+            >
+                <Field label="Motivo del reverso" htmlFor="payment-reversal-reason" required>
+                    <Textarea
+                        id="payment-reversal-reason"
+                        value={reversalReason}
+                        onChange={event => setReversalReason(event.target.value)}
+                        placeholder="Ej.: cobro duplicado o medio de pago incorrecto"
+                        maxLength={500}
+                        disabled={reversingPaymentId !== null}
+                        autoFocus
+                    />
+                </Field>
             </FullScreenModal>
 
             <FullScreenModal
@@ -685,7 +765,7 @@ export default function InvoiceHistory() {
                 dirty={fiscalDirty && !fiscalProcessing}
                 footer={({ requestClose }) => (
                     <>
-                        <Button onClick={requestClose} disabled={fiscalProcessing}>Volver</Button>
+                        <Button variant="ghost" onClick={requestClose} disabled={fiscalProcessing}>Cancelar</Button>
                         <Button variant="danger" onClick={() => void submitFiscalAction()} loading={fiscalProcessing} disabled={fiscalProcessing || paymentsLoading}>
                             {fiscalProcessing ? 'Procesando…' : fiscalAction === 'CANCEL' ? 'Confirmar anulación' : 'Emitir nota de crédito'}
                         </Button>
@@ -693,7 +773,7 @@ export default function InvoiceHistory() {
                 )}
             >
                 {paymentsLoading ? (
-                    <p role="status">Validando contraflujo...</p>
+                    <p className={styles.muted} role="status">Validando contraflujo...</p>
                 ) : (
                     <div className={styles.stack}>
                         <FormSection step={1} title="Motivo">
@@ -809,6 +889,48 @@ export default function InvoiceHistory() {
                         )}
                     </div>
                 )}
+            </FullScreenModal>
+
+            <InvoiceDetailsModal
+                target={detailsTarget}
+                onClose={() => setDetailsTarget(null)}
+                onSaved={() => void loadInvoices(false)}
+            />
+
+            <FullScreenModal
+                isOpen={splitCancelInvoice !== null}
+                size="compact"
+                onClose={closeSplitCancel}
+                title={`Anular factura ${splitCancelInvoice?.invoiceNumber || ''}`}
+                subtitle={`${/^comensal/i.test(splitCancelInvoice?.payerName || '') ? '' : 'Comensal '}${splitCancelInvoice?.payerName || ''}. Sólo se anula esta factura; las demás de la orden siguen vigentes.`}
+                dirty={splitCancelReason.trim() !== '' && !splitCancelling}
+                footer={({ requestClose }) => (
+                    <>
+                        <Button variant="ghost" onClick={requestClose} disabled={splitCancelling}>Cancelar</Button>
+                        <Button
+                            variant="danger"
+                            icon={Ban}
+                            onClick={() => void submitSplitCancel()}
+                            loading={splitCancelling}
+                            disabled={splitCancelling || splitCancelReason.trim().length < 5}
+                        >
+                            {splitCancelling ? 'Anulando…' : 'Confirmar anulación'}
+                        </Button>
+                    </>
+                )}
+            >
+                <Field label="Motivo de la anulación" htmlFor="split-cancel-reason" required hint="Mínimo 5 caracteres.">
+                    <Textarea
+                        id="split-cancel-reason"
+                        value={splitCancelReason}
+                        onChange={(event) => setSplitCancelReason(event.target.value)}
+                        minLength={5}
+                        maxLength={500}
+                        disabled={splitCancelling}
+                        placeholder="Describe el hecho que origina la anulación"
+                        autoFocus
+                    />
+                </Field>
             </FullScreenModal>
         </PageContent>
     );

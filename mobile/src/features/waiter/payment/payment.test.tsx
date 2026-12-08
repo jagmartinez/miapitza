@@ -43,6 +43,7 @@ function makeApi(over: Partial<Record<keyof PaymentApi, unknown>> = {}) {
             ],
         }),
         splitByAmount: vi.fn().mockResolvedValue({ valid: true, splits: [] }),
+        getSplitPlan: vi.fn().mockResolvedValue(null),
         ...over,
     } as unknown as { [K in keyof PaymentApi]: PaymentApi[K] & ReturnType<typeof vi.fn> };
 }

@@ -9,6 +9,12 @@ import type {
     HrScheduleEnvelope,
     HrScheduleFilters,
     HrSchedulePublishPayload,
+    HrScheduleRoster,
+    HrScheduleRosterFilters,
+    HrScheduleShiftMutationPayload,
+    HrScheduleShiftMutationResult,
+    HrScheduleUserPage,
+    HrScheduleUserSearchFilters,
     HrScheduleUpdatePayload,
     HrShiftTemplate,
     HrShiftTemplateCreatePayload,
@@ -136,7 +142,76 @@ export function scheduleParams(filters: HrScheduleFilters): Record<string, strin
     };
 }
 
+export function rosterParams(filters: HrScheduleRosterFilters): Record<string, string | number> {
+    const q = filters.q?.trim();
+    return {
+        weekStart: filters.weekStart,
+        ...(filters.branchId ? { branchId: filters.branchId } : {}),
+        ...(filters.jobPositionId ? { jobPositionId: filters.jobPositionId } : {}),
+        ...(q ? { q } : {}),
+        ...(filters.page ? { page: filters.page } : {}),
+        ...(filters.pageSize ? { pageSize: filters.pageSize } : {}),
+    };
+}
+
+function normalizeRoster(value: unknown): HrScheduleRoster {
+    if (!value || typeof value !== 'object') throw contractError('el roster de horarios');
+    const raw = value as Record<string, unknown>;
+    const total = Number(raw.total);
+    const page = Number(raw.page);
+    const pageSize = Number(raw.pageSize);
+    if (!Number.isInteger(total) || !Number.isInteger(page) || !Number.isInteger(pageSize)) {
+        throw contractError('el roster de horarios');
+    }
+    const dayCounts = raw.dayCounts && typeof raw.dayCounts === 'object' ? raw.dayCounts as Record<string, number> : {};
+    return {
+        users: requiredArray(raw.users, 'los colaboradores del roster') as HrScheduleRoster['users'],
+        total,
+        page,
+        pageSize,
+        primaryScheduleId: Number.isInteger(raw.primaryScheduleId) ? raw.primaryScheduleId as number : null,
+        schedules: requiredArray(raw.schedules, 'los horarios del roster').map(normalizeScheduleRecord),
+        dayCounts,
+        hasAnyShifts: raw.hasAnyShifts === true,
+        ...(Array.isArray(raw.legend) ? { legend: raw.legend as HrScheduleRoster['legend'] } : {}),
+        conflicts: asArray<HrScheduleConflict>(raw.conflicts),
+    };
+}
+
+function normalizeShiftMutation(value: unknown): HrScheduleShiftMutationResult {
+    if (!value || typeof value !== 'object') throw contractError('el resultado del turno');
+    const raw = value as Record<string, unknown>;
+    if (!Number.isInteger(raw.scheduleId) || !Number.isInteger(raw.revision)) throw contractError('el resultado del turno');
+    return {
+        scheduleId: raw.scheduleId as number,
+        revision: raw.revision as number,
+        ...(raw.shift ? { shift: normalizeShift(raw.shift) } : {}),
+        ...(Number.isInteger(raw.shiftId) ? { shiftId: raw.shiftId as number } : {}),
+    };
+}
+
 export const scheduleClient = {
+    /** Paged roster for the planner: employees of the page and only their shifts. */
+    async getScheduleRoster(filters: HrScheduleRosterFilters): Promise<HrScheduleRoster> {
+        const response = await api.get(`${HR_BASE}/schedules/roster`, { params: rosterParams(filters) });
+        return { ...normalizeRoster(unwrap(response.data)), fromCache: responseFromCache(response) };
+    },
+
+    async addScheduleShift(scheduleId: number, payload: HrScheduleShiftMutationPayload): Promise<HrScheduleShiftMutationResult> {
+        const response = await api.post(`${HR_BASE}/schedules/${scheduleId}/shifts/add`, payload);
+        return normalizeShiftMutation(unwrap(response.data));
+    },
+
+    async updateScheduleShift(scheduleId: number, shiftId: number, payload: HrScheduleShiftMutationPayload): Promise<HrScheduleShiftMutationResult> {
+        const response = await api.put(`${HR_BASE}/schedules/${scheduleId}/shifts/${shiftId}`, payload);
+        return normalizeShiftMutation(unwrap(response.data));
+    },
+
+    async deleteScheduleShift(scheduleId: number, shiftId: number, expectedRevision: number): Promise<HrScheduleShiftMutationResult> {
+        const response = await api.delete(`${HR_BASE}/schedules/${scheduleId}/shifts/${shiftId}`, { params: { expectedRevision } });
+        return normalizeShiftMutation(unwrap(response.data));
+    },
+
     async getSchedules(filters: HrScheduleFilters): Promise<HrScheduleCollection> {
         const response = await api.get(`${HR_BASE}/schedules`, { params: scheduleParams(filters) });
         return { ...normalizeCollection(unwrap(response.data)), fromCache: responseFromCache(response) };
@@ -180,8 +255,11 @@ export const scheduleClient = {
         return { ...normalizeCollection(unwrap(response.data)), fromCache: responseFromCache(response) };
     },
 
-    async getScheduleLookups(weekStart: string): Promise<HrScheduleLookups> {
-        const response = await api.get(`${HR_BASE}/schedules/lookups`, { params: { weekStart } });
+    /** `includeUsers: false` skips the (potentially huge) user list; branches/positions only. */
+    async getScheduleLookups(weekStart: string, options: { includeUsers?: boolean } = {}): Promise<HrScheduleLookups> {
+        const response = await api.get(`${HR_BASE}/schedules/lookups`, {
+            params: { weekStart, ...(options.includeUsers === false ? { includeUsers: false } : {}) },
+        });
         const value = unwrap<unknown>(response.data);
         if (!value || typeof value !== 'object') throw contractError('los catálogos de horarios');
         const raw = value as Record<string, unknown>;
@@ -189,6 +267,32 @@ export const scheduleClient = {
             positions: requiredArray(raw.positions, 'los puestos') as HrScheduleLookups['positions'],
             branches: requiredArray(raw.branches, 'las sucursales') as HrScheduleLookups['branches'],
             users: requiredArray(raw.users, 'los trabajadores') as HrScheduleLookups['users'],
+        };
+    },
+
+    /** Server-side search of schedulable employees for the shift form (opt-in page/pageSize). */
+    async searchScheduleUsers(filters: HrScheduleUserSearchFilters): Promise<HrScheduleUserPage> {
+        const q = filters.q?.trim();
+        const response = await api.get(`${HR_BASE}/schedules/lookups/users`, {
+            params: {
+                weekStart: filters.weekStart,
+                ...(q ? { q } : {}),
+                ...(filters.branchId ? { branchId: filters.branchId } : {}),
+                ...(filters.jobPositionId ? { jobPositionId: filters.jobPositionId } : {}),
+                ...(filters.page ? { page: filters.page } : {}),
+                ...(filters.pageSize ? { pageSize: filters.pageSize } : {}),
+            },
+        });
+        const value = unwrap<unknown>(response.data);
+        if (!value || typeof value !== 'object') throw contractError('los colaboradores');
+        const raw = value as Record<string, unknown>;
+        const total = Number(raw.total);
+        if (!Number.isInteger(total)) throw contractError('los colaboradores');
+        return {
+            users: requiredArray(raw.users, 'los colaboradores') as HrScheduleUserPage['users'],
+            total,
+            page: Number(raw.page) || 1,
+            pageSize: Number(raw.pageSize) || total,
         };
     },
 

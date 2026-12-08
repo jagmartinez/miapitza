@@ -51,6 +51,8 @@ export const addOrderItem: ValidationSchema = {
     body: {
         menuItemId: { type: 'number', required: true, min: 1 },
         quantity: { type: 'number', required: true, min: 1, integer: true },
+        // Cuentas por silla: ausente o null = de la mesa.
+        seat: { type: 'number', min: 1, max: 50, integer: true },
     },
 };
 
@@ -59,6 +61,18 @@ export const updateOrderItem: ValidationSchema = {
     body: {
         quantity: { type: 'number', min: 1, max: 999, integer: true },
         notes: { type: 'string', max: 200 },
+    },
+};
+
+export const setOrderItemsSeat: ValidationSchema = {
+    params: { id: { type: 'number', required: true, min: 1 } },
+    body: {
+        itemIds: {
+            type: 'array', required: true, min: 1, max: 200,
+            items: { type: 'number', required: true, min: 1, integer: true },
+        },
+        // null = de la mesa; el servicio valida el rango con el mismo mensaje.
+        seat: { type: 'number', min: 1, max: 50, integer: true },
     },
 };
 
@@ -263,7 +277,43 @@ export const createPayment: ValidationSchema = {
         paymentMethodId: { type: 'number', required: true, min: 1, integer: true },
         reference: { type: 'string', max: 191 },
         payerName: { type: 'string', max: 191 },
+        invoiceOptions: {
+            type: 'object',
+            properties: {
+                customerName: { type: 'string', max: 191 },
+                customerTaxId: { type: 'string', max: 100 },
+                customerTaxIdType: { type: 'string', max: 50 },
+                displayMode: { type: 'string', enum: ['DETAILED', 'SUMMARY'] },
+            },
+        },
     },
+};
+
+// ── Invoice header amendments (order and per-diner invoices) ──
+const invoiceDetailsBody: ValidationSchema['body'] = {
+    customerName: { type: 'string', max: 191 },
+    customerTaxId: { type: 'string', max: 100 },
+    customerTaxIdType: { type: 'string', max: 50 },
+    displayMode: { type: 'string', enum: ['DETAILED', 'SUMMARY'] },
+};
+
+export const amendInvoiceDetails: ValidationSchema = {
+    params: { id: { type: 'number', required: true, min: 1, integer: true } },
+    body: invoiceDetailsBody,
+};
+
+export const splitInvoiceParam: ValidationSchema = {
+    params: { splitInvoiceId: { type: 'number', required: true, min: 1, integer: true } },
+};
+
+export const amendSplitInvoiceDetails: ValidationSchema = {
+    params: { splitInvoiceId: { type: 'number', required: true, min: 1, integer: true } },
+    body: invoiceDetailsBody,
+};
+
+export const cancelSplitInvoice: ValidationSchema = {
+    params: { splitInvoiceId: { type: 'number', required: true, min: 1, integer: true } },
+    body: { reason: { type: 'string', required: true, min: 5, max: 500 } },
 };
 
 export const updateTableLayout: ValidationSchema = {
@@ -697,6 +747,40 @@ export const splitByItems: ValidationSchema = {
     },
 };
 
+export const saveSplitPlan: ValidationSchema = {
+    params: { id: { type: 'number', required: true, min: 1, integer: true } },
+    body: {
+        strategy: { type: 'string', required: true, enum: ['evenly', 'by-items', 'by-amount'] },
+        payers: {
+            type: 'array',
+            required: true,
+            min: 2,
+            max: 50,
+            items: {
+                type: 'object',
+                properties: {
+                    payerName: { type: 'string', required: true, min: 1, max: 191 },
+                    amount: { type: 'number', required: true, min: 0.01 },
+                    customerName: { type: 'string', max: 191 },
+                    customerTaxId: { type: 'string', max: 100 },
+                    customerTaxIdType: { type: 'string', max: 50 },
+                    displayMode: { type: 'string', enum: ['DETAILED', 'SUMMARY'] },
+                    units: {
+                        type: 'array',
+                        items: {
+                            type: 'object',
+                            properties: {
+                                orderItemId: { type: 'number', required: true, min: 1, integer: true },
+                                quantity: { type: 'number', required: true, min: 1, integer: true },
+                            },
+                        },
+                    },
+                },
+            },
+        },
+    },
+};
+
 // ── Promotions ──
 export const createPromotion: ValidationSchema = {
     body: {
@@ -933,6 +1017,8 @@ export const settingsHistory: ValidationSchema = {
         section: { type: 'string', max: 50 },
         key: { type: 'string', max: 100 },
         limit: { type: 'number', integer: true, min: 1, max: 200 },
+        page: { type: 'number', integer: true, min: 1 },
+        pageSize: { type: 'number', integer: true, min: 1, max: 200 },
     },
 };
 

@@ -5,6 +5,8 @@ import { ReadyCard } from './ReadyCard';
 import { TicketList, type ListRow } from './TicketList';
 import { EXPANDED_HEIGHT, ROW_HEIGHT, TicketRow } from './TicketRow';
 import { money, sumQuantity, type LineState, type ServerLine } from './orderModel';
+import { SeatBar, SeatSheet } from './SeatPicker';
+import { foreignTable, seatLabel } from './seats';
 import type { QueuedLine } from '../../../data/offlineQueue';
 import type { DraftTicketLine } from './useOrderDraft';
 
@@ -29,6 +31,37 @@ export interface TicketPricing {
     label: string | null;
     /** Company tax rate in percent (settings); used while the order has no tax of its own. */
     companyRate?: number | null;
+}
+
+/** Cuentas por silla on this table: where new products go and changing the seat of a line. */
+export interface TicketSeats {
+    /** Seats of the table (> 1). */
+    count: number;
+    /** Seat the next product goes to; null = the table. */
+    active: number | null;
+    onActive: (seat: number | null) => void;
+    /** Lines can change seat (no invoice or payment on the order yet). */
+    editable: boolean;
+    onDraftSeat: (key: string, seat: number | null) => void;
+    onServerSeat: (line: ServerLine, seat: number | null) => void;
+}
+
+/**
+ * Where the seats of a ticket belong. Apart from `TicketSeats` (absent until the floor plan loads, offline, on a
+ * one-seat table): the labels of lines that already carry a seat must not depend on it.
+ */
+export interface SeatTables {
+    /** Table of the order: tells this table's seats from those that came from another table. Unknown: nothing is foreign. */
+    tableId?: number | null;
+    /** Table id → number ("7") from the floor plan, to name the seats of another table. */
+    tableNumbers?: Map<number, string>;
+}
+
+/** Seat picker open for one line. */
+export interface SeatTarget {
+    name: string;
+    current: number | null;
+    apply: (seat: number | null) => void;
 }
 
 export interface TicketPanelProps {
@@ -63,6 +96,10 @@ export interface TicketPanelProps {
     onDeliver: (itemIds: number[]) => void;
     onSend: () => void;
     onOpenFull: () => void;
+    /** Absent: the order does not use cuentas por silla. */
+    seats?: TicketSeats;
+    /** The order's table and the numbers of the others, for the seat labels. */
+    seatTables?: SeatTables;
 }
 
 const NOT_SYNCED = 'No se pudo sincronizar';
@@ -78,7 +115,7 @@ export function queuedRows(queued: QueuedLine[]): ListRow[] {
                 height: ROW_HEIGHT,
                 node: (
                     <TicketRow
-                        data={{ key: `q:${l.id}`, quantity: l.quantity, name: l.name, sub: [...l.modifierNames, l.notes, l.status === 'failed' ? NOT_SYNCED : ''].filter(Boolean).join(' · '), price: l.unitPrice * l.quantity }}
+                        data={{ key: `q:${l.id}`, quantity: l.quantity, name: l.name, sub: [seatLabel(l.seat), ...l.modifierNames, l.notes, l.status === 'failed' ? NOT_SYNCED : ''].filter(Boolean).join(' · '), price: l.unitPrice * l.quantity }}
                         testId={`queued-${l.id}`}
                         expanded={false}
                         editable={false}
@@ -257,6 +294,48 @@ const SectionCaption = ({ label, count }: { label: string; count: number }) => (
     </h3>
 );
 
+/** Name of another table in a seat label; its number may not be known (no floor plan). */
+export const OTHER_TABLE = 'Otra mesa';
+
+/**
+ * Seat label of a line, as on the web and the printed ticket: a seat that came from another table always carries
+ * it ("7 · Silla 1", or "Otra mesa · Silla 1" while its number is unknown); a seat of this table never does.
+ */
+export function seatLabelFor(line: { seat?: number | null; originTableId?: number | null }, tables?: SeatTables): string | null {
+    if (line.seat == null) return null;
+    const from = foreignTable(line, tables?.tableId);
+    if (from == null) return seatLabel(line.seat);
+    return seatLabel(line.seat, tables?.tableNumbers?.get(from) || OTHER_TABLE);
+}
+
+/**
+ * Rows in seat order (Mesa, Silla 1, 2…) with a caption per seat; untouched while no line has a seat.
+ * Seats that came from another table keep their own groups: this table first, then the others by table id.
+ */
+export function groupBySeat(entries: { seat: number | null; originTableId?: number | null; row: ListRow }[], tables?: SeatTables): ListRow[] {
+    if (!entries.some((e) => e.seat != null)) return entries.map((e) => e.row);
+    const own = tables?.tableId ?? null;
+    // Lines without a seat are the table's, wherever they came from: one "Mesa" group.
+    const foreign = (e: { seat: number | null; originTableId?: number | null }) => (e.seat != null ? foreignTable(e, own) : null);
+    const order = (s: number | null) => (s == null ? 0 : s);
+    const table = (from: number | null) => (from == null ? -1 : from); // this table first, then by table id
+    const sorted = entries
+        .map((e, i) => ({ ...e, i, from: foreign(e) }))
+        .sort((a, b) => table(a.from) - table(b.from) || order(a.seat) - order(b.seat) || a.i - b.i);
+    const out: ListRow[] = [];
+    let last: string | undefined;
+    for (const e of sorted) {
+        const group = `${e.from == null ? '' : `t${e.from}-`}${e.seat ?? 'mesa'}`;
+        if (group !== last) {
+            last = group;
+            const label = e.seat == null ? 'Mesa' : (seatLabelFor(e, tables) ?? `Silla ${e.seat}`);
+            out.push({ key: `h-seat-${group}`, height: 28, node: <h4 className="ticket-seat">{label}</h4> });
+        }
+        out.push(e.row);
+    }
+    return out;
+}
+
 const subOf =(modifiers: string[], notes: string) => [...modifiers, notes].filter(Boolean).join(' · ');
 
 export function TicketPanel(props: TicketPanelProps) {
@@ -264,6 +343,9 @@ export function TicketPanel(props: TicketPanelProps) {
     const queued = props.queued ?? EMPTY_QUEUED;
     const [expanded, setExpanded] = useState<string | null>(null); // one row open at a time
     const [noteFor, setNoteFor] = useState<NoteTarget | null>(null);
+    const [seatFor, setSeatFor] = useState<SeatTarget | null>(null);
+    const { seats, seatTables } = props;
+    const seatEdit = !!seats && seats.editable;
     // Where the list should scroll: an expanded row, or the line just added (a counter, so the same key can repeat).
     const [scrollReq, setScrollReq] = useState<{ key: string | null; n: number }>({ key: null, n: 0 });
     useEffect(() => {
@@ -284,10 +366,13 @@ export function TicketPanel(props: TicketPanelProps) {
         if (drafts.length + unsent.length > 0) {
             out.push({ key: 'h-new', height: 32, node: <SectionCaption label="Nuevo" count={sumQuantity(unsent) + drafts.reduce((n, d) => n + d.quantity, 0)} /> });
         }
+        // New lines, then grouped by seat (Mesa first) once any of them has one.
+        const fresh: { seat: number | null; originTableId?: number | null; row: ListRow }[] = [];
         for (const l of drafts) {
             const key = `d:${l.key}`;
             const open = canEdit && !sending && expanded === key;
-            out.push({
+            const seat = l.seat ?? null;
+            fresh.push({ seat, row: {
                 key,
                 height: open ? EXPANDED_HEIGHT : ROW_HEIGHT,
                 node: (
@@ -307,14 +392,28 @@ export function TicketPanel(props: TicketPanelProps) {
                             setExpanded(null);
                             props.onQuantity(l.key, 0);
                         }}
+                        onSeat={
+                            seatEdit
+                                ? () =>
+                                      setSeatFor({
+                                          name: l.name,
+                                          current: seat,
+                                          apply: (to) => {
+                                              setExpanded(null);
+                                              seats!.onDraftSeat(l.key, to);
+                                          },
+                                      })
+                                : undefined
+                        }
                     />
                 ),
-            });
+            } });
         }
         for (const l of unsent) {
             const key = `s:${l.id}`;
             const open = canEdit && expanded === key;
-            out.push({
+            const seat = l.seat ?? null;
+            fresh.push({ seat, originTableId: l.originTableId ?? null, row: {
                 key,
                 height: open ? EXPANDED_HEIGHT : ROW_HEIGHT,
                 node: (
@@ -334,10 +433,24 @@ export function TicketPanel(props: TicketPanelProps) {
                             setExpanded(null);
                             props.onServerRemove(l);
                         }}
+                        onSeat={
+                            seatEdit
+                                ? () =>
+                                      setSeatFor({
+                                          name: l.name,
+                                          current: seat,
+                                          apply: (to) => {
+                                              setExpanded(null);
+                                              seats!.onServerSeat(l, to);
+                                          },
+                                      })
+                                : undefined
+                        }
                     />
                 ),
-            });
+            } });
         }
+        out.push(...groupBySeat(fresh, seatTables));
         out.push(...queuedRows(queued));
         if (sent.length > 0) {
             const by = (s: LineState) => sumQuantity(sent.filter((l) => l.state === s));
@@ -369,7 +482,7 @@ export function TicketPanel(props: TicketPanelProps) {
         }
         return out;
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [drafts, unsent, sent, queued, expanded, highlightKey, canEdit, sending, busy, props.onOpenFull]);
+    }, [drafts, unsent, sent, queued, expanded, highlightKey, canEdit, sending, busy, props.onOpenFull, seats, seatEdit, seatTables]);
 
     const saveNote = (text: string) => {
         if (!noteFor) return;
@@ -391,6 +504,7 @@ export function TicketPanel(props: TicketPanelProps) {
                     <IconArrowsMaximize size={20} stroke={1.5} aria-hidden />
                 </button>
             </header>
+            {seats && canEdit && seats.count > 1 && <SeatBar count={seats.count} active={seats.active} onSelect={seats.onActive} />}
             {canDeliver && <ReadyCard lines={ready} now={now} busy={busy} onDeliver={props.onDeliver} />}
             {rows.length > 0 ? <TicketList rows={rows} scrollTarget={scrollReq} /> : <p className="muted ticket-empty">Toca un producto para agregarlo.</p>}
             {error && (
@@ -400,6 +514,18 @@ export function TicketPanel(props: TicketPanelProps) {
             )}
             <TicketFooter {...props} />
             {noteFor && <NoteSheet initial={noteFor.initial} onSave={saveNote} onClose={() => setNoteFor(null)} />}
+            {seatFor && seats && (
+                <SeatSheet
+                    name={seatFor.name}
+                    count={Math.max(seats.count, seatFor.current ?? 0)}
+                    current={seatFor.current}
+                    onClose={() => setSeatFor(null)}
+                    onPick={(to) => {
+                        setSeatFor(null);
+                        seatFor.apply(to);
+                    }}
+                />
+            )}
         </section>
     );
 }
