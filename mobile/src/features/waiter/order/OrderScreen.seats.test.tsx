@@ -262,6 +262,8 @@ describe('OrderScreen con cuentas por silla', () => {
             onSynced: vi.fn(() => () => undefined),
         });
         const real = { orderDetail: vi.fn().mockResolvedValue(orderOf([], { id: 777 })) };
+        // one mock for the whole describe: forget earlier calls so each waitFor checks this test's reads
+        beforeEach(() => real.orderDetail.mockClear());
         const checked = async (name: string) => {
             const bar = await screen.findByRole('radiogroup', { name: 'Agregar productos a' });
             await waitFor(() => expect(within(bar).getByRole('radio', { name })).toHaveAttribute('aria-checked', 'true'));

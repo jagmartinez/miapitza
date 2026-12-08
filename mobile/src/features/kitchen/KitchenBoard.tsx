@@ -123,9 +123,9 @@ export function KitchenBoard({ api, realtime, canManage, branchName, connection,
                 setTableNumbers(numbers);
             },
             (cause) => {
-                // No answer (offline) or a 401 (the session is being renewed) can work later; any other answer will not.
+                // Not allowed (403) or not there (404) is final; offline, a 401 (session renewing), 429 or 5xx can work later.
                 const status = (cause as { response?: { status?: number } } | null)?.response?.status;
-                load.state = typeof status === 'number' && status !== 401 ? 'done' : 'idle';
+                load.state = status === 403 || status === 404 ? 'done' : 'idle';
                 load.retryAt = Date.now() + TABLES_RETRY_MS;
             },
         );

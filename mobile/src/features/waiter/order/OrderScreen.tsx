@@ -409,7 +409,7 @@ export function OrderScreen(props: OrderScreenProps) {
     }, [queue, ownerKey, props.orderId]);
     // Floor plan: counts the seats (only with the setting on) and names the tables other seats came from. Those lines
     // exist whatever the setting says now, so one of them is enough to ask for the plan. One request serves both.
-    const hasForeignLine = useMemo(() => serverLines.some((l) => foreignTable(l, seatTableId) != null), [serverLines, seatTableId]);
+    const hasForeignLine = useMemo(() => serverLines.some((l) => l.seat != null && foreignTable(l, seatTableId) != null), [serverLines, seatTableId]);
     const needPlan = (seatsOn && tableId != null) || hasForeignLine;
     const [plan, setPlan] = useState<unknown>(null);
     useEffect(() => {
