@@ -164,6 +164,15 @@ describe('ciclo resistente', () => {
     expect(printed).toEqual([2, 1]);
   });
 
+  it('createdAt inválido se imprime al final', async () => {
+    const printed: number[] = [];
+    const api = makeApi({
+      pending: async () => [{ id: 2, createdAt: 'basura' }, { id: 1, createdAt: '2026-12-08T09:30:00.000Z' }],
+    });
+    await runKitchenPrintCycle({ api, store: memStore(), render, branchId: 1, print: async (b) => { printed.push(b[0]); } });
+    expect(printed).toEqual([1, 2]);
+  });
+
   it('error no-PrinterError conserva la causa', async () => {
     const boom = new Error('boom');
     const api = makeApi({ pending: async () => [{ id: 1, createdAt: '2026-12-08T10:00:00.000Z' }] });

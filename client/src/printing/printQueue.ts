@@ -18,7 +18,17 @@ function sendWithTimeout(
       reject(e);
       return;
     }
-    onUnderlying(p.then(() => undefined, () => undefined));
+    // Tope absoluto (2 × timeout desde el inicio del envío) para que la cola nunca quede colgada.
+    onUnderlying(
+      new Promise<void>((done) => {
+        const cap = setTimeout(done, timeoutMs * 2);
+        const settle = () => {
+          clearTimeout(cap);
+          done();
+        };
+        p.then(settle, settle);
+      }),
+    );
     p.then(
       () => { clearTimeout(timer); resolve(); },
       (e) => { clearTimeout(timer); reject(e); },

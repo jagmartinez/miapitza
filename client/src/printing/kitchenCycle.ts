@@ -67,9 +67,9 @@ export async function runKitchenPrintCycle(deps: KitchenCycleDeps): Promise<Kitc
   try {
     const time = (s: string) => {
       const t = Date.parse(s);
-      return Number.isNaN(t) ? 0 : t;
+      return Number.isNaN(t) ? Number.POSITIVE_INFINITY : t;
     };
-    const pending = [...(await api.pending(branchId))].sort((a, b) => time(a.createdAt) - time(b.createdAt) || a.id - b.id);
+    const pending = [...(await api.pending(branchId))].sort((a, b) => (time(a.createdAt) === time(b.createdAt) ? 0 : time(a.createdAt) < time(b.createdAt) ? -1 : 1) || a.id - b.id);
     for (const job of pending) {
       const claim = await api.claim(job.id, branchId);
       if (!claim.claimed) continue;

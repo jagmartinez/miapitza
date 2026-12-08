@@ -31,6 +31,7 @@ describe('printQueue', () => {
     const assertion = expect(p).rejects.toMatchObject({ kind: 'timeout' });
     await vi.advanceTimersByTimeAsync(15000);
     await assertion;
+    await vi.advanceTimersByTimeAsync(15000); // tope de 30 s
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -48,9 +49,26 @@ describe('printQueue', () => {
     await vi.advanceTimersByTimeAsync(15000);
     await firstAssert;
     expect(send).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(20000);
+    await vi.advanceTimersByTimeAsync(10000);
     expect(send).toHaveBeenCalledTimes(1);
     release();
+    await second;
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('send que nunca termina: siguiente trabajo arranca a los 30 s', async () => {
+    vi.useFakeTimers();
+    const send = vi.fn().mockImplementationOnce(() => new Promise<void>(() => {})).mockResolvedValue(undefined);
+    const q = createPrintQueue({ isSupported: () => true, send });
+    const first = q.run(bytes);
+    const firstAssert = expect(first).rejects.toMatchObject({ kind: 'timeout' });
+    const second = q.run(bytes);
+    await vi.advanceTimersByTimeAsync(15000);
+    await firstAssert;
+    await vi.advanceTimersByTimeAsync(14000);
+    expect(send).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1000);
     await second;
     expect(send).toHaveBeenCalledTimes(2);
     expect(vi.getTimerCount()).toBe(0);
