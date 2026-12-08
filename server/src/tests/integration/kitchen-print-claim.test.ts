@@ -95,7 +95,7 @@ describe('kitchen print claim concurrency (MySQL)', () => {
             data: { companyId, branchId, categoryId: category.id, name: NAME_B, price: 50, type: 'PREPARED' }
         })).id;
 
-        await KitchenPrintService.enableAutoPrint(companyId, branchId, userId);
+        await KitchenPrintService.enableAutoPrint(companyId, branchId, userId, { reset: true });
         // Jobs created from now on are >= kitchen.autoPrintSince.
         await new Promise((r) => setTimeout(r, 20));
     });

@@ -110,12 +110,13 @@ export class OrderController {
         }
     }
 
-    /** POST /orders/kitchen/print-settings/enable { branchId } */
+    /** POST /orders/kitchen/print-settings/enable { branchId, reset? } - reset moves the start to now */
     static async enableKitchenAutoPrint(req: Request, res: Response, next: NextFunction) {
         try {
             const branchId = kitchenPrintBranch(req, req.body?.branchId);
-            const since = await KitchenPrintService.enableAutoPrint(req.user!.companyId, branchId, req.user!.userId);
-            res.json({ success: true, data: { since } });
+            const reset = req.body?.reset === true;
+            const since = await KitchenPrintService.enableAutoPrint(req.user!.companyId, branchId, req.user!.userId, { reset });
+            res.json({ success: true, data: { since, reset } });
         } catch (error) {
             forwardKitchenPrintError(error, next, 'Error al activar la impresión de cocina');
         }

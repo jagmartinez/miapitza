@@ -373,17 +373,28 @@ export class KitchenPrintService {
         return this.readAutoPrintSince(prisma, companyId, branchId);
     }
 
-    /** Sets (or resets) kitchen.autoPrintSince to now; only jobs created from now on print automatically. */
-    static async enableAutoPrint(companyId: number, branchId: number, userId: number): Promise<Date> {
+    /**
+     * Enables auto-print. An existing kitchen.autoPrintSince is kept (no write, no audit) so comandas still
+     * PENDING are not dropped; only opts.reset moves it to now (jobs created before then stop printing).
+     */
+    static async enableAutoPrint(companyId: number, branchId: number, userId: number, opts?: { reset?: boolean }): Promise<Date> {
         const branch = await prisma.branch.findFirst({ where: { id: branchId, companyId }, select: { id: true } });
         if (!branch) throw new Error('Sucursal no encontrada');
         const since = new Date();
         const value = since.toISOString();
+        let kept: Date | null = null;
         await prisma.$transaction(async (tx) => {
             const existing = await tx.branchSettingOverride.findUnique({
                 where: { branchId_name: { branchId, name: KITCHEN_AUTO_PRINT_SINCE_SETTING } },
                 select: { value: true }
             });
+            if (existing && opts?.reset !== true) {
+                const current = new Date(existing.value);
+                if (!Number.isNaN(current.getTime())) {
+                    kept = current;
+                    return;
+                }
+            }
             await tx.branchSettingOverride.upsert({
                 where: { branchId_name: { branchId, name: KITCHEN_AUTO_PRINT_SINCE_SETTING } },
                 update: { value, updatedById: userId },
@@ -400,7 +411,7 @@ export class KitchenPrintService {
                 }
             });
         });
-        return since;
+        return kept ?? since;
     }
 
     /** Ticket of one batch: its live lines (quantity > 0, not voided), same sources as generateKitchenTicket; time = batch sentAt. */

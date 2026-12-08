@@ -535,6 +535,38 @@ describe('KitchenPrintService auto-print setting and helpers', () => {
         expect(upsert.create).toEqual({ companyId: 1, branchId: 3, name: 'kitchen.autoPrintSince', value: since.toISOString(), updatedById: 5 });
     });
 
+    function enableTx(existing: { value: string } | null) {
+        jest.spyOn(prisma.branch, 'findFirst').mockResolvedValue({ id: 3 } as never);
+        const tx = {
+            branchSettingOverride: {
+                findUnique: jest.fn(async () => existing),
+                upsert: jest.fn(async (args: unknown) => args)
+            },
+            settingAudit: { create: jest.fn(async (args: unknown) => args) }
+        };
+        jest.spyOn(prisma, '$transaction').mockImplementation(
+            (async (callback: (db: typeof tx) => unknown) => callback(tx)) as never
+        );
+        return tx;
+    }
+
+    it('enableAutoPrint keeps an existing value without writing or auditing', async () => {
+        const tx = enableTx({ value: SINCE.toISOString() });
+        await expect(KitchenPrintService.enableAutoPrint(1, 3, 5)).resolves.toEqual(SINCE);
+        expect(tx.branchSettingOverride.upsert).not.toHaveBeenCalled();
+        expect(tx.settingAudit.create).not.toHaveBeenCalled();
+    });
+
+    it('enableAutoPrint with reset moves an existing value to now and audits it', async () => {
+        const tx = enableTx({ value: SINCE.toISOString() });
+        const since = await KitchenPrintService.enableAutoPrint(1, 3, 5, { reset: true });
+        expect(since.getTime()).toBeGreaterThan(SINCE.getTime());
+        expect(tx.branchSettingOverride.upsert).toHaveBeenCalledTimes(1);
+        const audit = tx.settingAudit.create.mock.calls[0][0] as { data: Row };
+        expect(audit.data.oldValue).toBe(SINCE.toISOString());
+        expect(audit.data.newValue).toBe(since.toISOString());
+    });
+
     it('enableAutoPrint rejects a branch of another company', async () => {
         jest.spyOn(prisma.branch, 'findFirst').mockResolvedValue(null);
         await expect(KitchenPrintService.enableAutoPrint(1, 99, 5)).rejects.toThrow('Sucursal no encontrada');

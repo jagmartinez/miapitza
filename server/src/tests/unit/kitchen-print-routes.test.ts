@@ -153,8 +153,16 @@ describe('kitchen print routes: responses', () => {
         const since = new Date('2026-12-08T12:00:00Z');
         const enable = jest.spyOn(KitchenPrintService, 'enableAutoPrint').mockResolvedValue(since);
         const { res } = await call(OrderController.enableKitchenAutoPrint, req({ user: ADMIN, body: { branchId: 3 } }));
-        expect(enable).toHaveBeenCalledWith(1, 3, 2);
-        expect(res.json).toHaveBeenCalledWith({ success: true, data: { since } });
+        expect(enable).toHaveBeenCalledWith(1, 3, 2, { reset: false });
+        expect(res.json).toHaveBeenCalledWith({ success: true, data: { since, reset: false } });
+    });
+
+    it('enable with reset:true passes it through and reports the move', async () => {
+        const since = new Date('2026-12-08T12:00:00Z');
+        const enable = jest.spyOn(KitchenPrintService, 'enableAutoPrint').mockResolvedValue(since);
+        const { res } = await call(OrderController.enableKitchenAutoPrint, req({ user: ADMIN, body: { branchId: 3, reset: true } }));
+        expect(enable).toHaveBeenCalledWith(1, 3, 2, { reset: true });
+        expect(res.json).toHaveBeenCalledWith({ success: true, data: { since, reset: true } });
     });
 });
 

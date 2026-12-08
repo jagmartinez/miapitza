@@ -115,7 +115,7 @@ export const kitchenBatchReprint: ValidationSchema = {
 };
 
 export const kitchenAutoPrintEnable: ValidationSchema = {
-    body: { branchId: { type: 'number', min: 1, integer: true } },
+    body: { branchId: { type: 'number', min: 1, integer: true }, reset: { type: 'boolean' } },
 };
 
 export const voidOrderItem: ValidationSchema = {
