@@ -6,6 +6,7 @@ import { ORDER_ALREADY_CANCELLED_MESSAGE, OrderService } from './order.service';
 import { resolveIntegrationUser } from './delivery.service';
 import { encrypt, decrypt, isEncrypted, isLegacyEncryptionCandidate } from '../utils/encryption';
 import { DynamicPricingService } from './dynamic-pricing.service';
+import { KitchenPrintService } from './kitchen-print.service';
 import { externalHttpTimeoutMs, fetchWithTimeout } from '../utils/external-http';
 
 const SECRET_FIELDS = ['clientSecret', 'webhookSecret', 'accessToken', 'refreshToken'] as const;
@@ -381,6 +382,12 @@ export class PedidosYaService {
                             status: 'PENDING',
                             sentAt: acceptedAt,
                         },
+                    });
+                    await KitchenPrintService.createComandaJob(tx, {
+                        companyId,
+                        branchId,
+                        orderId: created.id,
+                        kitchenBatchId: kitchenBatch.id,
                     });
                     await tx.orderItem.updateMany({
                         where: { orderId: created.id, sentAt: acceptedAt },

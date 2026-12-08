@@ -149,6 +149,7 @@ describe('persistent KDS batches', () => {
                 findUnique: jest.fn(async () => created),
             },
             orderItem: { updateMany: jest.fn(async (_args: unknown) => ({ count: 1 })) },
+            kitchenPrintJob: { create: jest.fn(async (_args: unknown) => ({ id: 1 })) },
         };
         jest.spyOn(prisma, '$transaction')
             .mockImplementation((async (callback: (db: typeof tx) => unknown) => callback(tx)) as never);

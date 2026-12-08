@@ -246,6 +246,7 @@ describe('kitchen order state invariants', () => {
                 findFirst: jest.fn(async () => order),
                 update: jest.fn(async (_args: unknown) => ({ ...order, status: 'CANCELLED' }))
             },
+            user: { findUnique: jest.fn(async () => ({ name: 'Admin' })) },
             warehouse: { findFirst: jest.fn(async () => ({ id: 5 })) },
             auditLog: { create: jest.fn(async (_args: unknown) => ({})) }
         };

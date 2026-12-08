@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it, jest } from '@jest/globals';
 import prisma from '../../utils/prisma';
 import { PedidosYaService } from '../../services/pedidosya.service';
 import { OrderService } from '../../services/order.service';
+import { AuditLogService } from '../../services/audit-log.service';
+import { KitchenPrintService } from '../../services/kitchen-print.service';
 
 const originalTimeout = process.env.PEDIDOSYA_HTTP_TIMEOUT_MS;
 
@@ -121,5 +123,63 @@ describe('PedidosYa outbound operational contract', () => {
             where: { id: 22 },
             data: expect.objectContaining({ status: 'FAILED', errorMessage: expect.stringMatching(/sin mapeo/i) })
         }));
+    });
+});
+
+describe('PedidosYa auto-accepted NEW_ORDER kitchen print job', () => {
+    function arrange(autoAcceptOrders: boolean) {
+        jest.spyOn(prisma.pedidosYaWebhookLog, 'create').mockResolvedValue({ id: 30 } as never);
+        jest.spyOn(prisma.pedidosYaWebhookLog, 'update').mockResolvedValue({} as never);
+        jest.spyOn(prisma.pedidosYaOrderSync, 'findFirst').mockResolvedValue(null);
+        jest.spyOn(prisma.pedidosYaConfig, 'findMany').mockResolvedValue([{
+            id: 2, companyId: 1, branchId: 3, active: true, autoAcceptOrders
+        }] as never);
+        jest.spyOn(prisma.branch, 'findFirst').mockResolvedValue({ id: 3 } as never);
+        jest.spyOn(prisma.salesChannelConfig, 'findUnique').mockResolvedValue(null);
+        jest.spyOn(prisma.user, 'findFirst').mockResolvedValue({ id: 7 } as never);
+        jest.spyOn(AuditLogService, 'log').mockResolvedValue(undefined as never);
+        jest.spyOn(
+            PedidosYaService as unknown as { mapOrderItems: (...args: unknown[]) => Promise<unknown> },
+            'mapOrderItems'
+        ).mockResolvedValue({ mapped: [{ menuItemId: 5, quantity: 2, price: 10, notes: null }], unmapped: [] });
+        const tx = {
+            pedidosYaOrderSync: {
+                findUnique: jest.fn(async () => null),
+                create: jest.fn(async (_args: unknown) => ({ id: 1 }))
+            },
+            order: { create: jest.fn(async (_args: unknown) => ({ id: 41 })) },
+            kitchenBatch: { create: jest.fn(async (_args: unknown) => ({ id: 81 })) },
+            orderItem: { updateMany: jest.fn(async (_args: unknown) => ({ count: 1 })) },
+            kitchenPrintJob: { create: jest.fn(async (_args: unknown) => ({ id: 500 })) }
+        };
+        jest.spyOn(prisma, '$transaction')
+            .mockImplementation((async (callback: (db: typeof tx) => unknown) => callback(tx)) as never);
+        const createJob = jest.spyOn(KitchenPrintService, 'createComandaJob');
+        return { tx, createJob };
+    }
+
+    const payload = { id: 'PY-200', items: [{ id: 'ext-1', name: 'Pizza', quantity: 2, price: 10 }] };
+
+    it('creates the COMANDA job for the first batch inside the same transaction', async () => {
+        const { tx, createJob } = arrange(true);
+
+        await expect(PedidosYaService.processWebhook(1, 'NEW_ORDER', payload))
+            .resolves.toEqual({ status: 'PROCESSED', logId: 30 });
+
+        expect(createJob).toHaveBeenCalledTimes(1);
+        expect(createJob).toHaveBeenCalledWith(tx as never, { companyId: 1, branchId: 3, orderId: 41, kitchenBatchId: 81 });
+        expect(tx.kitchenPrintJob.create).toHaveBeenCalledWith({
+            data: expect.objectContaining({ kitchenBatchId: 81, kind: 'COMANDA', status: 'PENDING' })
+        });
+        expect(createJob.mock.invocationCallOrder[0]).toBeGreaterThan(tx.kitchenBatch.create.mock.invocationCallOrder[0]);
+    });
+
+    it('creates no job when the order waits for manual acceptance', async () => {
+        const { tx, createJob } = arrange(false);
+
+        await PedidosYaService.processWebhook(1, 'NEW_ORDER', payload);
+
+        expect(tx.kitchenBatch.create).not.toHaveBeenCalled();
+        expect(createJob).not.toHaveBeenCalled();
     });
 });

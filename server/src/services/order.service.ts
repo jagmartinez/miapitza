@@ -30,6 +30,7 @@ import { reconcileTableGroupForTable } from './table-group.service';
 import { tableOpenAccountWhere, tableOperationalOrderWhere } from './table-occupancy-policy';
 import { selectLatestKitchenBatch } from './kitchen-batch';
 import { KitchenError } from './kitchen-errors';
+import { KitchenPrintService } from './kitchen-print.service';
 import { isRetryableTransactionError, SETTLEMENT_TRANSACTION_OPTIONS, transactionWithP2034Retry } from '../utils/transaction-retry';
 
 /** User-facing (Spanish) messages other flows compare against. */
@@ -1693,6 +1694,10 @@ export class OrderService {
                 };
             }
 
+            // Table -> Order -> KitchenPrintJob: the order's COMANDA jobs are
+            // locked before any other lock this void takes (waste warehouses).
+            await KitchenPrintService.lockOrderJobs(tx, orderId);
+
             const order = await tx.order.findFirst({
                 where: { id: orderId, companyId },
                 include: { payments: { where: { status: 'ACTIVE' }, select: { id: true } } }
@@ -1851,6 +1856,25 @@ export class OrderService {
                     finishedAt: item.finishedAt ?? now
                 }
             });
+
+            // Kitchen notice in the same transaction: a failure here rolls the
+            // void back, so a voided line is never left without its notice.
+            if (item.kitchenBatchId) {
+                await KitchenPrintService.recordVoid(tx, {
+                    companyId,
+                    orderId,
+                    kitchenBatchId: item.kitchenBatchId,
+                    line: {
+                        name: item.menuItem.name,
+                        modifiers: item.modifiers.map((modifier) => modifier.name),
+                        notes: item.notes || null,
+                        voidedQuantity: voidQuantity,
+                        remainingQuantity
+                    },
+                    actorName: await KitchenPrintService.actorName(tx, actorUserId),
+                    reason
+                });
+            }
 
             // A batch whose every line is now voided has nothing left to cook:
             // move it to READY so the kitchen can acknowledge and release it.
@@ -2301,6 +2325,12 @@ export class OrderService {
                     status: 'PENDING',
                     sentAt: now,
                 },
+            });
+            await KitchenPrintService.createComandaJob(tx, {
+                companyId,
+                branchId: order.branchId,
+                orderId: id,
+                kitchenBatchId: kitchenBatch.id,
             });
 
             // Every send owns an independent KDS lifecycle. Previous batches can
@@ -2990,6 +3020,15 @@ export class OrderService {
             if (!fullyPaid && totalPaid > 0 && !options?.allowPaidReversal) {
                 throw new Error(`La orden tiene pagos existentes por ${totalPaid.toFixed(2)}. Reembolse o elimine los pagos antes de cancelar.`);
             }
+
+            // Kitchen print jobs (Table -> Order -> KitchenPrintJob), before the
+            // waste locks and before anything changes the order's batches.
+            await KitchenPrintService.recordCancel(tx, {
+                companyId,
+                orderId: id,
+                actorName: await KitchenPrintService.actorName(tx, cancelledById),
+                reason: cancelReason || null
+            });
 
             const reversalUserId = cancelledById ?? order.userId;
 
