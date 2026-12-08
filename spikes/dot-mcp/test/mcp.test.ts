@@ -202,3 +202,27 @@ test('unknown mcp-session-id answers 404', async () => {
   const r = await c.post({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
   expect(r.status).toBe(404);
 });
+
+// ── ola final de correcciones ─────────────────────────────────────────────
+test('elicitation_enviada is logged right before elicitation/create', async () => {
+  await elicitFlow({ elicitation: { form: {} } }, () => ({ result: { action: 'accept', content: { confirmar: true } } }));
+  const lines = logged();
+  const i = lines.findIndex(l => l.event === 'elicitation_enviada');
+  expect(lines[i]).toMatchObject({ id: 7, decision: 'APROBAR', timeoutMs: 300 });
+  expect(i).toBeLessThan(lines.findIndex(l => l.event === 'decision_falsa'));
+});
+
+test('forzarEnlace makes decision_falsa use the link even with elicitation support', async () => {
+  app.locals.mcp.stop();
+  http?.closeAllConnections();
+  await new Promise<void>(r => http!.close(() => r()));
+  app = createApp({ store: new SpikeStore(tmpFile()), password: PASSWORD, baseUrl: BASE, elicitTimeoutMs: 300, forzarEnlace: true });
+  http = app.listen(0);
+  await new Promise<void>(r => http!.once('listening', () => r()));
+  url = `http://127.0.0.1:${(http!.address() as AddressInfo).port}/mcp`;
+  const { c } = await session(true, { elicitation: { form: {} } });
+  const r = await c.callTool('decision_falsa', { id: 3, decision: 'APROBAR' });
+  expect(r.structuredContent.confirmUrl).toMatch(/\/confirmar\//);
+  expect(logged().find(l => l.event === 'decision_falsa')).toMatchObject({ via: 'enlace', motivo: 'forzado' });
+  expect(logged().some(l => l.event === 'elicitation_enviada')).toBe(false);
+});

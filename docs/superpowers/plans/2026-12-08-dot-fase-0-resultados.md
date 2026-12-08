@@ -54,11 +54,22 @@ Resultado: `{ id, refreshBefore, cursor, truncated }`. `id` es determinista (pri
 - **TTL:** por defecto 24 h, mínimo 60 s, máximo 7 días. `null` da `refreshBefore: null`. Las suscripciones vencidas no reciben eventos (`events_expirada`).
 - **Principal:** el `clientId` del token (el spike tiene un solo usuario).
 - **Challenge:**
-  - Se hace en cada subscribe, también al renovar; no se cachea.
+  - Se hace al suscribirse. Al renovar se omite si la suscripción está activa, con el mismo secreto, y se verificó hace menos de 24 h (`verificadaEn`); el log dice `verificacion: cache|challenge`.
   - Se acepta `{challenge}` en JSON o el valor como texto plano, y se registra la `forma` que llegó.
   - Los `data.reason` propios son `redirect`, `http_status` y `network_error`, además de `challenge_failed` y `timeout`.
 - **Entregas:**
   - Sin reintentos y sin replay: `cursor: null` y `truncated: false` siempre.
-  - Timeout de 5 s. Se registran status, latencia y headers de respuesta (`events_entrega`).
+  - Timeout de 10 s. Se registran status, latencia y una lista blanca de headers de respuesta (`content-type`, `retry-after`, `x-request-id`, `server`, `date`) en `events_entrega`. El cuerpo se lee hasta 4 KiB; uno mayor no cambia el status (`cuerpo: demasiado_grande`).
 - **Eventos:** un único evento, `prueba`, con `arguments` `{}`. `data` = `{ secuencia, emitidoEn (ISO), mensaje }`.
-- **Emisión manual:** `POST /spike/emitir?n=1..5`, con `x-spike-key` = `SPIKE_ADMIN_KEY`. Sin la variable, la ruta da 404. Con una clave errónea o ausente, 401.
+- **Emisión manual:** `POST /spike/emitir?n=1..5`, con `x-spike-key` = `SPIKE_ADMIN_KEY`. Sin la variable, la ruta da 404. Con una clave errónea o ausente, 401. La respuesta incluye `activas` y `expiradas` además de `entregas`.
+
+## Notas para Fase 1
+
+Atajos aceptables en el spike que **no** deben pasar a la implementación real:
+
+- **CIMD sin autenticar = SSRF ligero.** El servidor descarga cualquier URL `https://` que llegue como `client_id`. El spike limita tamaño (5 KiB), timeout (5 s) y no sigue redirects, pero no filtra IPs privadas ni restringe hosts. Fase 1: lista de hosts permitidos (los de OpenAI) o bloqueo de rangos privados/loopback tras resolver DNS.
+- **Phishing en la pantalla de consentimiento con DCR abierto.** Cualquiera puede registrar un cliente con un nombre engañoso y un `redirect_uri` propio, y mandar el enlace de `/authorize` al dueño. El spike solo muestra nombre/id y host de retorno. Fase 1: limitar los `redirect_uri` a hosts de ChatGPT o cerrar DCR.
+- **Reuso de refresh token sin revocar la familia.** Un segundo canje del mismo refresh se rechaza y se registra (`refresh_reuse`), pero los tokens emitidos en el primer canje siguen vivos. Fase 1: revocar toda la familia al detectar reuso (con un margen para reintentos legítimos de ChatGPT).
+- **Sesión MCP atada al `clientId`.** Con CIMD todas las instalaciones comparten el mismo `client_id`, así que el chequeo de sesión no separa usuarios. Fase 1: atar la sesión al usuario/grant del token, no solo al cliente.
+- **Lista de tools fija al `initialize`.** Las tools visibles dependen de los scopes del token con que se abrió la sesión; si el token cambia de scopes, la lista no se actualiza (la tool sí revisa el scope en cada llamada). Fase 1: `notifications/tools/list_changed` o recalcular por petición.
+- **Callbacks a IPs privadas permitidos.** `events/subscribe` exige `https://` pero no valida que el host resuelva a una IP pública. Fase 1: mismo filtro anti-SSRF que CIMD antes del challenge y de cada entrega.

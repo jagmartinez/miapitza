@@ -30,7 +30,7 @@ const result = (data: Record<string, unknown>) => ({
 });
 
 /** Un McpServer por sesión: la lista de tools depende de los scopes del token con que se inicializó. */
-export interface McpCtx { store: SpikeStore; baseUrl: string; authInfo: AuthInfo; tz?: string; elicitTimeoutMs?: number }
+export interface McpCtx { store: SpikeStore; baseUrl: string; authInfo: AuthInfo; tz?: string; elicitTimeoutMs?: number; forzarEnlace?: boolean }
 
 export function buildMcpServer(ctx: McpCtx): McpServer {
   const server = new McpServer({ name: 'miapitza-spike', version: '0.0.1' }, { instructions: INSTRUCTIONS });
@@ -61,12 +61,15 @@ export function buildMcpServer(ctx: McpCtx): McpServer {
         logEvent('decision_falsa', { id, decision, via: 'enlace', motivo, error });
         return result({ estado: 'pendiente_confirmacion', id, decision, confirmUrl: c.url, mensaje: `Para confirmar, el dueño debe abrir este enlace: ${c.url}` });
       };
+      if (ctx.forzarEnlace) return link('forzado');
       if (!server.server.getClientCapabilities()?.elicitation?.form) return link('sin_capability_form');
+      const timeoutMs = ctx.elicitTimeoutMs ?? ELICIT_TIMEOUT_MS;
       try {
+        logEvent('elicitation_enviada', { id, decision, timeoutMs });
         const r = await server.server.elicitInput({
           message: `¿${verbo} 90 min de horas extra a Persona de Prueba?`,
           requestedSchema: { type: 'object', properties: { confirmar: { type: 'boolean' } }, required: ['confirmar'] },
-        }, { relatedRequestId: extra.requestId, timeout: ctx.elicitTimeoutMs ?? ELICIT_TIMEOUT_MS });
+        }, { relatedRequestId: extra.requestId, timeout: timeoutMs });
         const ok = r.action === 'accept' && r.content?.confirmar === true;
         logEvent('decision_falsa', { id, decision, via: 'elicitation', action: r.action, content: r.content, resultado: ok ? 'confirmado' : 'cancelado' });
         return result(ok ? { estado: 'confirmado', id, decision } : { estado: 'cancelado', id, decision });
@@ -96,7 +99,7 @@ export interface McpHandle {
   stop(): void;
 }
 
-export function mcpRouter(opts: { store: SpikeStore; baseUrl: string; verifier: OAuthTokenVerifier; tz?: string; elicitTimeoutMs?: number }): McpHandle {
+export function mcpRouter(opts: { store: SpikeStore; baseUrl: string; verifier: OAuthTokenVerifier; tz?: string; elicitTimeoutMs?: number; forzarEnlace?: boolean }): McpHandle {
   const r = express.Router();
   const sessions = new Map<string, Session>();
 
@@ -155,7 +158,7 @@ export function mcpRouter(opts: { store: SpikeStore; baseUrl: string; verifier: 
       onsessioninitialized: id => { sessions.set(id, { transport, clientId: authInfo.clientId, lastSeen: Date.now() }); },
     });
     transport.onclose = () => { if (transport.sessionId) sessions.delete(transport.sessionId); };
-    const server = buildMcpServer({ store: opts.store, baseUrl: opts.baseUrl, authInfo, tz: opts.tz, elicitTimeoutMs: opts.elicitTimeoutMs });
+    const server = buildMcpServer({ store: opts.store, baseUrl: opts.baseUrl, authInfo, tz: opts.tz, elicitTimeoutMs: opts.elicitTimeoutMs, forzarEnlace: opts.forzarEnlace });
     await server.connect(transport);
     await transport.handleRequest(req, res, req.body);
     if (!transport.sessionId || !sessions.has(transport.sessionId)) {
