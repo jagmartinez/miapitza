@@ -145,7 +145,7 @@ export function invoiceTicket(s: PrintableInvoiceSnapshot, kind: 'cuenta' | 'fac
     if (s.branchAddress) w.wrapped(s.branchAddress);
     if (s.branchPhone) w.wrapped(`Tel: ${s.branchPhone}`);
     b.rule('=').bold(true);
-    w.wrapped(pre ? 'PRE-CUENTA' : `FACTURA ${s.invoiceNumber}`);
+    w.wrapped(pre ? 'PREFACTURA' : `FACTURA ${s.invoiceNumber}`);
     b.bold(false);
     if (pre) w.wrapped(`Referencia ${s.invoiceNumber}`);
     w.wrapped(`Orden #${s.orderId}`);
@@ -182,9 +182,10 @@ export function textDocument(text: string, cfg: EscPosConfig): Uint8Array {
     const w = writer(cfg);
     w.b.init().align('left');
     for (const raw of String(text ?? '').split(/\r?\n/)) {
-        const lines = wrap(w.t(raw.replace(/\s+$/, '')));
-        if (lines.length === 0) w.b.text('');
-        else w.lines(lines);
+        const line = w.t(raw.replace(/\s+$/, ''));
+        // Pre-formatted lines (<= 48 columns) pass through untouched; only longer ones are wrapped.
+        if (line.length <= TICKET_WIDTH) w.b.text(line);
+        else w.lines(wrap(line));
     }
     return w.b.feed(4).cut().bytes();
 }

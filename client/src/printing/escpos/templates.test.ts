@@ -183,14 +183,14 @@ describe('invoiceTicket', () => {
         const b = invoiceTicket(snapshot, 'factura', cfg, UTC);
         const t = decode(b);
         for (const s of ['Mia Pitza S.A.', 'RUC: J0310000000099', 'Sucursal Centro', 'Av. Principal 123', 'Tel: 2222-3333', 'FACTURA FAC-0001', 'Orden #77', '08/12/2026 18:42', 'Cliente: María Pérez', 'RUC: J0310000000001', 'Dirección fiscal:', 'Descripción', 'Pizza Margarita', 'Subtotal bruto', 'C$ 25.50', 'Descuento', '-C$ 2.50', 'Subtotal neto', 'IVA (15%)', 'C$ 3.45', 'Propina (10%)', 'C$ 2.30', 'TOTAL', 'C$ 28.75', '¡Gracias por su compra!']) expect(t).toContain(s);
-        expect(t).not.toContain('PRE-CUENTA');
+        expect(t).not.toContain('PREFACTURA');
         expect(allFit(b)).toBe(true);
         expect(endsWithCut(b)).toBe(true);
     });
-    it('cuenta es PRE-CUENTA sin número de factura', () => {
+    it('cuenta es PREFACTURA sin número de factura', () => {
         const b = invoiceTicket(snapshot, 'cuenta', cfg, UTC);
         const t = decode(b);
-        expect(t).toContain('PRE-CUENTA');
+        expect(t).toContain('PREFACTURA');
         expect(t).toContain('Referencia FAC-0001');
         expect(t).not.toContain('FACTURA FAC-0001');
         expect(t).toContain('Documento previo al pago.');
@@ -212,6 +212,17 @@ describe('textDocument y testPage', () => {
         expect([...b.slice(0, 5)]).toEqual([0x1b, 0x40, 0x1b, 0x74, 2]);
         expect(decode(b)).toContain('Total: 5 ñ');
         expect(endsWithCut(b)).toBe(true);
+    });
+    it('textDocument conserva espacios de texto ya formateado y parte lo > 48', () => {
+        const aligned = 'Efectivo' + ' '.repeat(30) + 'C$ 100.00';
+        const indented = '  - item';
+        const b = textDocument(`${aligned}
+${indented}
+${'palabra '.repeat(10)}`, cfg);
+        const r = rows(b).map((x) => x.text);
+        expect(r[0]).toBe(aligned);
+        expect(r[1]).toBe(indented);
+        expect(r.slice(2).every((x) => x.length <= 48)).toBe(true);
     });
     it('testPage escribe los caracteres con la página activa', () => {
         const b = testPage(cfg);
