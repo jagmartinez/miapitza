@@ -4,7 +4,7 @@ import { mcpAuthRouter, createOAuthMetadata } from '@modelcontextprotocol/sdk/se
 import { rateLimit } from 'express-rate-limit';
 import { SpikeStore } from './store';
 import { SpikeOAuthProvider } from './oauth-provider';
-import { requestLogger, logEvent } from './request-log';
+import { requestLogger, responseLogger, logEvent } from './request-log';
 import { emit, EVENT_NAME } from './events';
 import { mcpRouter } from './mcp';
 import { confirmRouter } from './confirm';
@@ -15,6 +15,9 @@ export function createApp(opts: { store: SpikeStore; password: string; baseUrl: 
   const provider = new SpikeOAuthProvider(opts.store, { password: opts.password, baseUrl: opts.baseUrl });
   app.locals.provider = provider;
 
+  // responseLogger va antes de los parsers (registra también los 400 por JSON malformado);
+  // requestLogger va después para incluir el cuerpo ya parseado sin consumir el stream.
+  app.use(responseLogger);
   app.use(express.json());
   app.use(express.urlencoded({ extended: false }));
   app.use(requestLogger);

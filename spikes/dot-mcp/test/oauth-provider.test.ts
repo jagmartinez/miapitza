@@ -234,3 +234,154 @@ describe('CIMD client_id documents', () => {
     expect(l.doc.length).toBeLessThanOrEqual(2100);
   });
 });
+
+// ── ola final de correcciones ─────────────────────────────────────────────
+const tick = () => new Promise(r => setImmediate(r));
+
+test('response line is logged with status, ms and www-authenticate; Location is never logged', async () => {
+  const app = mk();
+  await request(app).post('/mcp').send({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
+  await tick();
+  const resp = logged().find(l => l.event === 'response' && l.path === '/mcp');
+  expect(resp).toMatchObject({ method: 'POST', status: 401, ms: expect.any(Number) });
+  expect(resp.wwwAuthenticate).toContain('resource_metadata=');
+  const a = await authorizeViaHttp(app, PASSWORD);
+  await tick();
+  const out = JSON.stringify(logged());
+  expect(out).not.toContain(a.code!);
+  expect(logged().find(l => l.event === 'response' && l.path === '/authorize/consent')).toMatchObject({ status: 302 });
+});
+
+test('malformed JSON body is logged as request + response 400 (logger runs before express.json)', async () => {
+  const app = mk();
+  const r = await request(app).post('/mcp').set('content-type', 'application/json').send('{"jsonrpc":');
+  expect(r.status).toBe(400);
+  await tick();
+  expect(logged().find(l => l.event === 'request' && l.path === '/mcp')).toMatchObject({ method: 'POST' });
+  expect(logged().find(l => l.event === 'response' && l.path === '/mcp')).toMatchObject({ status: 400 });
+});
+
+test('request body is still logged once, before handler events', async () => {
+  const app = mk();
+  await registerClient(app);
+  const lines = logged();
+  const reqs = lines.filter(l => l.event === 'request' && l.path === '/register');
+  expect(reqs).toHaveLength(1);
+  expect(reqs[0].body).toMatchObject({ client_name: 'test' });
+  expect(lines.indexOf(reqs[0])).toBeLessThan(lines.findIndex(l => l.event === 'register_client'));
+});
+
+test('/confirmar token is redacted in the response line too', async () => {
+  const app = mk();
+  await request(app).get('/confirmar/TOKEN-SECRETO-123');
+  await tick();
+  expect(JSON.stringify(logged())).not.toContain('TOKEN-SECRETO-123');
+  expect(logged().find(l => l.event === 'response' && l.path === '/confirmar/:token')).toMatchObject({ status: 404 });
+});
+
+test('REDACT covers token and access_token', async () => {
+  const app = mk();
+  await request(app).post('/revoke').type('form').send({ token: 'TOK-SECRET', client_id: 'x' });
+  await request(app).post('/register').send({ access_token: 'AT-SECRET', redirect_uris: [REDIRECT] });
+  const out = JSON.stringify(logged());
+  expect(out).not.toContain('TOK-SECRET');
+  expect(out).not.toContain('AT-SECRET');
+});
+
+const causas = () => logged().filter(l => l.event === 'token_rechazado').map(l => l.causa);
+
+test('/token logs the cause of every invalid_grant and token_ok without token values', async () => {
+  const app = mk();
+  const a = await authorizeViaHttp(app, PASSWORD);
+  const ok = await tokenReq(app, codeBody(a));
+  expect(ok.status).toBe(200);
+  const tokOk = logged().find(l => l.event === 'token_ok');
+  expect(tokOk).toMatchObject({ grant_type: 'authorization_code', client_id: a.clientId, scopes: ['dot:read'] });
+  expect(JSON.stringify(logged())).not.toContain(ok.body.access_token);
+  expect(JSON.stringify(logged())).not.toContain(ok.body.refresh_token);
+
+  await tokenReq(app, codeBody(a));                                   // code_usado
+  await tokenReq(app, codeBody({ ...a, code: 'no-existe' }));        // code_invalido
+  const b = await authorizeViaHttp(app, PASSWORD, a.clientId);
+  await tokenReq(app, codeBody(b, { redirect_uri: 'https://chatgpt.com/x' })); // redirect_mismatch
+  const c = await authorizeViaHttp(app, PASSWORD, a.clientId);
+  await tokenReq(app, codeBody(c, { resource: 'https://evil.example.com/mcp' })); // resource_mismatch
+  await tokenReq(app, { grant_type: 'refresh_token', client_id: a.clientId, refresh_token: 'nope' }); // refresh_invalido
+  const d = await authorizeViaHttp(app, PASSWORD, a.clientId);
+  jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 61_000);
+  await tokenReq(app, codeBody(d));                                   // code_expirado
+  expect(causas()).toEqual(['code_usado', 'code_invalido', 'redirect_mismatch', 'resource_mismatch', 'refresh_invalido', 'code_expirado']);
+});
+
+test('refresh grant logs token_ok and refresh reuse logs a cause', async () => {
+  const app = mk();
+  const a = await authorizeViaHttp(app, PASSWORD);
+  const t = (await tokenReq(app, codeBody(a))).body;
+  const body = { grant_type: 'refresh_token', client_id: a.clientId, refresh_token: t.refresh_token };
+  expect((await tokenReq(app, body)).status).toBe(200);
+  expect(logged().filter(l => l.event === 'token_ok').pop()).toMatchObject({ grant_type: 'refresh_token', client_id: a.clientId });
+  await tokenReq(app, body);
+  expect(causas()).toEqual(['refresh_usado']);
+});
+
+test('without requested scopes the base is all supported scopes, still gated by the box; consent_ok logs both', async () => {
+  const app = mk();
+  const clientId = await registerClient(app);
+  const crypto = await import('node:crypto');
+  const flow = async (decide: boolean) => {
+    const verifier = crypto.randomBytes(32).toString('base64url');
+    const challenge = crypto.createHash('sha256').update(verifier).digest('base64url');
+    const page = await request(app).get('/authorize').query({
+      response_type: 'code', client_id: clientId, redirect_uri: REDIRECT, code_challenge: challenge, code_challenge_method: 'S256', resource: RESOURCE,
+    });
+    const reqId = /name="req" value="([^"]+)"/.exec(page.text)![1];
+    const res = await request(app).post('/authorize/consent').type('form').send({ req: reqId, password: PASSWORD, ...(decide ? { decide: '1' } : {}) });
+    const code = new URL(res.headers.location).searchParams.get('code')!;
+    return (await tokenReq(app, codeBody({ clientId, code, verifier }))).body.scope;
+  };
+  expect(await flow(true)).toBe('dot:read dot:hr.decide');
+  expect(await flow(false)).toBe('dot:read');
+  const ev = logged().filter(l => l.event === 'consent_ok');
+  expect(ev[0]).toMatchObject({ client_id: clientId, decide_marcado: true, scopes_otorgados: ['dot:read', 'dot:hr.decide'] });
+  expect(ev[0]).toHaveProperty('scopes_pedidos');
+  expect(ev[1]).toMatchObject({ decide_marcado: false, scopes_otorgados: ['dot:read'] });
+});
+
+test('consent page shows the escaped client name/id and the redirect_uri host, also after a wrong password', async () => {
+  const app = mk();
+  const r = await request(app).post('/register').send({ redirect_uris: [REDIRECT], token_endpoint_auth_method: 'none', client_name: '<script>x</script>' });
+  const a = await authorizeViaHttp(app, 'nope', r.body.client_id);
+  for (const html of [a.res.text]) {
+    expect(html).toContain('&lt;script&gt;x&lt;/script&gt;');
+    expect(html).not.toContain('<script>x');
+    expect(html).toContain(r.body.client_id);
+    expect(html).toContain('chatgpt.com');
+  }
+});
+
+describe('CIMD stale + persistence', () => {
+  const ID = 'https://client.example.com/meta.json';
+  const getClient = (app: any, id: string) => app.locals.provider.clientsStore.getClient(id);
+
+  test('fetch error after TTL serves the stale entry and logs cimd_stale; a restart keeps fetched clients', async () => {
+    const file = tmpFile();
+    const app = createApp({ store: new SpikeStore(file), password: PASSWORD, baseUrl: BASE });
+    jest.spyOn(global, 'fetch').mockImplementation(async () => new Response(JSON.stringify({ client_id: ID, redirect_uris: [REDIRECT], client_name: 'ChatGPT' })));
+    expect(await getClient(app, ID)).toMatchObject({ client_id: ID, client_name: 'ChatGPT' });
+    (global.fetch as jest.Mock).mockImplementation(async () => { throw new TypeError('fetch failed'); });
+    jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 11 * 60_000);
+    expect(await getClient(app, ID)).toMatchObject({ client_id: ID });
+    expect(logged().some(l => l.event === 'cimd_stale' && l.client_id === ID)).toBe(true);
+    const restarted = createApp({ store: new SpikeStore(file), password: PASSWORD, baseUrl: BASE });
+    expect(await getClient(restarted, ID)).toMatchObject({ client_id: ID, redirect_uris: [REDIRECT] });
+  });
+
+  test('a fetched doc that fails validation is not replaced by the stale entry', async () => {
+    const app = mk();
+    const f = jest.spyOn(global, 'fetch').mockImplementation(async () => new Response(JSON.stringify({ client_id: ID, redirect_uris: [REDIRECT] })));
+    await getClient(app, ID);
+    f.mockImplementation(async () => new Response(JSON.stringify({ client_id: 'https://otro.example.com/x', redirect_uris: [REDIRECT] })));
+    jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 11 * 60_000);
+    expect(await getClient(app, ID)).toBeUndefined();
+  });
+});
