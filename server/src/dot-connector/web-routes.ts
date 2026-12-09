@@ -1,0 +1,229 @@
+import express, { type NextFunction, type Request, type RequestHandler, type Response, type Router } from 'express';
+import { authMiddleware, requireRole } from '../middlewares/auth';
+import type { DotConnectorHandle } from './index';
+
+/**
+ * API web del conector dot (`/api/dot-connector`): estado de la conexión,
+ * avisos del banner, pre-autorización, revocación e intentos rechazados.
+ *
+ * Se monta siempre bajo `/api`, así que hereda el limitador de `/api`, el CSRF
+ * (double-submit) y la idempotencia de los POST. Con el conector apagado este
+ * archivo no carga ningún otro módulo del conector: el resto se pide con
+ * `require` solo cuando hay `DotConnectorHandle`.
+ */
+
+export const PERMISOS_LECTURA: readonly string[] = ['Leer informes y pendientes'];
+export const MENSAJE_REVOCADO_SEGURIDAD =
+    'El asistente IA se desconectó por seguridad (cambio de contraseña o de rol, cuenta desactivada o uso indebido del token). Conéctalo de nuevo si fuiste tú.';
+export const MENSAJE_INTENTOS_RECHAZADOS = 'Hubo intentos de conexión rechazados; revisa Asistente IA.';
+const mensajeConectado = (fecha: string) => `Se conectó ChatGPT el ${fecha}. Si no fuiste tú, pulsa Revocar.`;
+
+const HORA_MS = 3_600_000;
+const DIA_MS = 24 * HORA_MS;
+const VENTANA_CONECTADO_MS = DIA_MS;
+const VENTANA_SEGURIDAD_MS = 7 * DIA_MS;
+const VENTANA_RECHAZOS_MS = DIA_MS;
+const MAX_RECHAZOS = 20;
+
+export type TipoAviso = 'REVOCADO_POR_SEGURIDAD' | 'INTENTOS_RECHAZADOS' | 'CONECTADO';
+export interface AvisoDot {
+    tipo: TipoAviso;
+    mensaje: string;
+    en: Date;
+}
+
+const asyncRoute = (fn: (req: Request, res: Response) => Promise<void>): RequestHandler =>
+    (req: Request, res: Response, next: NextFunction) => {
+        fn(req, res).catch(next);
+    };
+
+function formatoFecha(d: Date, timeZone: string | undefined): string {
+    const opts: Intl.DateTimeFormatOptions = {
+        day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    };
+    let parts: Intl.DateTimeFormatPart[];
+    try {
+        parts = new Intl.DateTimeFormat('es-MX', { ...opts, timeZone }).formatToParts(d);
+    } catch {
+        parts = new Intl.DateTimeFormat('es-MX', { ...opts, timeZone: 'UTC' }).formatToParts(d);
+    }
+    const p = (t: string) => parts.find(x => x.type === t)?.value ?? '';
+    return `${p('day')}/${p('month')}/${p('year')} ${p('hour')}:${p('minute')}`;
+}
+
+/**
+ * Línea sugerida para la lista blanca. `null` para `CLIENTE` y para valores que
+ * al pegarse añadirían más de una entrada o una inválida (comas o espacios).
+ */
+function lineaEnv(kind: string, valor: string): string | null {
+    if (/[\s,]/.test(valor) || valor.length === 0) return null;
+    if (kind === 'REDIRECT_URI') return `DOT_REDIRECT_URI_ALLOWLIST=${valor}`;
+    if (kind === 'CIMD_HOST') return `DOT_CIMD_HOST_ALLOWLIST=${valor}`;
+    return null;
+}
+
+function apagado(): Router {
+    const router = express.Router();
+    router.use(authMiddleware, requireRole('SUPERADMIN', 'ADMIN'));
+    router.get('/status', (_req, res) => {
+        res.json({ habilitado: false });
+    });
+    router.use((_req, res) => {
+        res.status(404).json({ success: false, message: 'El asistente IA no está habilitado.' });
+    });
+    return router;
+}
+
+export function buildDotWebRouter(h: DotConnectorHandle | null, deps: { now?: () => Date } = {}): Router {
+    if (!h) return apagado();
+
+    const prisma = (require('../utils/prisma') as typeof import('../utils/prisma')).default;
+    const repo = require('./repo') as typeof import('./repo');
+    const { assertDotEligible } = require('./eligibility') as typeof import('./eligibility');
+    const { displayNameFor } = require('./consent') as typeof import('./consent');
+    const { buildAuthContext } = require('../services/auth-context.service') as typeof import('../services/auth-context.service');
+    const { AuditLogService } = require('../services/audit-log.service') as typeof import('../services/audit-log.service');
+    const { logDot } = require('./log') as typeof import('./log');
+
+    const clock = deps.now ?? (() => new Date());
+    const mcpUrl = h.cfg.resourceUrl;
+    const router = express.Router();
+    router.use(authMiddleware, requireRole('SUPERADMIN', 'ADMIN'));
+
+    const nombreCliente = async (clientId: string): Promise<string> => {
+        const client = await repo.findClient(clientId);
+        const uris = Array.isArray(client?.redirectUris) ? client.redirectUris : [];
+        const first = uris.find((u): u is string => typeof u === 'string');
+        return first ? displayNameFor(first) : 'Aplicación externa';
+    };
+
+    router.get('/status', asyncRoute(async (req, res) => {
+        const now = clock();
+        const user = req.user!;
+        const companyId = user.companyId;
+        const esSuperadmin = (user.roles ?? [user.role]).includes('SUPERADMIN');
+
+        const [activa, ultimaRevocada, ultimoRechazo] = await Promise.all([
+            repo.findActiveGrantOfCompany(companyId),
+            repo.findLastRevokedGrantOfCompany(companyId),
+            esSuperadmin ? repo.findLatestRejectionSince(new Date(now.getTime() - VENTANA_RECHAZOS_MS)) : Promise.resolve(null),
+        ]);
+
+        let conexion: Record<string, unknown> | null = null;
+        if (activa) {
+            const [dueno, cliente] = await Promise.all([
+                prisma.user.findFirst({ where: { id: activa.userId, companyId }, select: { id: true, name: true } }),
+                nombreCliente(activa.clientId),
+            ]);
+            conexion = {
+                conectadaEn: activa.createdAt,
+                ultimaActividad: activa.lastUsedAt,
+                permisos: [...PERMISOS_LECTURA],
+                usuario: dueno ? { id: dueno.id, nombre: dueno.name } : null,
+                cliente,
+            };
+        }
+
+        const avisos: AvisoDot[] = [];
+        const revAt = ultimaRevocada?.revokedAt ?? null;
+        if (
+            ultimaRevocada && revAt
+            && (ultimaRevocada.revokedReason === 'SEGURIDAD' || ultimaRevocada.revokedReason === 'REUSO')
+            && now.getTime() - revAt.getTime() < VENTANA_SEGURIDAD_MS
+            && !(await repo.hasGrantCreatedAfter(companyId, revAt))
+        ) {
+            avisos.push({ tipo: 'REVOCADO_POR_SEGURIDAD', mensaje: MENSAJE_REVOCADO_SEGURIDAD, en: revAt });
+        }
+        if (ultimoRechazo) {
+            avisos.push({ tipo: 'INTENTOS_RECHAZADOS', mensaje: MENSAJE_INTENTOS_RECHAZADOS, en: ultimoRechazo.createdAt });
+        }
+        if (activa && now.getTime() - activa.createdAt.getTime() < VENTANA_CONECTADO_MS) {
+            avisos.push({ tipo: 'CONECTADO', mensaje: mensajeConectado(formatoFecha(activa.createdAt, user.timezone)), en: activa.createdAt });
+        }
+
+        res.json({
+            habilitado: true,
+            mcpUrl,
+            conexion,
+            ultimaRevocacion: ultimaRevocada && revAt && ultimaRevocada.revokedReason
+                ? { motivo: ultimaRevocada.revokedReason, en: revAt }
+                : null,
+            avisos,
+        });
+    }));
+
+    // Los rechazos no son de una empresa (llegan antes de saber quién es): solo SUPERADMIN.
+    router.get('/rejected-attempts', requireRole('SUPERADMIN'), asyncRoute(async (_req, res) => {
+        const rows = await repo.listRejections(MAX_RECHAZOS);
+        res.json(rows.map(r => ({ tipo: r.kind, valor: r.value, en: r.createdAt, lineaEnv: lineaEnv(r.kind, r.value) })));
+    }));
+
+    router.post('/pre-authorizations', asyncRoute(async (req, res) => {
+        const body = (req.body && typeof req.body === 'object' ? req.body : {}) as { reemplazar?: unknown };
+        if (body.reemplazar !== undefined && typeof body.reemplazar !== 'boolean') {
+            res.status(400).json({ code: 'DOT_SOLICITUD_INVALIDA', message: '`reemplazar` debe ser verdadero o falso.' });
+            return;
+        }
+        const now = clock();
+        const userId = req.user!.userId;
+        const elegible = assertDotEligible(await buildAuthContext(userId));
+        if (!elegible.ok) {
+            res.status(403).json({ code: 'DOT_NO_ELEGIBLE', message: elegible.mensaje });
+            return;
+        }
+        const companyId = elegible.ctx.companyId;
+        if (companyId !== req.user!.companyId) {
+            res.status(403).json({ code: 'DOT_NO_ELEGIBLE', message: 'La sesión no corresponde a la empresa del usuario.' });
+            return;
+        }
+        const activa = await repo.findActiveGrantOfCompany(companyId);
+        if (activa && body.reemplazar !== true) {
+            res.status(409).json({
+                code: 'DOT_CONEXION_ACTIVA',
+                message: 'Ya hay una conexión activa con ChatGPT. Confirma que quieres reemplazarla.',
+            });
+            return;
+        }
+        const pre = await prisma.$transaction(async tx => {
+            await repo.invalidatePreAuths(userId, now, tx);
+            return repo.createPreAuth({ userId, companyId }, now, tx);
+        });
+        logDot('pre_autorizacion', { userId, companyId, reemplazar: body.reemplazar === true });
+        res.status(201).json({
+            mcpUrl,
+            expiraEn: pre.expiresAt,
+            pasos: [
+                'Abre ChatGPT → Plugins → "+" → "Add custom MCP server".',
+                `Pega esta URL: ${mcpUrl}.`,
+                'Inicia sesión con tu usuario y contraseña de MiaPitza (y tu código 2FA si lo tienes).',
+                'Pulsa "Create as a plugin".',
+                'Tienes 30 minutos; si se vence, vuelve a pulsar Conectar.',
+            ],
+        });
+    }));
+
+    // Interruptor de emergencia: no exige elegibilidad, solo sesión y rol.
+    router.post('/revoke', asyncRoute(async (req, res) => {
+        const now = clock();
+        const { userId, companyId } = req.user!;
+        const familyIds = await prisma.$transaction(async tx => {
+            // Primero el candado de Company (dentro de revokeGrantsOfCompany), luego la auditoría.
+            const ids = await repo.revokeGrantsOfCompany(companyId, 'MANUAL', now, tx);
+            if (ids.length > 0) {
+                await AuditLogService.log({
+                    companyId,
+                    userId,
+                    entityType: 'Company',
+                    entityId: companyId,
+                    action: 'DOT_REVOKED',
+                    details: { via: 'web', familyIds: ids },
+                }, tx);
+            }
+            return ids;
+        });
+        logDot('revocacion_web', { userId, companyId, revocadas: familyIds.length });
+        res.json({ revocadas: familyIds.length });
+    }));
+
+    return router;
+}

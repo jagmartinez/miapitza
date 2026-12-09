@@ -385,6 +385,33 @@ export function findActiveGrantOfCompany(companyId: number, db: Db = prisma): Pr
     });
 }
 
+/** Solo lectura: la familia revocada más reciente de la empresa (por `revokedAt`). */
+export function findLastRevokedGrantOfCompany(companyId: number, db: Db = prisma): Promise<OAuthGrant | null> {
+    return db.oAuthGrant.findFirst({
+        where: { companyId, revokedAt: { not: null } },
+        orderBy: [{ revokedAt: 'desc' }, { id: 'desc' }],
+    });
+}
+
+/** Solo lectura: ¿la empresa creó alguna familia después de `after`? */
+export async function hasGrantCreatedAfter(companyId: number, after: Date, db: Db = prisma): Promise<boolean> {
+    const count = await db.oAuthGrant.count({ where: { companyId, createdAt: { gt: after } } });
+    return count > 0;
+}
+
+/** Solo lectura: familias revocadas en `(since, until]`, de todas las empresas (alertas del mantenimiento). */
+export function listGrantsRevokedBetween(
+    since: Date,
+    until: Date,
+    db: Db = prisma,
+): Promise<Array<Pick<OAuthGrant, 'familyId' | 'companyId' | 'revokedReason' | 'revokedAt'>>> {
+    return db.oAuthGrant.findMany({
+        where: { revokedAt: { gt: since, lte: until } },
+        select: { familyId: true, companyId: true, revokedReason: true, revokedAt: true },
+        orderBy: [{ revokedAt: 'asc' }, { id: 'asc' }],
+    });
+}
+
 /** Revoca la familia si sigue activa. `true` solo si esta llamada la revocó. */
 export async function revokeGrant(
     familyId: string,
@@ -522,6 +549,22 @@ export async function recordRejection(
 export function listRejections(limit: number, db: Db = prisma): Promise<DotRejectedAttempt[]> {
     const take = Math.min(Math.max(Math.trunc(limit) || 1, 1), 500);
     return db.dotRejectedAttempt.findMany({ orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take });
+}
+
+/** Solo lectura: el rechazo más reciente posterior a `since`, o `null`. */
+export function findLatestRejectionSince(since: Date, db: Db = prisma): Promise<DotRejectedAttempt | null> {
+    return db.dotRejectedAttempt.findFirst({
+        where: { createdAt: { gt: since } },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    });
+}
+
+/** Solo lectura: rechazos registrados en `(since, until]` (alertas del mantenimiento). */
+export function listRejectionsBetween(since: Date, until: Date, db: Db = prisma): Promise<DotRejectedAttempt[]> {
+    return db.dotRejectedAttempt.findMany({
+        where: { createdAt: { gt: since, lte: until } },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    });
 }
 
 // ----------------------------------------------------------- Mantenimiento

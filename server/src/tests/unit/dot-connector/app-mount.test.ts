@@ -140,7 +140,7 @@ describe('montaje del conector en app.ts', () => {
         expect(r.headers['cross-origin-opener-policy']).toBe('unsafe-none');
     });
 
-    it('/api/health con Origin ajeno sigue sin ACAO', async () => {
+    it('/api/health con Origin ajeno sigue sin ACAO; /api/dot-connector pasa por auth y CSRF de /api', async () => {
         const { app } = on();
         const r = await request(app).get('/api/health').set('Origin', 'https://evil.test');
         expect(r.headers['access-control-allow-origin']).toBeUndefined();
@@ -150,11 +150,29 @@ describe('montaje del conector en app.ts', () => {
         expect(ok.headers['access-control-allow-credentials']).toBe('true');
         // El router del conector no toca rutas ajenas (sin línea de log dot).
         expect(logs.some(l => l.includes('"scope":"dot"'))).toBe(false);
+
+        // API web del conector: sin sesión → 401; POST sin token CSRF → 403 del CSRF de /api.
+        expect((await request(app).get('/api/dot-connector/status')).status).toBe(401);
+        for (const path of ['/api/dot-connector/revoke', '/api/dot-connector/pre-authorizations']) {
+            const r2 = await request(app).post(path).set('Cookie', 'token=x').send({});
+            expect(r2.status).toBe(403);
+            expect(r2.body.message).toBe('CSRF token inválido');
+        }
     });
 
-    it('apagado → /mcp y /.well-known/oauth-authorization-server dan 404', async () => {
-        const { app, dotConnector } = loadApp({ ...ON, DOT_CONNECTOR_ENABLED: 'false' });
+    it('apagado → /mcp y /.well-known/oauth-authorization-server dan 404; /api/dot-connector montado sin cargar el resto del conector', async () => {
+        const NO_CARGAR = ['repo', 'consent', 'maintenance', 'config', 'index', 'eligibility'];
+        let loaded!: Loaded;
+        jest.isolateModules(() => {
+            for (const [k, v] of Object.entries({ ...ON, DOT_CONNECTOR_ENABLED: 'false' })) process.env[k] = v;
+            for (const m of NO_CARGAR) jest.doMock(`../../../dot-connector/${m}`, () => { throw new Error(`no debe cargarse: ${m}`); });
+            const mod = require('../../../app');
+            loaded = { app: mod.default, prisma: null, dotConnector: mod.dotConnector ?? null };
+        });
+        for (const m of NO_CARGAR) jest.dontMock(`../../../dot-connector/${m}`);
+        const { app, dotConnector } = loaded;
         expect(dotConnector).toBeNull();
+        expect((await request(app).get('/api/dot-connector/status')).status).toBe(401);
         expect((await request(app).post('/mcp').send({})).status).toBe(404);
         expect((await request(app).get('/.well-known/oauth-authorization-server')).status).toBe(404);
         expect((await request(app).options('/mcp').set('Origin', 'http://localhost:6274')).headers['access-control-allow-origin']).toBeUndefined();

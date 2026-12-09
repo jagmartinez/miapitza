@@ -58,6 +58,7 @@ import { getUploadsDir } from './utils/storage';
 import prisma from './utils/prisma';
 import { isDotConnectorPath } from './dot-connector/paths';
 import type { DotConnectorHandle } from './dot-connector';
+import { buildDotWebRouter } from './dot-connector/web-routes';
 
 dotenv.config();
 
@@ -271,6 +272,8 @@ app.use('/api/sales-channels', salesChannelRoutes);
 app.use('/api/production-recipes', productionRecipeRoutes);
 app.use('/api/production-orders', productionOrderRoutes);
 app.use('/api/admin', adminRoutes);
+// Asistente IA (dot) para la web: siempre montado; apagado responde { habilitado: false } y 404.
+app.use('/api/dot-connector', buildDotWebRouter(dotConnector));
 
 // API v1 versioned router (new endpoints go here)
 app.use('/api/v1', v1Router);

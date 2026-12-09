@@ -1,5 +1,5 @@
 import http from 'http';
-import app from './app';
+import app, { dotConnector } from './app';
 import prisma from './utils/prisma';
 import { WebSocketService } from './services/websocket.service';
 import { SettingService } from './services/setting.service';
@@ -35,6 +35,7 @@ WebSocketService.initialize(server);
 let sessionPurgeTimer: ReturnType<typeof setInterval> | undefined;
 let fileCleanupTimer: ReturnType<typeof setInterval> | undefined;
 let biometricMaintenanceTimer: ReturnType<typeof setInterval> | undefined;
+let stopDotMaintenance: (() => void) | undefined;
 
 // The compare-and-swap lease in FileCleanupService makes this safe on every
 // replica, after storage identity has been proven.
@@ -115,6 +116,12 @@ async function bootstrap(): Promise<void> {
 
     NotificationService.start();
 
+    // Conector dot: el mantenimiento solo existe con el conector encendido (carga diferida).
+    if (dotConnector) {
+        const { startDotMaintenance } = require('./dot-connector/maintenance') as typeof import('./dot-connector/maintenance');
+        stopDotMaintenance = startDotMaintenance(dotConnector);
+    }
+
     server.listen(PORT, () => {
         console.log(`⚡️[server]: Server is running at http://localhost:${PORT}`);
         console.log('🔌 [websocket]: WebSocket server is ready');
@@ -132,6 +139,8 @@ const shutdown = async () => {
     if (sessionPurgeTimer) clearInterval(sessionPurgeTimer);
     if (fileCleanupTimer) clearInterval(fileCleanupTimer);
     if (biometricMaintenanceTimer) clearInterval(biometricMaintenanceTimer);
+    stopDotMaintenance?.();
+    dotConnector?.stop();
     await prisma.$disconnect();
     if (!server.listening) {
         process.exit(0);
