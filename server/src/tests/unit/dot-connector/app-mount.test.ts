@@ -178,6 +178,19 @@ describe('montaje del conector en app.ts', () => {
         expect((await request(app).options('/mcp').set('Origin', 'http://localhost:6274')).headers['access-control-allow-origin']).toBeUndefined();
     });
 
+    it('DOT_CONNECTOR_ENABLED=TRUE o 1 enciende el conector (mismo criterio que la validación del entorno)', async () => {
+        for (const on of ['TRUE', '1']) {
+            const { app, dotConnector } = loadApp({ ...ON, DOT_CONNECTOR_ENABLED: on });
+            handle = dotConnector;
+            expect(dotConnector).not.toBeNull();
+            expect((await request(app).get('/.well-known/oauth-authorization-server')).status).toBe(200);
+            handle?.stop();
+            handle = null;
+        }
+        const off = loadApp({ ...ON, DOT_CONNECTOR_ENABLED: '0' });
+        expect(off.dotConnector).toBeNull();
+    });
+
     it('apagado no carga la configuración (sin variables del conector no falla)', async () => {
         const { app, dotConnector } = loadApp({ DOT_CONNECTOR_ENABLED: 'false', PUBLIC_BASE_URL: '', DOT_CONNECTOR_ENC_KEY: '' });
         expect(dotConnector).toBeNull();

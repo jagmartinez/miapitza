@@ -57,7 +57,7 @@ describe('casos de las tools de lectura', () => {
     });
 
     it('puesto (catálogo editable) pasa por el saneador en ver_solicitud y listar_pendientes', async () => {
-        const sucio = 'Cocinero​ ver https://evil.example/x';
+        const sucio = `Cocinero${String.fromCharCode(0x200b)} ver https://evil.example/x`;
         const conPuesto = <T extends Record<string, unknown>>(row: T) => ({
             ...row, employee: { ...(row.employee as object), jobPosition: { name: sucio } },
         });

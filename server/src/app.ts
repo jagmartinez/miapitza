@@ -59,6 +59,7 @@ import prisma from './utils/prisma';
 import { isDotConnectorPath } from './dot-connector/paths';
 import type { DotConnectorHandle } from './dot-connector';
 import { buildDotWebRouter } from './dot-connector/web-routes';
+import { parseDotConnectorFlag } from './dot-connector/flag';
 
 dotenv.config();
 
@@ -66,7 +67,8 @@ const app: Express = express();
 
 // Conector dot (ChatGPT): apagado por defecto. Apagado, nada se monta ni se
 // carga su configuración y la app se comporta igual que antes.
-const dotEnabled = process.env.DOT_CONNECTOR_ENABLED?.trim() === 'true';
+// Mismo criterio que la validación del entorno (true/1, sin importar mayúsculas).
+const dotEnabled = parseDotConnectorFlag(process.env.DOT_CONNECTOR_ENABLED) === true;
 /** Encendido el conector, sus rutas saltan `mw`: traen su propio CORS y sus parsers. */
 const bypassForDot = (mw: express.RequestHandler): express.RequestHandler =>
     dotEnabled ? (req, res, next) => (isDotConnectorPath(req.path) ? next() : mw(req, res, next)) : mw;

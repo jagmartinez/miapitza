@@ -1,6 +1,7 @@
 import { describe, expect, it } from '@jest/globals';
 import { dotConfigErrors, loadDotConfig } from '../../../dot-connector/config';
 import { collectEnvironmentErrors } from '../../../utils/env-validation';
+import { parseDotConnectorFlag } from '../../../dot-connector/flag';
 
 const KEY = Buffer.alloc(32, 7).toString('base64');
 
@@ -97,6 +98,23 @@ describe('dot-connector config', () => {
     it('loadDotConfig lanza con todos los errores juntos', () => {
         expect(() => loadDotConfig({ ...base, PUBLIC_BASE_URL: 'http://x.com', DOT_REFRESH_GRACE_SECONDS: '700' }))
             .toThrow(/PUBLIC_BASE_URL[\s\S]*DOT_REFRESH_GRACE_SECONDS/);
+    });
+
+    it('parseDotConnectorFlag: true/false/1/0 sin importar mayúsculas; lo demás es null', () => {
+        for (const v of ['true', 'TRUE', 'True', ' true ', '1']) expect(parseDotConnectorFlag(v)).toBe(true);
+        for (const v of ['false', 'FALSE', 'False', '0', '', '  ', undefined]) expect(parseDotConnectorFlag(v)).toBe(false);
+        for (const v of ['si', 'yes', 'on', '2', 'verdadero']) expect(parseDotConnectorFlag(v)).toBeNull();
+    });
+
+    it('collectEnvironmentErrors: TRUE y 1 validan el conector; un valor inválido falla con mensaje claro', () => {
+        const env = { NODE_ENV: 'development', JWT_SECRET: 'un-secreto-de-desarrollo-suficientemente-largo' } as NodeJS.ProcessEnv;
+        for (const on of ['TRUE', '1', 'True']) {
+            expect(collectEnvironmentErrors({ ...env, DOT_CONNECTOR_ENABLED: on }).join('\n')).toMatch(/PUBLIC_BASE_URL[\s\S]*DOT_CONNECTOR_ENC_KEY/);
+        }
+        for (const off of ['FALSE', '0']) expect(collectEnvironmentErrors({ ...env, DOT_CONNECTOR_ENABLED: off })).toEqual([]);
+        expect(collectEnvironmentErrors({ ...env, DOT_CONNECTOR_ENABLED: 'yes' })).toEqual([
+            'DOT_CONNECTOR_ENABLED must be true, false, 1 or 0 (case-insensitive); received "yes".',
+        ]);
     });
 
     it('collectEnvironmentErrors valida el conector solo si DOT_CONNECTOR_ENABLED=true', () => {
