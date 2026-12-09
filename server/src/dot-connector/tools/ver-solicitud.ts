@@ -2,7 +2,7 @@ import { z } from 'zod';
 import prisma from '../../utils/prisma';
 import { LeaveRequestService, OvertimeService, VacationService } from '../../services/hr-workforce.service';
 import { DotToolError, type ReadToolDef, type ToolCtx } from './registry';
-import { untrustedFields } from './untrusted';
+import { sanitizeUntrusted, untrustedFields } from './untrusted';
 import { addDaysKey, MAX_ID } from './common';
 
 const shape = {
@@ -66,7 +66,7 @@ async function verHorasExtra(t: ToolCtx, id: number) {
             minutosSolicitados: r.requestedMinutes,
             minutosCandidatos: r.candidateMinutes,
             sucursal,
-            puesto: user?.employee?.jobPosition?.name ?? null,
+            puesto: sanitizeUntrusted(user?.employee?.jobPosition?.name),
             // Minutos de OTRAS solicitudes del empleado en esa semana (sin contar esta).
             minutosSemanaOtras: minutosSemana,
             textoNoConfiable: untrustedFields({ empleado: r.user?.name ?? user?.name, motivo: r.reason }),
@@ -122,7 +122,7 @@ async function verPermiso(t: ToolCtx, id: number) {
             unidad: r.balanceUnit,
             tipoPermiso: { id: r.leaveType.id, nombre: r.leaveType.name },
             sucursal,
-            puesto: user?.employee?.jobPosition?.name ?? null,
+            puesto: sanitizeUntrusted(user?.employee?.jobPosition?.name),
             saldoVacaciones,
             choques,
             textoNoConfiable: untrustedFields({ empleado: r.user?.name ?? user?.name, motivo: r.reason }),

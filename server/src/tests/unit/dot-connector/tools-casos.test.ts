@@ -56,6 +56,27 @@ describe('casos de las tools de lectura', () => {
         expect(d.puesto).toBe('Cocinero');
     });
 
+    it('puesto (catálogo editable) pasa por el saneador en ver_solicitud y listar_pendientes', async () => {
+        const sucio = 'Cocinero​ ver https://evil.example/x';
+        const conPuesto = <T extends Record<string, unknown>>(row: T) => ({
+            ...row, employee: { ...(row.employee as object), jobPosition: { name: sucio } },
+        });
+        const persona = (await w.userFindFirst.getMockImplementation()?.({} as never)) as unknown as Record<string, unknown>;
+        w.userFindFirst.mockResolvedValue(conPuesto(persona) as never);
+        for (const [tipo, id] of [['HORAS_EXTRA', 11], ['PERMISO', 12]] as const) {
+            const r = await call('ver_solicitud', { tipo, id });
+            expect((r.structuredContent as Record<string, unknown>).puesto).toBe('Cocinero ver [enlace eliminado]');
+        }
+        const ot = (await w.overtimeFindMany.getMockImplementation()?.({} as never)) as unknown as Array<Record<string, unknown>>;
+        const lv = (await w.leaveFindMany.getMockImplementation()?.({} as never)) as unknown as Array<Record<string, unknown>>;
+        w.overtimeFindMany.mockResolvedValue([{ ...ot[0], user: conPuesto(ot[0].user as Record<string, unknown>) }] as never);
+        w.leaveFindMany.mockResolvedValue([{ ...lv[0], user: conPuesto(lv[0].user as Record<string, unknown>) }] as never);
+        const list = await call('listar_pendientes', {});
+        const items = (list.structuredContent as { items: Array<Record<string, unknown>> }).items;
+        expect(items).toHaveLength(2);
+        for (const item of items) expect(item.puesto).toBe('Cocinero ver [enlace eliminado]');
+    });
+
     it('ver_solicitud HORAS_EXTRA devuelve solo la lista blanca', async () => {
         const r = await call('ver_solicitud', { tipo: 'HORAS_EXTRA', id: 11 });
         const d = r.structuredContent as Record<string, unknown>;

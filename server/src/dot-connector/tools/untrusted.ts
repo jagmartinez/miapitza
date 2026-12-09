@@ -13,11 +13,14 @@ const SCHEME_RE = /(?<![\p{L}\p{N}])\p{L}[\p{L}\p{N}+.-]*:(?=\S)\S+/gu;
 /** IPv4 con puerto y ruta opcionales. */
 const IPV4_RE = /(?<![\p{L}\p{N}.])(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?(?:[/?#]\S*)?/gu;
 /**
- * Host `etiqueta(.etiqueta)+` cuya última etiqueta tiene al menos 2 letras, con
- * puerto y ruta opcionales. `3.50` y `10.30` sobreviven; prosa como `algo.es`
- * se elimina (falso positivo aceptado).
+ * Host `etiqueta(.etiqueta)+` con puerto y ruta opcionales. La última etiqueta
+ * es solo letras (2 o más) o punycode `xn--…`, y la primera no es solo dígitos:
+ * `3.50`, `10.30pm`, `2.5kg` y `Mesa 5.Luego` sobreviven; `bit.ly` y
+ * `a.b.example.org` no. Prosa como `algo.es` se elimina (falso positivo
+ * aceptado). Tras una primera etiqueta numérica el resto se sigue evaluando:
+ * `1.evil.com` pierde `evil.com`.
  */
-const HOST_RE = /(?<![\p{L}\p{N}-])[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.(?:[\p{L}\p{N}-]*\p{L}){2}[\p{L}\p{N}-]*(?![\p{L}\p{N}-])(?::\d+)?(?:[/?#]\S*)?/gu;
+const HOST_RE = /(?<![\p{L}\p{N}-])(?!\p{N}+\.)[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.(?:\p{L}{2,}|xn--[\p{L}\p{N}-]+)(?![\p{L}\p{N}-])(?::\d+)?(?:[/?#]\S*)?/gu;
 /** Puntos que un navegador acepta como separador de host y que NFKC no convierte en ".". */
 const DOT_LIKE_RE = /[\u3002\uFF0E\uFF61\uFE52]/g;
 /** Controles (Cc) y caracteres de formato (Cf): bidi, ancho cero, BOM y el bloque Tags (texto invisible). */

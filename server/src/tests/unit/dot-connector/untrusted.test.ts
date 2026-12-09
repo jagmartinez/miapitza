@@ -43,8 +43,30 @@ describe('sanitizeUntrusted', () => {
         ['Turno 10.30', 'Turno 10.30'],
         ['Total 1,250.75 a las 10:30', 'Total 1,250.75 a las 10:30'],
         ['Fin de turno. Luego caja.', 'Fin de turno. Luego caja.'],
+        // Productos con medidas: la última etiqueta lleva dígitos, no es un dominio.
+        ['Harina 2.5kg x10', 'Harina 2.5kg x10'],
+        ['Queso 0.5lb', 'Queso 0.5lb'],
+        ['Aceite 1.5lt', 'Aceite 1.5lt'],
+        ['Entrada 10.30pm', 'Entrada 10.30pm'],
+        ['Mesa 5.Luego caja', 'Mesa 5.Luego caja'],
+        ['versión v1.2', 'versión v1.2'],
     ])('texto normal sobrevive: %s', (input, expected) => {
         expect(sanitizeUntrusted(input)).toBe(expected);
+    });
+
+    it.each([
+        ['bit.ly', 'antes [enlace eliminado] después'],
+        ['evil.com', 'antes [enlace eliminado] después'],
+        ['a.b.example.org', 'antes [enlace eliminado] después'],
+        ['evil.xn--p1ai', 'antes [enlace eliminado] después'],
+        // Una primera etiqueta numérica no deja pasar el dominio que sigue.
+        ['1.evil.com', 'antes 1.[enlace eliminado] después'],
+        ['123.bit.ly/x', 'antes 123.[enlace eliminado] después'],
+        ['2.5kg.evil.com', 'antes 2.[enlace eliminado] después'],
+    ])('dominios siguen fuera: %s', (link, expected) => {
+        const out = sanitizeUntrusted(`antes ${link} después`)!;
+        expect(out).toBe(expected);
+        expect(out).not.toMatch(/evil|bit\.ly|example|xn--/);
     });
 
     it('1000 chars → ≤280', () => {

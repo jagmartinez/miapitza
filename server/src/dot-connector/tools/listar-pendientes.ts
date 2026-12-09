@@ -4,7 +4,7 @@ import prisma from '../../utils/prisma';
 import { ROLES } from '../../constants/roles';
 import type { ReadToolDef } from './registry';
 import { resolveBranchIds } from './scope';
-import { untrustedFields } from './untrusted';
+import { sanitizeUntrusted, untrustedFields } from './untrusted';
 import { branchNames, horasDesde, MAX_ID, sucursalOf } from './common';
 
 const shape = {
@@ -58,7 +58,7 @@ export const listarPendientes: ReadToolDef<typeof shape> = {
                     tipo: 'HORAS_EXTRA',
                     id: r.id,
                     sucursal: sucursalOf(branchOf(r), names),
-                    puesto: r.user?.employee?.jobPosition?.name ?? null,
+                    puesto: sanitizeUntrusted(r.user?.employee?.jobPosition?.name),
                     fecha: dateKey(r.date),
                     minutosSolicitados: r.requestedMinutes,
                     antiguedadHoras: horasDesde(r.createdAt, now),
@@ -88,7 +88,7 @@ export const listarPendientes: ReadToolDef<typeof shape> = {
                     tipo: 'PERMISO',
                     id: r.id,
                     sucursal: r.branch ? { id: r.branch.id, nombre: r.branch.name } : null,
-                    puesto: r.user?.employee?.jobPosition?.name ?? null,
+                    puesto: sanitizeUntrusted(r.user?.employee?.jobPosition?.name),
                     fecha: { desde: dateKey(r.startDate), hasta: dateKey(r.endDate) },
                     cantidad: Number(r.requestedAmount),
                     unidad: r.balanceUnit,
