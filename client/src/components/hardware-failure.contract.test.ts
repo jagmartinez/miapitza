@@ -57,7 +57,9 @@ describe('Browser hardware fail-closed contracts', () => {
     expect(tablesSource).toContain("invoiceTicket(invoice, isFiscalReprint ? 'factura' : 'cuenta'");
     expect(tablesSource).toContain('renderPreInvoiceHtml(invoice)');
     expect(paymentModalSource).toContain("invoiceTicket(invoice, 'factura'");
-    expect(paymentModalSource).toContain('renderInvoiceHtml(invoice)');
+    // Cuenta dividida: las facturas de comensal salen en un solo trabajo y su método anterior es la única ventana.
+    expect(paymentModalSource).toContain('renderInvoiceHtml(pending[0])');
+    expect(paymentModalSource).toContain('renderInvoicesHtml(pending)');
     expect(paymentModalSource).toContain('const invoiceWindow = reserveInvoiceWindow(orderId)');
     expect(cashShiftSource).toContain('cashReportTicket(');
     expect(cashShiftSource).toContain('buildCashShiftReportHtml(');

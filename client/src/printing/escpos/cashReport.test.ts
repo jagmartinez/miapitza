@@ -75,4 +75,27 @@ describe('cashReportTicket', () => {
         const empty = { ...input, movements: { in: [], out: [] } } as unknown as CashShiftReportInput;
         expect(text(cashReportTicket(empty, cfg)).all).toContain('No se registraron movimientos adicionales');
     });
+    it('lleva el encabezado, las ventas por medio de pago y los dólares del reporte de producción', () => {
+        const full = {
+            ...input,
+            header: { companyName: 'Mia Pitza SA', ruc: 'J0310000000001', branchName: 'Centro', branchAddress: 'Av. Central', branchPhone: '2222-0000' },
+            salesByMethod: { cash: 1234.5, card: 300, transfer: 50, paymentCount: 42 },
+            discounts: 15,
+            tips: 0,
+            counts: { ...(input.counts as object), usdBills: [{ denomination: 20, count: 2 }, { denomination: 5, count: 0 }] },
+        } as unknown as CashShiftReportInput;
+        const { all, lines } = text(cashReportTicket(full, cfg));
+        expect(all).toContain('Mia Pitza SA');
+        expect(all).toContain('RUC J0310000000001');
+        expect(all).toContain('Centro - Av. Central - Tel. 2222-0000');
+        expect(all).toContain('VENTAS POR MEDIO DE PAGO');
+        expect(all).toMatch(/Tarjeta\s+C\$ 300\.00/);
+        expect(all).toMatch(/Total vendido\s+C\$ 1584\.50/);
+        expect(all).toMatch(/Ordenes cobradas\s+42/);
+        expect(all).toMatch(/Descuentos aplicados\s+C\$ 15\.00/);
+        expect(all).not.toContain('Propinas');
+        expect(all).toMatch(/Billete US\$ 20\s+2\s+US\$ 40\.00/);
+        expect(all).not.toContain('Billete US$ 5');
+        expect(lines.every((l) => l.length <= 48)).toBe(true);
+    });
 });

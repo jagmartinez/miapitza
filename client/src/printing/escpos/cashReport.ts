@@ -21,7 +21,7 @@ const hhmm = (value: string) => {
 
 /** Reporte de cierre de turno para la impresora térmica: los mismos datos que `buildCashShiftReportHtml`. */
 export function cashReportTicket(data: CashShiftReportInput, cfg: EscPosConfig): Uint8Array {
-    const { shift, amounts, movements, counts, symbol } = data;
+    const { shift, amounts, movements, counts, symbol, header, salesByMethod, discounts, tips } = data;
     const b = new EscPosBuilder(cfg);
     const t = (s: unknown) => ticketText(String(s ?? ''), cfg.codePage);
     const cur = t(symbol);
@@ -31,7 +31,17 @@ export function cashReportTicket(data: CashShiftReportInput, cfg: EscPosConfig):
         wrap(t(s), TICKET_WIDTH - prefix.length).forEach((l, i) => b.text((i === 0 ? prefix : pad) + l));
     };
 
-    b.init().align('center').bold(true).size('double');
+    b.init().align('center');
+    // Encabezado de la empresa y sucursal, como el reporte HTML.
+    if (header?.companyName) {
+        b.bold(true);
+        wrapped(header.companyName);
+        b.bold(false);
+    }
+    if (header?.ruc) wrapped(`RUC ${header.ruc}`);
+    const branchLine = [header?.branchName, header?.branchAddress, header?.branchPhone ? `Tel. ${header.branchPhone}` : ''].filter(Boolean).join(' - ');
+    if (branchLine) wrapped(branchLine);
+    b.bold(true).size('double');
     for (const l of wrap('CIERRE DE CAJA', DOUBLE_WIDTH)) b.text(l);
     b.size('normal').bold(false);
     wrapped(`Turno #${shift.id}`);
@@ -56,10 +66,29 @@ export function cashReportTicket(data: CashShiftReportInput, cfg: EscPosConfig):
     if (amounts.expectedEndAmount !== undefined) b.bold(true).line('Diferencia', m(amounts.difference)).bold(false);
     b.rule('-');
 
+    if (salesByMethod) {
+        const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+        const rows = [
+            { label: 'Efectivo', value: Number(salesByMethod.cash) },
+            { label: 'Tarjeta', value: Number(salesByMethod.card) },
+            { label: 'Transferencia / otros', value: Number(salesByMethod.transfer) },
+        ].filter((row) => Number.isFinite(row.value));
+        b.bold(true).text('VENTAS POR MEDIO DE PAGO').bold(false);
+        for (const row of rows) b.line(row.label, m(row.value));
+        b.bold(true).line('Total vendido', m(rows.reduce((sum, row) => sum + row.value, 0))).bold(false);
+        b.line('Ordenes cobradas', String(Number(salesByMethod.paymentCount) || 0));
+        if (finite(discounts) && discounts > 0) b.line('Descuentos aplicados', m(discounts));
+        if (finite(tips) && tips > 0) b.line('Propinas', m(tips));
+        b.rule('-');
+    }
+
     b.bold(true).text('BILLETAJE (EFECTIVO)').bold(false);
     b.line('Denominación        Cant.', 'Subtotal');
     for (const r of counts.bills) b.line(`Billete ${cur} ${r.denomination}`.padEnd(20) + String(r.count).padStart(5), m(r.denomination * r.count));
     for (const r of counts.coins) b.line(`Moneda ${cur} ${money(r.denomination)}`.padEnd(20) + String(r.count).padStart(5), m(r.denomination * r.count));
+    for (const r of counts.usdBills ?? []) {
+        if (Number(r.count) > 0) b.line(`Billete US$ ${r.denomination}`.padEnd(20) + String(r.count).padStart(5), `US$ ${money(r.denomination * r.count)}`);
+    }
     b.rule('-').bold(true).line('TOTAL EFECTIVO', m(amounts.actualEndAmount)).bold(false);
     b.rule('-');
 

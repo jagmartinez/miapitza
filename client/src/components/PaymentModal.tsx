@@ -165,6 +165,16 @@ function reserveInvoiceWindow(orderId: number): Window | null {
     }
 }
 
+function concatBytes(parts: Uint8Array[]): Uint8Array {
+    const out = new Uint8Array(parts.reduce((n, part) => n + part.length, 0));
+    let offset = 0;
+    for (const part of parts) {
+        out.set(part, offset);
+        offset += part.length;
+    }
+    return out;
+}
+
 function completionInvoices(completion: PaymentCompletion): PrintableInvoiceSnapshot[] {
     if (completion.fiscalInvoices && completion.fiscalInvoices.length > 0) return completion.fiscalInvoices;
     return completion.fiscalInvoice ? [completion.fiscalInvoice] : [];
@@ -188,15 +198,15 @@ function presentFiscalInvoice(
     const invoices = completionInvoices(completion);
     if (invoices.length > 0 && !invoiceWindow && salonPrinterReady()) {
         // El cobro ya está hecho: no se espera ni se bloquea; un fallo deja un aviso con Reintentar / Usar método anterior.
-        // Cuenta dividida: cada factura de comensal sale como su propio ticket (una sola cola, en orden).
-        for (const invoice of invoices) {
-            const key = String(invoice.invoiceNumber);
-            if (autoPrintedInvoices.has(key)) continue;
-            autoPrintedInvoices.add(key);
+        // Cuenta dividida: todas las facturas de comensal van en UN solo trabajo (un ticket cortado por factura),
+        // igual que la única ventana del método anterior; así un fallo deja un solo aviso que las cubre todas.
+        const pending = invoices.filter((invoice) => !autoPrintedInvoices.has(String(invoice.invoiceNumber)));
+        if (pending.length > 0) {
+            pending.forEach((invoice) => autoPrintedInvoices.add(String(invoice.invoiceNumber)));
             void printWithFallback({
-                label: invoices.length > 1 ? `la factura ${key}` : 'la factura',
-                build: (cfg) => invoiceTicket(invoice, 'factura', cfg),
-                legacyHtml: () => renderInvoiceHtml(invoice),
+                label: pending.length > 1 ? 'las facturas' : 'la factura',
+                build: (cfg) => concatBytes(pending.map((invoice) => invoiceTicket(invoice, 'factura', cfg))),
+                legacyHtml: () => (pending.length > 1 ? renderInvoicesHtml(pending) : renderInvoiceHtml(pending[0])),
             });
         }
         return true;
