@@ -58,7 +58,7 @@ import { useSeatAccounts } from '../hooks/useSeatAccounts';
 import { seatCountFor } from '../utils/seatAccounts';
 import { markErrorHandled, notifyError } from '../services/notify';
 import { invoiceTicket } from '../printing/escpos/templates';
-import { openHtmlWindow, printWithFallback, salonPrinterReady } from '../printing/salonPrint';
+import { printWithFallback, salonPrinterReady } from '../printing/salonPrint';
 
 type TablesView = 'tiles' | 'plan' | 'list';
 const TABLES_VIEW_KEY = 'tables.view';
@@ -603,13 +603,11 @@ export default function Tables() {
                 ? renderInvoiceHtml(invoice)
                 : renderPreInvoiceHtml(invoice);
             if (useBluetooth) {
-                // Un fallo de impresión nunca bloquea: queda un aviso con Reintentar / Usar método anterior.
-                await printWithFallback({
+                // Sin esperar: el estado de la orden se actualiza ya; el fallo deja un aviso (Reintentar / Usar método anterior).
+                void printWithFallback({
                     label: isFiscalReprint ? 'la factura' : 'la cuenta',
                     build: (cfg) => invoiceTicket(invoice, isFiscalReprint ? 'factura' : 'cuenta', cfg),
-                    legacy: () => {
-                        if (!openHtmlWindow(invoiceHtml)) showError('No se pudo abrir la factura. Permite ventanas emergentes e inténtalo de nuevo.');
-                    },
+                    legacyHtml: () => invoiceHtml,
                 });
             } else if (invoiceWindow) {
                 invoiceWindow.document.open();

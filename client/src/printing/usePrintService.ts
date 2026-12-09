@@ -11,6 +11,9 @@ const queue = createPrintQueue(transport);
 /** Envío directo a la cola de la pestaña (ciclo automático de cocina). */
 export const printBytes = (bytes: Uint8Array): Promise<void> => queue.run(bytes);
 
+/** Web Serial disponible en este navegador (sin abrir diálogos). */
+export const isWebSerialSupported = (): boolean => transport.isSupported();
+
 export function usePrintService() {
   const [config, setConfig] = useState<WebPrinterConfig | null>(() => loadPrinterConfig());
   const [paired, setPaired] = useState(false);

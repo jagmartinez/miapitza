@@ -18,7 +18,7 @@ import {
 import { paymentsAPI, splitBillAPI } from '../services/api';
 import type { Order, PaymentMethodType, SplitPlanInput } from '../types';
 import { invoiceTicket } from '../printing/escpos/templates';
-import { openHtmlWindow, printWithFallback, salonPrinterReady } from '../printing/salonPrint';
+import { printWithFallback, salonPrinterReady } from '../printing/salonPrint';
 import { isCashPaymentMethodType } from '../utils/paymentAccess';
 import { newIdempotencyKey } from '../utils/idempotency';
 import {
@@ -196,11 +196,7 @@ function presentFiscalInvoice(
             void printWithFallback({
                 label: invoices.length > 1 ? `la factura ${key}` : 'la factura',
                 build: (cfg) => invoiceTicket(invoice, 'factura', cfg),
-                legacy: () => {
-                    if (!openHtmlWindow(renderInvoiceHtml(invoice))) {
-                        console.error('Invoice legacy window blocked');
-                    }
-                },
+                legacyHtml: () => renderInvoiceHtml(invoice),
             });
         }
         return true;

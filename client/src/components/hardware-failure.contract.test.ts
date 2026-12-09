@@ -64,6 +64,8 @@ describe('Browser hardware fail-closed contracts', () => {
   });
 
   it('salón: la factura del cobro se imprime una sola vez por factura y un fallo no bloquea el cobro', () => {
+    expect(tablesSource).toContain('void printWithFallback(');
+    expect(tablesSource).not.toContain('await printWithFallback(');
     expect(paymentModalSource).toContain('autoPrintedInvoices');
     expect(paymentModalSource).toContain('autoPrintedInvoices.has(');
     expect(paymentModalSource).toContain('autoPrintedInvoices.add(');

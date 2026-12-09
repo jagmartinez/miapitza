@@ -5,7 +5,7 @@ import { useParams, useNavigate } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
 import { cashShiftsAPI, cashArqueoAPI, suppliersAPI } from '../services/api';
 import { cashReportTicket } from '../printing/escpos/cashReport';
-import { openHtmlWindow, printWithFallback, salonPrinterReady } from '../printing/salonPrint';
+import { printWithFallback, salonPrinterReady } from '../printing/salonPrint';
 import { buildCashShiftReportHtml, getMovementAuditLabel, getMovementCategoryLabel, getMovementPaymentOrigin } from './cashShiftReport';
 import {
     AppSelect, Badge, Button, DataTable, DateInput, Field, FormGrid, FormSection, FullScreenModal, Input,
@@ -415,11 +415,7 @@ export default function CashShiftPage() {
                 await printWithFallback({
                     label: 'el reporte de caja',
                     build: (cfg) => cashReportTicket(reportInput, cfg),
-                    legacy: () => {
-                        if (!openHtmlWindow(buildCashShiftReportHtml(reportInput))) {
-                            showError('No se pudo abrir el reporte. Permite ventanas emergentes e inténtalo de nuevo.');
-                        }
-                    },
+                    legacyHtml: () => buildCashShiftReportHtml(reportInput),
                 });
                 return;
             }

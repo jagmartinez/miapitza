@@ -1,22 +1,18 @@
-import { createPrintQueue } from './printQueue';
 import { PrinterError, printerErrorMessage } from './transport';
-import { createWebSerialTransport } from './webSerialTransport';
+import { isWebSerialSupported, printBytes } from './usePrintService';
 import { loadPrinterConfig, type WebPrinterConfig } from './webPrinterConfig';
 import { showPrintNotice } from './printNotice';
-
-const transport = createWebSerialTransport();
-const queue = createPrintQueue(transport);
 
 /** Hay impresora de SALÓN configurada y el navegador soporta Web Serial. Nunca abre diálogos (el emparejamiento vive en /impresora). */
 export function salonPrinterReady(): boolean {
   const c = loadPrinterConfig();
-  return !!c && c.role === 'SALON' && transport.isSupported();
+  return !!c && c.role === 'SALON' && isWebSerialSupported();
 }
 
 export async function printSalonTicket(build: (cfg: WebPrinterConfig) => Uint8Array): Promise<void> {
   const cfg = loadPrinterConfig();
   if (!cfg || cfg.role !== 'SALON') throw new PrinterError('not-configured');
-  await queue.run(build(cfg));
+  await printBytes(build(cfg));
 }
 
 /** Abre el documento HTML en una ventana de impresión (método anterior). Debe llamarse desde un clic. */
@@ -42,8 +38,20 @@ export function openHtmlWindow(html: string): boolean {
 export async function printWithFallback(opts: {
   label: string;
   build: (cfg: WebPrinterConfig) => Uint8Array;
-  legacy: () => void;
+  /** HTML del documento para el método anterior. */
+  legacyHtml: () => string;
 }): Promise<boolean> {
+  const legacy = () => {
+    if (openHtmlWindow(opts.legacyHtml())) {
+      showPrintNotice(null);
+      return;
+    }
+    showPrintNotice({
+      message: 'El navegador bloqueó la ventana de impresión. Permite ventanas emergentes e inténtalo de nuevo.',
+      retry: run,
+      legacy,
+    });
+  };
   const run = async (): Promise<boolean> => {
     try {
       await printSalonTicket(opts.build);
@@ -51,7 +59,7 @@ export async function printWithFallback(opts: {
       return true;
     } catch (cause) {
       const reason = cause instanceof PrinterError ? printerErrorMessage(cause.kind) : 'Error al enviar a la impresora';
-      showPrintNotice({ message: `No se pudo imprimir ${opts.label}: ${reason}.`, retry: run, legacy: opts.legacy });
+      showPrintNotice({ message: `No se pudo imprimir ${opts.label}: ${reason}.`, retry: run, legacy });
       return false;
     }
   };

@@ -14,10 +14,8 @@ export default function PrintNoticeHost() {
     setBusy(true);
     try { await notice.retry(); } finally { setBusy(false); }
   };
-  const legacy = () => {
-    notice.legacy();
-    showPrintNotice(null);
-  };
+  // El propio método anterior limpia el aviso si abre la ventana, o lo cambia si el navegador la bloquea.
+  const legacy = () => notice.legacy();
 
   return (
     <div className="print-notice" role="alert">
