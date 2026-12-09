@@ -60,21 +60,21 @@ describe('casos de las tools de lectura', () => {
         const r = await call('ver_solicitud', { tipo: 'HORAS_EXTRA', id: 11 });
         const d = r.structuredContent as Record<string, unknown>;
         expect(Object.keys(d).sort()).toEqual([
-            'datosA', 'estado', 'fecha', 'id', 'minutosCandidatos', 'minutosSemana', 'minutosSolicitados', 'moneda',
+            'datosA', 'estado', 'fecha', 'id', 'minutosCandidatos', 'minutosSemanaOtras', 'minutosSolicitados', 'moneda',
             'puesto', 'sucursal', 'textoNoConfiable', 'tipo',
         ]);
         expect(d.sucursal).toEqual({ id: 3, nombre: 'Centro' });
         expect(w.summaryFindFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 8, companyId: 5 } }));
     });
 
-    it('minutosSemana filtra APPROVED y PENDING por separado', async () => {
+    it('minutosSemanaOtras filtra APPROVED y PENDING por separado y excluye la propia solicitud', async () => {
         const r = await call('ver_solicitud', { tipo: 'HORAS_EXTRA', id: 11 });
         // 2026-12-09 es miércoles: semana lunes 7 a domingo 13.
         const base = { userId: 21, dateFrom: '2026-12-07', dateTo: '2026-12-13' };
         expect(w.overtimeList).toHaveBeenCalledWith(5, expect.objectContaining({ ...base, status: 'APPROVED' }));
         expect(w.overtimeList).toHaveBeenCalledWith(5, expect.objectContaining({ ...base, status: 'PENDING' }));
         // Aprobadas: 45 (approvedMinutes); pendientes: 20 (la propia, id 11, no se cuenta).
-        expect(r.structuredContent!.minutosSemana).toEqual({ aprobados: 45, pendientes: 20 });
+        expect(r.structuredContent!.minutosSemanaOtras).toEqual({ aprobados: 45, pendientes: 20 });
     });
 
     it("id inexistente → 'Solicitud no encontrada'", async () => {
@@ -89,8 +89,8 @@ describe('casos de las tools de lectura', () => {
 
     it.each([
         ['listar_pendientes', { sucursalId: 66 }, (x: typeof w) => [x.overtimeFindMany, x.leaveFindMany]],
-        ['resumen_ventas', { sucursalIds: [66] }, (x: typeof w) => [x.biSummary, x.cashFindFirst]],
-        ['ocupacion', { sucursalId: 66 }, (x: typeof w) => [x.dashboard, x.heatmap]],
+        ['resumen_ventas', { sucursalIds: [66] }, (x: typeof w) => [x.biSummary, x.cashFindFirst, x.orderGroupBy]],
+        ['ocupacion', { sucursalId: 66 }, (x: typeof w) => [x.dashboard, x.hourly]],
         ['estado_cajas', { sucursalId: 66 }, (x: typeof w) => [x.cashFindMany]],
         ['alertas_inventario', { sucursalId: 66 }, (x: typeof w) => [x.lowStock]],
         ['resumen_nps', { sucursalId: 66 }, (x: typeof w) => [x.surveySummary, x.surveyResponses]],
@@ -169,16 +169,49 @@ describe('casos de las tools de lectura', () => {
         expect(w.biSummary).toHaveBeenCalledWith(expect.objectContaining({ companyId: 5, branchIds: [], period: 'custom', from: ayerKey, to: hoyKey }), expect.any(Date));
         const cashWhere = (w.cashFindFirst.mock.calls[0][0] as { where: Record<string, unknown> }).where;
         expect(cashWhere).toMatchObject({ companyId: 5, endDate: null });
+        expect(r.structuredContent!.nota).toMatch(/turno de caja abierto que empezó ayer/);
     });
 
-    it('resumen_ventas sin turno viejo: hoy → today y un getBiSummary por sucursal activa de la empresa', async () => {
+    it('resumen_ventas sin turno abierto de ayer → nota null', async () => {
+        const r = await call('resumen_ventas', { periodo: 'hoy' });
+        expect(r.structuredContent!.nota).toBeNull();
+    });
+
+    it('resumen_ventas: un solo getBiSummary para el total y porSucursal de consultas agrupadas por empresa y rango', async () => {
         const r = await call('resumen_ventas', {});
+        expect(w.biSummary).toHaveBeenCalledTimes(1);
         expect(w.biSummary).toHaveBeenCalledWith(expect.objectContaining({ companyId: 5, branchIds: [], period: 'today' }), expect.any(Date));
-        expect(w.biSummary).toHaveBeenCalledWith(expect.objectContaining({ companyId: 5, branchIds: [3], period: 'today' }), expect.any(Date));
         expect(w.branchFindMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ companyId: 5, status: 'ACTIVE' }), take: 20 }));
+        // Periodo actual y anterior: dos groupBy de órdenes y dos de notas de crédito.
+        expect(w.orderGroupBy).toHaveBeenCalledTimes(2);
+        expect(w.creditGroupBy).toHaveBeenCalledTimes(2);
+        for (const c of w.orderGroupBy.mock.calls) {
+            const where = (c[0] as { where: Record<string, any> }).where;
+            expect(where).toMatchObject({ companyId: 5, branchId: { in: [3] }, closedAt: { not: null } });
+            expect(where.closedAt.gte).toBeInstanceOf(Date);
+            expect(where.closedAt.lt).toBeInstanceOf(Date);
+        }
+        for (const c of w.creditGroupBy.mock.calls) {
+            expect((c[0] as { where: Record<string, unknown> }).where).toMatchObject({ companyId: 5, branchId: { in: [3] } });
+        }
         expect(r.structuredContent).toMatchObject({
             total: { ventasNetas: { actual: 1000, anterior: 800, deltaPct: 25 }, ordenes: { actual: 10 }, ticketPromedio: { actual: 100 } },
-            porSucursal: [{ sucursal: { id: 3, nombre: 'Centro' }, ventasNetas: { actual: 1000 } }],
+            // 1200 − 200 de crédito = 1000 en 12 órdenes; mismo valor en el periodo anterior (mock) → delta 0.
+            porSucursal: [{
+                sucursal: { id: 3, nombre: 'Centro' },
+                ventasNetas: { actual: 1000, anterior: 1000, deltaPct: 0 },
+                ordenes: { actual: 12, anterior: 12, deltaPct: 0 },
+                ticketPromedio: { actual: 83.33 },
+            }],
+        });
+    });
+
+    it('resumen_ventas: sucursal sin ventas → ceros y deltaPct null', async () => {
+        w.orderGroupBy.mockResolvedValue([] as never);
+        w.creditGroupBy.mockResolvedValue([] as never);
+        const r = await call('resumen_ventas', {});
+        expect((r.structuredContent!.porSucursal as Array<Record<string, unknown>>)[0]).toMatchObject({
+            ventasNetas: { actual: 0, anterior: 0, deltaPct: null }, ordenes: { actual: 0 }, ticketPromedio: { actual: 0 },
         });
     });
 
@@ -231,6 +264,7 @@ describe('casos de las tools de lectura', () => {
     it('estado_cajas: tolerancia por sucursal del turno sin filtro', async () => {
         await call('estado_cajas', {});
         const where = (w.cashFindMany.mock.calls[0][0] as { where: Record<string, unknown> }).where;
+        expect(w.getNumber).not.toHaveBeenCalledWith(5, 5, 'cash_reconciliation_tolerance');
         expect(where).not.toHaveProperty('cashRegister');
         expect(where.companyId).toBe(5);
         // Un turno cerrado (sucursal 3); el abierto no necesita tolerancia.
@@ -238,18 +272,34 @@ describe('casos de las tools de lectura', () => {
         expect(w.getNumber).not.toHaveBeenCalledWith(5, 4, 'cash_reconciliation_tolerance');
     });
 
-    it('estado_cajas: la fecha local acota el inicio e incluye los turnos que siguen abiertos', async () => {
-        await call('estado_cajas', { fecha: '2026-12-08', sucursalId: 3 });
-        const args = w.cashFindMany.mock.calls[0][0] as { where: Record<string, unknown>; take: number };
-        expect(args.where).toEqual({
-            companyId: 5,
-            cashRegister: { branchId: 3 },
-            OR: [
-                { startDate: { gte: new Date('2026-12-08T06:00:00.000Z'), lte: new Date('2026-12-09T05:59:59.999Z') } },
-                { endDate: null },
-            ],
+    it('estado_cajas: el día local y los abiertos de días anteriores van en consultas y listas separadas', async () => {
+        const r = await call('estado_cajas', { fecha: '2026-12-08', sucursalId: 3 });
+        const calls = w.cashFindMany.mock.calls.map(c => c[0] as { where: Record<string, unknown>; take: number; orderBy: unknown });
+        const day = calls.find(c => !('endDate' in c.where))!;
+        const old = calls.find(c => c.where.endDate === null)!;
+        expect(day.where).toEqual({
+            companyId: 5, cashRegister: { branchId: 3 },
+            startDate: { gte: new Date('2026-12-08T06:00:00.000Z'), lte: new Date('2026-12-09T05:59:59.999Z') },
         });
-        expect(args.take).toBe(50);
+        expect(day.take).toBe(50);
+        expect(old.where).toEqual({ companyId: 5, cashRegister: { branchId: 3 }, endDate: null, startDate: { lt: new Date('2026-12-08T06:00:00.000Z') } });
+        expect(old.orderBy).toEqual({ startDate: 'desc' });
+        expect(w.cashCount).toHaveBeenCalledWith({ where: day.where });
+        expect(w.cashCount).toHaveBeenCalledWith({ where: old.where });
+        const d = r.structuredContent as Record<string, any>;
+        expect(d.turnos.map((x: any) => x.id)).toEqual([60, 61]);
+        expect(d.turnosAbiertosAnteriores.map((x: any) => x.id)).toEqual([62]);
+        expect(d.turnosAbiertosAnteriores[0]).toMatchObject({ estado: 'ABIERTO', clasificacion: null });
+        expect(d).toMatchObject({ totalDelDia: 2, totalAbiertosAnteriores: 1, truncado: { turnos: false, turnosAbiertosAnteriores: false } });
+        expect(r.content[0].text).toMatch(/2 turno\(s\) de caja iniciados el 2026-12-08.*1 turno\(s\) siguen abiertos desde días anteriores/);
+    });
+
+    it('estado_cajas: con más turnos que el tope marca truncado y el resumen da el total real', async () => {
+        w.cashCount.mockImplementation((async (q: { where: { endDate?: unknown } }) => (q.where.endDate === null ? 30 : 75)) as never);
+        const r = await call('estado_cajas', {});
+        const d = r.structuredContent as Record<string, any>;
+        expect(d).toMatchObject({ totalDelDia: 75, totalAbiertosAnteriores: 30, truncado: { turnos: true, turnosAbiertosAnteriores: true } });
+        expect(r.content[0].text).toMatch(/75 turno\(s\).*se muestran 2.*30 turno\(s\).*se muestran 1/);
     });
 
     it('estado_cajas: fecha imposible → error claro', async () => {
@@ -273,9 +323,13 @@ describe('casos de las tools de lectura', () => {
     it('ocupacion llama a los servicios con la sucursal validada y el periodo', async () => {
         const r = await call('ocupacion', { sucursalId: 3, periodo: 'mes' });
         expect(w.dashboard).toHaveBeenCalledWith(5, 3);
-        expect(w.heatmap).toHaveBeenCalledWith(5, 3, 'month');
-        expect(r.structuredContent).toMatchObject({ ocupacionActualPct: 40, periodo: 'mes' });
+        expect(w.hourly).toHaveBeenCalledWith(5, 3, 'month');
+        // Conteos absolutos sumados por hora local, las 24 h (8 y 23 fuera del antiguo 12-21).
+        expect(r.structuredContent).toMatchObject({
+            ocupacionActualPct: 40, periodo: 'mes', totalOrdenes: 10, horasPico: [13],
+            ordenesPorHora: [{ hora: 8, ordenes: 2 }, { hora: 13, ordenes: 7 }, { hora: 23, ordenes: 1 }],
+        });
         await call('ocupacion', {});
-        expect(w.heatmap).toHaveBeenLastCalledWith(5, undefined, 'week');
+        expect(w.hourly).toHaveBeenLastCalledWith(5, undefined, 'week');
     });
 });

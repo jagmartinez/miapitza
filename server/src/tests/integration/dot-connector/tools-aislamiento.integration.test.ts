@@ -115,6 +115,13 @@ async function seedCompany(mark: string, opts: { payrollRead: boolean; tableStat
     });
 
     const order = await prisma.order.create({ data: { companyId, branchId: branch.id, userId: employee.id } });
+    // Una orden cobrada hace una hora: `ocupacion` debe contar exactamente 1 (2 si se mezclara B).
+    await prisma.order.create({
+        data: {
+            companyId, branchId: branch.id, userId: employee.id, financialStatus: 'PAID', status: 'DELIVERED',
+            total: 100, createdAt: new Date(now - H), closedAt: new Date(now - H),
+        },
+    });
     const device = await prisma.operationalDevice.create({
         data: { companyId, branchId: branch.id, type: 'SERVICE_TABLET', name: `Tableta ${tag}`, tokenHash: sha256Hex(`dev-${tag}`), createdById: admin.id },
     });
@@ -204,7 +211,10 @@ const IDS: Record<string, (d: Record<string, any>) => Record<string, number[]>> 
     }),
     resumen_ventas: d => ({ branch: d.porSucursal.map((p: any) => p.sucursal.id) }),
     ocupacion: () => ({}),
-    estado_cajas: d => ({ shift: d.turnos.map((x: any) => x.id), branch: d.turnos.map((x: any) => x.sucursal?.id) }),
+    estado_cajas: d => {
+        const all = [...d.turnos, ...d.turnosAbiertosAnteriores];
+        return { shift: all.map((x: any) => x.id), branch: all.map((x: any) => x.sucursal?.id) };
+    },
     alertas_inventario: d => ({ product: d.productos.map((p: any) => p.productoId) }),
     resumen_nps: d => ({ survey: d.detractoresRecientes.map((r: any) => r.id), branch: d.porSucursal.map((p: any) => p.sucursal.id) }),
     alertas_negocio: d => ({ anomaly: (d.nomina.anomalias ?? []).map((x: any) => x.id) }),
@@ -255,6 +265,9 @@ describe('tools de lectura: control positivo y aislamiento por empresa', () => {
             case 'ocupacion':
                 // A tiene su única mesa ocupada; si se mezclara la mesa libre de B daría 50.
                 expect(d.ocupacionActualPct).toBe(100);
+                // Una orden cobrada por empresa: 1 si está aislado, 2 si se mezclara B.
+                expect(d.totalOrdenes).toBe(1);
+                expect(d.ordenesPorHora).toEqual([{ hora: expect.any(Number), ordenes: 1 }]);
                 break;
             case 'estado_cajas':
                 expect(ids.shift).toEqual(expect.arrayContaining(own.shift));
@@ -311,7 +324,7 @@ describe('tools de lectura: control positivo y aislamiento por empresa', () => {
 
     it('estado_cajas trae el turno de las 15:00 y el abierto desde ayer', async () => {
         const r = await call('estado_cajas');
-        const turnos = r.structuredContent!.turnos as Array<Record<string, any>>;
+        const turnos = [...r.structuredContent!.turnos, ...r.structuredContent!.turnosAbiertosAnteriores] as Array<Record<string, any>>;
         const today = turnos.find(x => x.id === A.shiftTodayId);
         const yesterday = turnos.find(x => x.id === A.shiftYesterdayId);
         expect(today).toMatchObject({ estado: 'ABIERTO', clasificacion: null, sucursal: { id: A.branchId } });
@@ -412,4 +425,88 @@ describe('tools de lectura: control positivo y aislamiento por empresa', () => {
             await prisma.overtimeRequest.deleteMany({ where: { id: { in: created.map(c => c.id) } } });
         }
     });
+    it('estado_cajas: un turno abierto hace 3 días y 55 del día pedido no desplazan los del día', async () => {
+        const register = await prisma.cashRegister.findFirstOrThrow({ where: { companyId: A.companyId } });
+        const todayStart = getZonedDayBounds(TZ).start.getTime();
+        const old = await prisma.cashShift.create({
+            data: { companyId: A.companyId, cashRegisterId: register.id, userId: A.employeeId, startDate: new Date(todayStart - 3 * 24 * H + 9 * H), startAmount: 0 },
+        });
+        // 55 turnos cerrados de hoy (antes del de las 15:00 sembrado): con el tope de 50 se trunca.
+        const many = await Promise.all(Array.from({ length: 55 }, (_, i) => prisma.cashShift.create({
+            data: {
+                companyId: A.companyId, cashRegisterId: register.id, userId: A.employeeId, startAmount: 0,
+                startDate: new Date(todayStart + 60_000 * (i + 1)), endDate: new Date(todayStart + 60_000 * (i + 2)), difference: 0,
+            },
+        })));
+        try {
+            const r = await call('estado_cajas');
+            const d = r.structuredContent!;
+            expect(d.turnos).toHaveLength(50);
+            expect(d.totalDelDia).toBe(56); // 55 + el de las 15:00; el de ayer va aparte
+            expect(d.truncado).toEqual({ turnos: true, turnosAbiertosAnteriores: false });
+            expect(d.turnos.every((x: any) => x.apertura.slice(0, 10) === zonedDateKey(new Date(), TZ))).toBe(true);
+            const anteriores = d.turnosAbiertosAnteriores.map((x: any) => x.id);
+            expect(anteriores).toEqual([A.shiftYesterdayId, old.id]);
+            expect(d.totalAbiertosAnteriores).toBe(2);
+            expect(r.content[0].text).toMatch(/56 turno\(s\).*se muestran 50.*2 turno\(s\) siguen abiertos desde días anteriores/);
+        } finally {
+            await prisma.cashShift.deleteMany({ where: { id: { in: [old.id, ...many.map(m => m.id)] } } });
+        }
+    });
+});
+
+describe('resumen_ventas con volumen', () => {
+    it('porSucursal suma la venta neta del total de BI y la tool termina muy por debajo del presupuesto', async () => {
+        const C = await seedCompany('EMPRESA_C_VOLUMEN', { payrollRead: false, tableStatus: 'AVAILABLE' });
+        const extra = await Promise.all([1, 2, 3].map(i => prisma.branch.create({ data: { companyId: C.companyId, name: `Sucursal C${i}`, code: `C${i}${RUN}` } })));
+        const branches = [C.branchId, ...extra.map(b => b.id)];
+        const now = Date.now();
+        // 3000 órdenes cobradas en 30 días repartidas en 4 sucursales; más algunas CANCELADAS no acreditadas (no cuentan).
+        const rows = Array.from({ length: 3000 }, (_, i) => {
+            const at = new Date(now - ((i * 7919) % (29 * 24 * 60)) * 60_000 - 60_000);
+            return {
+                companyId: C.companyId, branchId: branches[i % 4], userId: C.employeeId, financialStatus: 'PAID' as const,
+                status: 'DELIVERED' as const, total: 50 + (i % 37) * 3.5, createdAt: at, closedAt: at,
+            };
+        });
+        for (let i = 0; i < rows.length; i += 500) await prisma.order.createMany({ data: rows.slice(i, i + 500) });
+        await prisma.order.createMany({ data: Array.from({ length: 40 }, (_, i) => ({
+            companyId: C.companyId, branchId: branches[i % 4], userId: C.employeeId, status: 'CANCELLED' as const,
+            total: 999, closedAt: new Date(now - H), createdAt: new Date(now - H),
+        })) });
+        // Notas de crédito de los últimos días: se restan por sucursal y en el total.
+        const credited = await prisma.order.findMany({ where: { companyId: C.companyId, financialStatus: 'PAID' }, take: 3, orderBy: { id: 'asc' } });
+        for (const [i, o] of credited.entries()) {
+            await prisma.fiscalCreditNote.create({
+                data: {
+                    companyId: C.companyId, branchId: o.branchId, orderId: o.id, number: `NC-${RUN}-${i}`, series: 'NC', sequenceNumber: i + 1,
+                    originalInvoiceNumber: `F-${o.id}`, reason: 'Prueba', jurisdiction: 'NI', idempotencyKey: `nc-${RUN}-${i}`,
+                    requestHash: 'a'.repeat(64), subtotal: 20, tax: 0, tipAmount: 0, total: 20 + i,
+                    inventoryDisposition: 'NOT_CONSUMED', snapshot: {}, issuedById: C.adminId, issuedAt: new Date(now - 2 * H),
+                },
+            });
+        }
+        const authC = await authFor(C);
+        const timings: Record<string, number> = {};
+        for (const periodo of ['mes', 'semana', 'hoy']) {
+            const t0 = Date.now();
+            const r = await callAs(authC, 'resumen_ventas', { periodo });
+            timings[periodo] = Date.now() - t0;
+            expect(r.isError).toBeFalsy();
+            const d = r.structuredContent!;
+            expect(d.porSucursal).toHaveLength(4);
+            const sumNet = d.porSucursal.reduce((a: number, p: any) => a + p.ventasNetas.actual, 0);
+            const sumPrev = d.porSucursal.reduce((a: number, p: any) => a + p.ventasNetas.anterior, 0);
+            const sumOrders = d.porSucursal.reduce((a: number, p: any) => a + p.ordenes.actual, 0);
+            expect(Math.round(sumNet * 100)).toBe(Math.round(d.total.ventasNetas.actual * 100));
+            expect(Math.round(sumPrev * 100)).toBe(Math.round(d.total.ventasNetas.anterior * 100));
+            expect(sumOrders).toBe(d.total.ordenes.actual);
+            if (periodo === 'mes') {
+                expect(d.total.ordenes.actual).toBeGreaterThanOrEqual(2900);
+                expect(d.total.ventasNetas.actual).toBeGreaterThan(0);
+            }
+        }
+        process.stdout.write(`[dot-timing] resumen_ventas ms ${JSON.stringify(timings)}\n`);
+        for (const ms of Object.values(timings)) expect(ms).toBeLessThan(4000);
+    }, 120_000);
 });

@@ -67,7 +67,8 @@ async function verHorasExtra(t: ToolCtx, id: number) {
             minutosCandidatos: r.candidateMinutes,
             sucursal,
             puesto: user?.employee?.jobPosition?.name ?? null,
-            minutosSemana,
+            // Minutos de OTRAS solicitudes del empleado en esa semana (sin contar esta).
+            minutosSemanaOtras: minutosSemana,
             textoNoConfiable: untrustedFields({ empleado: r.user?.name ?? user?.name, motivo: r.reason }),
         },
     };

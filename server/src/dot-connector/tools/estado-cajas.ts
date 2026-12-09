@@ -14,6 +14,16 @@ const shape = {
 };
 
 const MAX_SHIFTS = 50;
+const MAX_OPEN_BEFORE = 20;
+
+const SELECT = {
+    id: true,
+    startDate: true,
+    endDate: true,
+    difference: true,
+    cashRegister: { select: { name: true, branchId: true, branch: { select: { id: true, name: true } } } },
+    user: { select: { name: true } },
+} as const;
 
 export const estadoCajas: ReadToolDef<typeof shape> = {
     name: 'estado_cajas',
@@ -25,27 +35,17 @@ export const estadoCajas: ReadToolDef<typeof shape> = {
         const companyId = t.ctx.companyId;
         const fecha = args.fecha ? assertDateKey(args.fecha, 'fecha') : zonedDateKey(new Date(), t.tz);
         const [branchId] = await resolveBranchIds(t, args.sucursalId ? [args.sucursalId] : undefined);
-        const shifts = await prisma.cashShift.findMany({
-            where: {
-                companyId,
-                ...(branchId ? { cashRegister: { branchId } } : {}),
-                // Los turnos del día y los que siguen abiertos aunque hayan empezado antes.
-                OR: [
-                    { startDate: { gte: parseZonedDateStart(fecha, t.tz), lte: parseZonedDateEnd(fecha, t.tz) } },
-                    { endDate: null },
-                ],
-            },
-            select: {
-                id: true,
-                startDate: true,
-                endDate: true,
-                difference: true,
-                cashRegister: { select: { name: true, branchId: true, branch: { select: { id: true, name: true } } } },
-                user: { select: { name: true } },
-            },
-            orderBy: { startDate: 'asc' },
-            take: MAX_SHIFTS,
-        });
+        const scope = { companyId, ...(branchId ? { cashRegister: { branchId } } : {}) };
+        const dayStart = parseZonedDateStart(fecha, t.tz);
+        // Dos listas separadas: los turnos abiertos de días anteriores nunca desplazan a los del día.
+        const dayWhere = { ...scope, startDate: { gte: dayStart, lte: parseZonedDateEnd(fecha, t.tz) } };
+        const openWhere = { ...scope, endDate: null, startDate: { lt: dayStart } };
+        const [dayShifts, dayTotal, openShifts, openTotal] = await Promise.all([
+            prisma.cashShift.findMany({ where: dayWhere, select: SELECT, orderBy: { startDate: 'asc' }, take: MAX_SHIFTS }),
+            prisma.cashShift.count({ where: dayWhere }),
+            prisma.cashShift.findMany({ where: openWhere, select: SELECT, orderBy: { startDate: 'desc' }, take: MAX_OPEN_BEFORE }),
+            prisma.cashShift.count({ where: openWhere }),
+        ]);
 
         // Tolerancia de la sucursal de cada turno, una vez por sucursal.
         const tolerances = new Map<number, Promise<number>>();
@@ -54,7 +54,7 @@ export const estadoCajas: ReadToolDef<typeof shape> = {
             return tolerances.get(b)!;
         };
 
-        const turnos = await Promise.all(shifts.map(async s => {
+        const toTurno = async (s: (typeof dayShifts)[number]) => {
             const diferencia = s.difference === null || s.difference === undefined ? null : Number(s.difference);
             // Un turno abierto no tiene arqueo: no se clasifica.
             const clase = diferencia === null || !s.endDate ? null : classifyCashDifference(diferencia, await toleranceOf(s.cashRegister.branchId));
@@ -70,12 +70,29 @@ export const estadoCajas: ReadToolDef<typeof shape> = {
                 fueraDeTolerancia: clase ? clase.exceedsTolerance : null,
                 textoNoConfiable: untrustedFields({ cajero: s.user?.name }),
             };
-        }));
+        };
+        const turnos = await Promise.all(dayShifts.map(toTurno));
+        const turnosAbiertosAnteriores = await Promise.all(openShifts.map(toTurno));
+        const truncado = { turnos: dayTotal > turnos.length, turnosAbiertosAnteriores: openTotal > turnosAbiertosAnteriores.length };
+
         const abiertos = turnos.filter(x => x.estado === 'ABIERTO').length;
         const fuera = turnos.filter(x => x.fueraDeTolerancia).length;
+        const partes = [
+            `${dayTotal} turno(s) de caja iniciados el ${fecha}${truncado.turnos ? ` (se muestran ${turnos.length})` : ''}: ${abiertos} abierto(s), ${fuera} fuera de tolerancia.`,
+            openTotal > 0
+                ? `Además, ${openTotal} turno(s) siguen abiertos desde días anteriores${truncado.turnosAbiertosAnteriores ? ` (se muestran ${turnosAbiertosAnteriores.length})` : ''}.`
+                : '',
+        ];
         return {
-            resumen: `${turnos.length} turno(s) de caja para ${fecha}: ${abiertos} abierto(s), ${fuera} fuera de tolerancia.`,
-            datos: { fecha, total: turnos.length, turnos },
+            resumen: partes.filter(Boolean).join(' '),
+            datos: {
+                fecha,
+                totalDelDia: dayTotal,
+                totalAbiertosAnteriores: openTotal,
+                truncado,
+                turnos,
+                turnosAbiertosAnteriores,
+            },
         };
     },
 };

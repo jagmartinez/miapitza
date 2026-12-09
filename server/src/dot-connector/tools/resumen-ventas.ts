@@ -1,7 +1,8 @@
 import { z } from 'zod';
 import prisma from '../../utils/prisma';
 import { getBiSummary, type BiSummary, type Money } from '../../services/bi/bi-summary.service';
-import type { BiQuery } from '../../services/bi/bi-range';
+import { resolveBiRange, type BiQuery } from '../../services/bi/bi-range';
+import { fiscalGrossWhere } from '../../services/report.service';
 import { SettingService } from '../../services/setting.service';
 import { getZonedDayBounds, getZonedDayStartOffset, zonedDateKey } from '../../utils/timezone';
 import type { ReadToolDef } from './registry';
@@ -14,27 +15,55 @@ const shape = {
 };
 
 const MAX_BRANCHES = 20;
-const CONCURRENCY = 4;
+
+const round2 = (n: number) => Math.round(n * 100) / 100;
 
 function metric(m: Money | undefined) {
     return { actual: m?.current ?? 0, anterior: m?.previous ?? 0, deltaPct: m?.deltaPct ?? null };
+}
+
+/** Misma fórmula que `money()` de BI: deltaPct null si el anterior es 0. */
+function compare(current: number, previous: number) {
+    return {
+        actual: round2(current),
+        anterior: round2(previous),
+        deltaPct: previous === 0 ? null : round2(((current - previous) / Math.abs(previous)) * 100),
+    };
 }
 
 function totals(s: BiSummary) {
     return { ventasNetas: metric(s.netSales), ordenes: metric(s.orders), ticketPromedio: metric(s.avgTicket) };
 }
 
-/** `fn` sobre cada elemento con a lo sumo `n` en curso, conservando el orden. */
-async function mapPool<T, R>(items: T[], n: number, fn: (x: T) => Promise<R>): Promise<R[]> {
-    const out = new Array<R>(items.length);
-    let next = 0;
-    const worker = async () => {
-        while (next < items.length) {
-            const i = next++;
-            out[i] = await fn(items[i]);
-        }
-    };
-    await Promise.all(Array.from({ length: Math.min(n, items.length) }, worker));
+type Agg = { net: number; orders: number };
+
+/**
+ * Ventas netas y órdenes por sucursal en [from, to) con la definición de BI
+ * (`loadBiFacts` + `totalsInInterval`): órdenes de venta fiscal bruta por
+ * `closedAt` menos notas de crédito por `issuedAt`. Dos consultas agrupadas.
+ */
+async function salesByBranch(companyId: number, branchIds: number[], from: Date, to: Date): Promise<Map<number, Agg>> {
+    const out = new Map<number, Agg>();
+    if (branchIds.length === 0) return out;
+    const [orders, credits] = await Promise.all([
+        prisma.order.groupBy({
+            by: ['branchId'],
+            where: { companyId, branchId: { in: branchIds }, ...fiscalGrossWhere({ gte: from, lt: to }) },
+            _sum: { total: true },
+            _count: { _all: true },
+        }),
+        prisma.fiscalCreditNote.groupBy({
+            by: ['branchId'],
+            where: { companyId, branchId: { in: branchIds }, issuedAt: { gte: from, lt: to } },
+            _sum: { total: true },
+        }),
+    ]);
+    for (const o of orders) out.set(o.branchId, { net: Number(o._sum.total ?? 0), orders: o._count._all });
+    for (const c of credits) {
+        const cur = out.get(c.branchId) ?? { net: 0, orders: 0 };
+        cur.net -= Number(c._sum.total ?? 0);
+        out.set(c.branchId, cur);
+    }
     return out;
 }
 
@@ -69,6 +98,7 @@ export const resumenVentas: ReadToolDef<typeof shape> = {
 
         let base: Pick<BiQuery, 'period' | 'from' | 'to'>;
         let rango: { desde: string; hasta: string };
+        let nota: string | null = null;
         switch (args.periodo) {
             case 'ayer':
                 base = { period: 'custom', from: ayer, to: ayer };
@@ -83,10 +113,15 @@ export const resumenVentas: ReadToolDef<typeof shape> = {
                 rango = { desde: addDaysKey(hoy, -29), hasta: hoy };
                 break;
             default:
-                base = diaOperativo < hoy ? { period: 'custom', from: diaOperativo, to: hoy } : { period: 'today' };
+                if (diaOperativo < hoy) {
+                    base = { period: 'custom', from: diaOperativo, to: hoy };
+                    nota = `"hoy" incluye desde ${diaOperativo} porque hay un turno de caja abierto que empezó ayer; solo se considera un turno abierto iniciado ayer, no de días anteriores.`;
+                } else {
+                    base = { period: 'today' };
+                }
                 rango = { desde: diaOperativo, hasta: hoy };
         }
-        const query = (ids: number[]): BiQuery => ({ companyId, branchIds: ids, compare: 'previous', ...base });
+        const query: BiQuery = { companyId, branchIds, compare: 'previous', ...base };
 
         const branches = await prisma.branch.findMany({
             where: { companyId, status: 'ACTIVE', ...(branchIds.length ? { id: { in: branchIds } } : {}) },
@@ -94,18 +129,30 @@ export const resumenVentas: ReadToolDef<typeof shape> = {
             orderBy: { name: 'asc' },
             take: MAX_BRANCHES,
         });
-        const [total, ...perBranch] = await mapPool([branchIds, ...branches.map(b => [b.id])], CONCURRENCY, ids => getBiSummary(query(ids), now));
+        const range = resolveBiRange(query, now, tz);
+        const ids = branches.map(b => b.id);
+        const [total, cur, prev] = await Promise.all([
+            getBiSummary(query, now),
+            salesByBranch(companyId, ids, range.from, range.to),
+            salesByBranch(companyId, ids, range.cmpFrom, range.cmpTo),
+        ]);
+
+        const porSucursal = branches.map(b => {
+            const c = cur.get(b.id) ?? { net: 0, orders: 0 };
+            const p = prev.get(b.id) ?? { net: 0, orders: 0 };
+            const ticket = (a: Agg) => (a.orders > 0 ? round2(a.net / a.orders) : 0);
+            return {
+                sucursal: { id: b.id, nombre: b.name },
+                ventasNetas: compare(c.net, p.net),
+                ordenes: compare(c.orders, p.orders),
+                ticketPromedio: compare(ticket(c), ticket(p)),
+            };
+        });
 
         const t0 = totals(total);
         return {
             resumen: `Ventas netas ${t.moneda} ${t0.ventasNetas.actual} en ${t0.ordenes.actual} órdenes (${rango.desde} a ${rango.hasta}).`,
-            datos: {
-                periodo: args.periodo,
-                diaOperativo,
-                rango,
-                total: t0,
-                porSucursal: branches.map((b, i) => ({ sucursal: { id: b.id, nombre: b.name }, ...totals(perBranch[i]) })),
-            },
+            datos: { periodo: args.periodo, diaOperativo, nota, rango, total: t0, porSucursal },
         };
     },
 };

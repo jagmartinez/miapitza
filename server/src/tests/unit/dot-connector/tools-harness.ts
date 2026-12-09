@@ -164,7 +164,12 @@ export function mockWorld(opts: { permisos?: string[] } = {}) {
             { id: '12:2026-12-10', leaveRequestId: 12, userId: 21, user: { id: 21, name: INJ, username: 'u' }, date: '2026-12-10', status: 'APPROVED', branchId: 3 },
         ] as never),
         cashFindFirst: jest.spyOn(prisma.cashShift, 'findFirst').mockResolvedValue(null as never),
-        cashFindMany: jest.spyOn(prisma.cashShift, 'findMany').mockResolvedValue([
+        cashFindMany: jest.spyOn(prisma.cashShift, 'findMany').mockImplementation((async (q: { where: { endDate?: unknown } }) => q.where.endDate === null ? [
+            {
+                id: 62, startDate: hoursAgo(72), endDate: null, difference: null,
+                cashRegister: { name: 'Caja 3', branchId: 5, branch: { id: 5, name: 'Sur' } }, user: { name: INJ, ...PROHIBIDOS },
+            },
+        ] : [
             {
                 id: 60, startDate: hoursAgo(5), endDate: hoursAgo(1), difference: -80, notes: INJ, ...PROHIBIDOS,
                 cashRegister: { name: 'Caja 1', branchId: 3, branch: { id: 3, name: 'Centro' } }, user: { name: INJ, ...PROHIBIDOS },
@@ -173,6 +178,13 @@ export function mockWorld(opts: { permisos?: string[] } = {}) {
                 id: 61, startDate: hoursAgo(2), endDate: null, difference: null,
                 cashRegister: { name: 'Caja 2', branchId: 4, branch: { id: 4, name: 'Norte' } }, user: { name: INJ },
             },
+        ]) as never),
+        cashCount: jest.spyOn(prisma.cashShift, 'count').mockImplementation((async (q: { where: { endDate?: unknown } }) => (q.where.endDate === null ? 1 : 2)) as never),
+        orderGroupBy: jest.spyOn(prisma.order, 'groupBy').mockResolvedValue([
+            { branchId: 3, _sum: { total: 1200 }, _count: { _all: 12 } },
+        ] as never),
+        creditGroupBy: jest.spyOn(prisma.fiscalCreditNote, 'groupBy').mockResolvedValue([
+            { branchId: 3, _sum: { total: 200 } },
         ] as never),
         biSummary: jest.mocked(getBiSummary).mockResolvedValue({
             netSales: { current: 1000, previous: 800, deltaPct: 25 },
@@ -183,8 +195,8 @@ export function mockWorld(opts: { permisos?: string[] } = {}) {
         dashboard: jest.spyOn(ReportService, 'getDashboardStats').mockResolvedValue({
             todaySales: 1, activeOrders: 1, pendingPurchaseOrders: 0, averageTicket: 1, occupancyRate: 40, settledOrdersCount: 1,
         } as never),
-        heatmap: jest.spyOn(ReportService, 'getOccupancyHeatmap').mockResolvedValue([
-            { day: 'Lun', hour: 13, value: 100, id: 'Lun-13' }, { day: 'Lun', hour: 14, value: 0, id: 'Lun-14' },
+        hourly: jest.spyOn(ReportService, 'getHourlyOrderCounts').mockResolvedValue([
+            { day: 'Lun', hour: 13, count: 4 }, { day: 'Mar', hour: 13, count: 3 }, { day: 'Mar', hour: 8, count: 2 }, { day: 'Dom', hour: 23, count: 1 },
         ] as never),
         lowStock: jest.spyOn(StockAlertService, 'getLowStockProductsPaged').mockResolvedValue({
             items: [{

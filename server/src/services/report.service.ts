@@ -56,6 +56,8 @@ export const COLLECTED_PAYMENT_WHERE: Prisma.PaymentWhereInput = {
     ]
 };
 const ACTIVE_ORDER_WHERE: Prisma.OrderWhereInput = tableOperationalOrderWhere();
+const HEATMAP_DAYS = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
+
 export type ReportPeriod = 'today' | 'week' | 'month' | 'year';
 
 const reportCents = (value: unknown, label: string): number => {
@@ -317,7 +319,11 @@ export class ReportService {
         }));
     }
 
-    static async getOccupancyHeatmap(companyId: number, branchId?: number, period: ReportPeriod = 'week') {
+    /**
+     * Settled orders of the period counted by local weekday and hour (raw counts,
+     * all 24 hours; only cells with orders). Same scope as `getOccupancyHeatmap`.
+     */
+    static async getHourlyOrderCounts(companyId: number, branchId?: number, period: ReportPeriod = 'week') {
         const branchFilter: { branchId?: number } = branchId ? { branchId } : {};
         const [startDate, timeZone] = await Promise.all([
             ReportService.periodStart(companyId, period),
@@ -334,16 +340,24 @@ export class ReportService {
             select: { createdAt: true }
         });
 
-        const days = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
-        const heatmap: Record<string, number> = {};
-
+        const counts = new Map<string, { day: string; hour: number; count: number }>();
         orders.forEach((order) => {
             const date = new Date(order.createdAt);
-            const day = days[zonedWeekday(date, timeZone)];
+            const day = HEATMAP_DAYS[zonedWeekday(date, timeZone)];
             const hour = zonedHour(date, timeZone);
             const key = `${day}-${hour}`;
-            heatmap[key] = (heatmap[key] || 0) + 1;
+            const cell = counts.get(key);
+            if (cell) cell.count += 1;
+            else counts.set(key, { day, hour, count: 1 });
         });
+        return [...counts.values()];
+    }
+
+    static async getOccupancyHeatmap(companyId: number, branchId?: number, period: ReportPeriod = 'week') {
+        const cells = await ReportService.getHourlyOrderCounts(companyId, branchId, period);
+        const days = HEATMAP_DAYS;
+        const heatmap: Record<string, number> = {};
+        for (const c of cells) heatmap[`${c.day}-${c.hour}`] = c.count;
 
         // Normalize to 0-100
         const maxVal = Math.max(...Object.values(heatmap), 1);
