@@ -294,6 +294,15 @@ export function createOfflineQueue(deps: QueueDeps) {
                     }
                     return ownerKey;
                 }
+                if (status === 403 && err?.response?.data?.code === 'PIN_CHANGE_REQUIRED') {
+                    // The session must replace a temporary PIN first. Not the item's fault: keep it
+                    // untouched (no retry burned) and pause the run. The explicit token bypasses the
+                    // http layer's event, so raise it here for the current session.
+                    await db.syncQueue.update(item.id!, { status: 'pending' });
+                    const cur = await sessions.load();
+                    if (cur?.token === session.token) appEvents.emit('pin-change-required');
+                    return ownerKey;
+                }
                 const lastError = err?.response?.data?.message || err?.message || 'Unknown sync error';
                 if (!err?.response) {
                     // No connectivity (or timeout): back off and pause the run; this never burns a retry.

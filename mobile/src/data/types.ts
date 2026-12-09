@@ -121,8 +121,6 @@ export const TRANSIENT_CONFLICT_CODES: ReadonlySet<string> = new Set(['CONCURREN
 export function isPermanentSyncFailure(httpStatus: number | undefined, code?: unknown): boolean {
     if (!httpStatus || httpStatus < 400 || httpStatus >= 500) return false;
     if (httpStatus === 408 || httpStatus === 429) return false;
-    // The tablet session must replace a temporary PIN first: not the item's fault.
-    if (httpStatus === 403 && code === 'PIN_CHANGE_REQUIRED') return false;
     if (httpStatus === 409 && typeof code === 'string' && TRANSIENT_CONFLICT_CODES.has(code)) return false;
     return true;
 }

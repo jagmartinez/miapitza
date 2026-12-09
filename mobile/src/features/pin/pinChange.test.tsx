@@ -5,7 +5,6 @@ import { appEvents } from '../../core/events';
 import { createHttp } from '../../core/http';
 import type { Services } from '../../core/services';
 import { createSessionStore, memoryStore, type Session } from '../../core/session';
-import { isPermanentSyncFailure } from '../../data/types';
 import { fakeApi, pathOf, session, user } from '../../test/helpers';
 import { createPinApi } from './pinApi';
 import { PinChangeScreen } from './PinChangeScreen';
@@ -57,7 +56,7 @@ describe('pinApi temporary PIN', () => {
 });
 
 describe('http 403 PIN_CHANGE_REQUIRED', () => {
-    it('emits pin-change-required, keeps the session, and the queue retries instead of failing', async () => {
+    it('emits pin-change-required and keeps the session', async () => {
         const sessions = createSessionStore(memoryStore());
         const http = createHttp({ baseURL: 'http://x/api', sessions });
         http.defaults.adapter = async (config) => {
@@ -70,8 +69,6 @@ describe('http 403 PIN_CHANGE_REQUIRED', () => {
         off();
         expect(required).toHaveBeenCalledTimes(1);
         expect(await sessions.load()).not.toBeNull();
-        expect(isPermanentSyncFailure(403, 'PIN_CHANGE_REQUIRED')).toBe(false);
-        expect(isPermanentSyncFailure(403, 'FORBIDDEN')).toBe(true);
     });
 });
 

@@ -1,3 +1,4 @@
+import { appEvents } from '../core/events';
 import { createOfflineQueue } from './offlineQueue';
 import { makeEnv, sessionFor } from './testkit';
 
@@ -105,6 +106,21 @@ describe('offlineQueue', () => {
         const row = (await db.syncQueue.toArray())[0];
         expect(row.status).toBe('pending');
         expect(row.retryCount).toBe(0);
+    });
+
+    it('a 403 PIN_CHANGE_REQUIRED keeps the item pending without burning a retry and asks for the new PIN', async () => {
+        const { queue, reply, db, seen } = await setup();
+        await queue.enqueue({ ...add, idempotencyKey: 'k1' });
+        await queue.enqueue({ ...add, url: '/orders/6/items', idempotencyKey: 'k2' });
+        reply(() => ({ status: 403, code: 'PIN_CHANGE_REQUIRED' }));
+        const required = vi.fn();
+        const off = appEvents.on('pin-change-required', required);
+        await queue.process();
+        off();
+        expect(seen).toHaveLength(1); // the run pauses
+        const rows = await db.syncQueue.toArray();
+        expect(rows.map((r) => [r.status, r.retryCount])).toEqual([['pending', 0], ['pending', 0]]);
+        expect(required).toHaveBeenCalledTimes(1);
     });
 
     it('pendingCount is observable', async () => {
