@@ -38,7 +38,8 @@ export const SETTINGS_SECTIONS: readonly SettingSection[] = [
     { id: 'cocina', group: 'operacion', title: 'Cocina y salón', description: 'Tiempos de cocina y ventana de reservas.' },
     { id: 'metas', group: 'metas', title: 'Metas del negocio', description: 'Objetivos que alimentan los tableros de BI.', note: 'Una sucursal puede tener su propia meta; si no, hereda la de la empresa.' },
     { id: 'finanzas', group: 'metas', title: 'Finanzas', description: 'Gastos fijos y referencias financieras.' },
-    { id: 'seguridad', group: 'seguridad', title: 'Seguridad', description: 'Sesiones, contraseñas y autenticación.' }
+    { id: 'seguridad', group: 'seguridad', title: 'Seguridad', description: 'Sesiones, contraseñas y autenticación.' },
+    { id: 'asistente-ia', group: 'seguridad', title: 'Asistente IA', description: 'Topes y avisos del asistente de ChatGPT.' }
 ];
 
 type DefInput = Omit<SettingDef, 'branchable'> & { branchable?: boolean };
@@ -102,7 +103,12 @@ export const SETTINGS_REGISTRY: readonly SettingDef[] = [
     D({ key: 'password_expiry_days', type: 'integer', default: '90', group: 'seguridad', section: 'seguridad', label: 'Vencimiento de contraseña', description: '0 desactiva el vencimiento; sin valor se usan 90 días.', min: 0, max: 3650, suffix: 'días' }),
     D({ key: 'session_timeout_minutes', type: 'integer', default: '30', group: 'seguridad', section: 'seguridad', label: 'Cierre de sesión por inactividad', description: 'Minutos sin actividad.', min: 1, max: 1440, suffix: 'min' }),
     D({ key: 'security.twoFactorRequired', type: 'enum', default: 'none', group: 'seguridad', section: 'seguridad', label: 'Verificación en dos pasos', description: 'A quién se le exige.', options: [{ value: 'none', label: 'Nadie' }, { value: 'admins', label: 'Administradores' }, { value: 'all', label: 'Todos' }] }),
-    D({ key: 'security.maxFailedLogins', type: 'integer', default: '5', group: 'seguridad', section: 'seguridad', label: 'Intentos fallidos de acceso', description: 'Intentos antes de bloquear la cuenta.', min: 1, max: 20 })
+    D({ key: 'security.maxFailedLogins', type: 'integer', default: '5', group: 'seguridad', section: 'seguridad', label: 'Intentos fallidos de acceso', description: 'Intentos antes de bloquear la cuenta.', min: 1, max: 20 }),
+    D({ key: 'dot_overtime_max_minutes', type: 'integer', default: '480', group: 'seguridad', section: 'asistente-ia', label: 'Tope de horas extra por propuesta', description: 'Minutos máximos que el asistente puede proponer aprobar en una solicitud.', min: 1, max: 10080, suffix: 'min' }),
+    D({ key: 'dot_leave_max_days', type: 'integer', default: '10', group: 'seguridad', section: 'asistente-ia', label: 'Tope de permiso por propuesta', description: 'Días naturales máximos que el asistente puede proponer aprobar en un permiso.', min: 1, max: 365, suffix: 'días' }),
+    D({ key: 'dot_proposals_max_per_hour', type: 'integer', default: '10', group: 'seguridad', section: 'asistente-ia', label: 'Propuestas por hora', description: 'Máximo de propuestas del asistente por usuario en una hora.', min: 1, max: 100 }),
+    D({ key: 'dot_proposals_max_per_day', type: 'integer', default: '30', group: 'seguridad', section: 'asistente-ia', label: 'Propuestas por día', description: 'Máximo de propuestas del asistente por usuario en 24 horas.', min: 1, max: 500 }),
+    D({ key: 'dot_proposal_expiry_minutes', type: 'integer', default: '1440', group: 'seguridad', section: 'asistente-ia', label: 'Vigencia de una propuesta', description: 'Minutos que una propuesta espera tu confirmación antes de vencer.', min: 15, max: 1440, suffix: 'min' }),
 ];
 
 /** Keys the scoped API may write (every non read-only registry entry). */

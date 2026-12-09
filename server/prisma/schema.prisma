@@ -164,6 +164,7 @@ model Company {
   dotAuthorizationCodes           OAuthAuthorizationCode[]
   dotGrants                       OAuthGrant[]
   dotTokens                       OAuthToken[]
+  dotProposals                    DotDecisionProposal[]
 }
 
 enum CostingMethod {
@@ -636,6 +637,7 @@ model User {
   dotAuthorizationCodes             OAuthAuthorizationCode[]
   dotGrants                         OAuthGrant[]
   dotTokens                         OAuthToken[]
+  dotProposals                      DotDecisionProposal[]
 
   // DEFERRED (require data migration / backfill - NOT done in this additive pass):
   //  - email/username are globally @unique; making them tenant-scoped composite
@@ -5537,6 +5539,7 @@ enum DotRevocationReason {
   REUSO
   REEMPLAZADA
   MANUAL
+  VENCIDA
 }
 
 enum DotRejectionKind {
@@ -5629,12 +5632,15 @@ model OAuthGrant {
   authStamp     String               @db.Char(64)
   revokedAt     DateTime?
   revokedReason DotRevocationReason?
+  /// Vencimiento de la familia con decision (creacion + 30 dias); NULL = sin vencimiento.
+  familyExpiresAt DateTime?
   lastUsedAt    DateTime?
   createdAt     DateTime             @default(now())
 
-  user    User         @relation(fields: [userId], references: [id], onDelete: Cascade)
-  company Company      @relation(fields: [companyId], references: [id], onDelete: Cascade)
-  tokens  OAuthToken[]
+  user      User                  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  company   Company               @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  tokens    OAuthToken[]
+  proposals DotDecisionProposal[]
 
   @@index([companyId, revokedAt])
   @@index([userId, revokedAt])
@@ -5675,4 +5681,62 @@ model DotRejectedAttempt {
 
   @@index([createdAt])
   @@index([kind, value(length: 191), createdAt])
+}
+
+enum DotProposalKind {
+  OVERTIME
+  LEAVE
+}
+
+enum DotProposalDecision {
+  APPROVED
+  REJECTED
+}
+
+enum DotProposalStatus {
+  PENDING_CONFIRMATION
+  APPLYING
+  CONFIRMED
+  DECLINED
+  EXPIRED
+  CANCELLED
+  FAILED
+}
+
+/// Decision de RH propuesta por el asistente (dot); solo el dueno la aplica desde la web con 2FA.
+model DotDecisionProposal {
+  id              Int                 @id @default(autoincrement())
+  companyId       Int
+  userId          Int
+  familyId        String              @db.Char(36)
+  clientId        String              @db.VarChar(191)
+  kind            DotProposalKind
+  requestId       Int
+  decision        DotProposalDecision
+  approvedMinutes Int?
+  /// Motivo del modelo, sin prefijo.
+  reason          String              @db.VarChar(2000)
+  /// sha256 de [kind, requestId, decision, approvedMinutes ?? null, reason].
+  fingerprint     String              @db.Char(64)
+  /// `${userId}:${kind}:${requestId}` mientras esta PENDING_CONFIRMATION o APPLYING; NULL al cerrar.
+  pendingKey      String?             @db.VarChar(80)
+  status          DotProposalStatus   @default(PENDING_CONFIRMATION)
+  closedCode      String?             @db.VarChar(64)
+  closedMessage   String?             @db.VarChar(500)
+  resultJson      Json?
+  expiresAt       DateTime
+  applyingAt      DateTime?
+  firstApplyingAt DateTime?
+  closedAt        DateTime?
+  createdAt       DateTime            @default(now())
+
+  company Company    @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  user    User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  grant   OAuthGrant @relation(fields: [familyId], references: [familyId], onDelete: Cascade)
+
+  @@unique([companyId, pendingKey])
+  @@index([companyId, userId, createdAt])
+  @@index([familyId, status])
+  @@index([status, expiresAt])
+  @@index([status, closedAt])
 }
