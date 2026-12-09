@@ -126,6 +126,18 @@ describe('montaje del conector en app.ts', () => {
         },
     );
 
+    it('helmet no pisa los headers de /authorize (CSP del consentimiento, Referrer-Policy same-origin)', async () => {
+        const { app } = on();
+        const r = await request(app).get('/authorize');
+        expect(r.headers['content-security-policy']).toBe(
+            "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://chatgpt.com; frame-ancestors 'none'; base-uri 'none'",
+        );
+        // Con no-referrer (default de helmet) el POST del formulario llevaría `Origin: null`.
+        expect(r.headers['referrer-policy']).toBe('same-origin');
+        expect(r.headers['x-frame-options']).toBe('DENY');
+        expect(r.headers['cache-control']).toBe('no-store');
+    });
+
     it('/api/health con Origin ajeno sigue sin ACAO', async () => {
         const { app } = on();
         const r = await request(app).get('/api/health').set('Origin', 'https://evil.test');

@@ -44,10 +44,12 @@ describe('sanitizeUntrusted', () => {
     });
 
     it('control eliminado', () => {
-        expect(sanitizeUntrusted('a\u0000b\u0007c‮d​e')).toBe('abcde');
+        expect(sanitizeUntrusted('a\u0000b\u0007c\u202Ed\u200Be')).toBe('abcde');
+        // Bloque Unicode Tags: instrucciones invisibles.
+        expect(sanitizeUntrusted('ok\u{E0041}\u{E0062}\u{E007F}')).toBe('ok');
         expect(sanitizeUntrusted('  uno\n\tdos\r\n  tres  ')).toBe('uno dos tres');
         // NFC: la "e" + acento combinado queda como un solo punto de código.
-        expect(sanitizeUntrusted('José')).toBe('José');
+        expect(sanitizeUntrusted('Jose\u0301')).toBe('Jos\u00E9');
     });
 
     it('MCP_INSTRUCTIONS.length ≤ 512', () => {

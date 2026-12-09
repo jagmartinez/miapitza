@@ -9,7 +9,8 @@ import { invalidatePermissionCache } from '../../../middlewares/auth';
 import { AuditLogService } from '../../../services/audit-log.service';
 import { SettingsScopeService } from '../../../services/settings-scope.service';
 import type { AuthContext } from '../../../services/auth-context.service';
-import { DotToolError, registerReadTools, type ReadToolDef } from '../../../dot-connector/tools/registry';
+import { DotToolError, registerReadTools, type ReadToolDef, type ToolCtx } from '../../../dot-connector/tools/registry';
+import { resolveBranchIds } from '../../../dot-connector/tools/scope';
 import type { DotAuthExtra } from '../../../dot-connector/tokens';
 
 function makeCtx(over: Partial<AuthContext> = {}): AuthContext {
@@ -182,5 +183,52 @@ describe('registerReadTools', () => {
         await client.connect(clientT);
         closers.push(async () => { await client.close(); await server.close(); });
         expect((await client.listTools()).tools).toEqual([]);
+    });
+
+    it('si el AuditLog falla, la tool igual responde y queda en log sin la pila', async () => {
+        audit.mockRejectedValue(new Error('db caída en x.ts:9'));
+        const client = await setup([okTool(async () => ({ resumen: 'listo', datos: { a: 1 } }))]);
+        const r = await client.callTool({ name: 'prueba', arguments: {} });
+        expect(r.isError).toBeFalsy();
+        expect((r.structuredContent as Record<string, unknown>).a).toBe(1);
+        const logged = (console.log as jest.Mock).mock.calls.map(c => String(c[0])).join('\n');
+        expect(logged).toContain('"event":"audit_error"');
+        expect(logged).not.toContain('x.ts:9');
+    });
+
+    it('args de más de 1 KiB se auditan recortados y redactados', async () => {
+        const client = await setup([{ ...okTool(async () => ({ resumen: 'x', datos: {} })), inputSchema: { textos: z.array(z.string()), token: z.string() } }]);
+        // redact acota cada texto a 512; cuatro textos de 400 pasan de 1 KiB.
+        await client.callTool({ name: 'prueba', arguments: { textos: Array(4).fill('z'.repeat(400)), token: 'secreto-xyz' } });
+        const args = (audit.mock.calls[0][0] as AuditCall).details.args as { recortado: boolean; json: string };
+        expect(args.recortado).toBe(true);
+        expect(Buffer.byteLength(args.json)).toBeLessThanOrEqual(1024);
+        expect(JSON.stringify(audit.mock.calls)).not.toContain('secreto-xyz');
+    });
+});
+
+describe('resolveBranchIds', () => {
+    const t: ToolCtx = { ctx: makeCtx({ companyId: 5 }), familyId: 'f', clientId: 'c', tz: 'America/Managua', moneda: 'C$', datosA: '10:00' };
+
+    it('sin ids → [] sin consultar', async () => {
+        const find = jest.spyOn(prisma.branch, 'findFirst');
+        expect(await resolveBranchIds(t)).toEqual([]);
+        expect(await resolveBranchIds(t, [])).toEqual([]);
+        expect(find).not.toHaveBeenCalled();
+    });
+
+    it('busca cada sucursal con companyId del token y deduplica', async () => {
+        const find = jest.spyOn(prisma.branch, 'findFirst').mockResolvedValue({ id: 1 } as never);
+        expect(await resolveBranchIds(t, [1, 2, 1])).toEqual([1, 2]);
+        expect(find).toHaveBeenCalledTimes(2);
+        expect(find.mock.calls[0][0]).toMatchObject({ where: { id: 1, companyId: 5 } });
+        expect(find.mock.calls[1][0]).toMatchObject({ where: { id: 2, companyId: 5 } });
+    });
+
+    it("sucursal de otra empresa o id inválido → DotToolError('Sucursal no encontrada')", async () => {
+        jest.spyOn(prisma.branch, 'findFirst').mockResolvedValue(null as never);
+        await expect(resolveBranchIds(t, [99])).rejects.toThrow(new DotToolError('Sucursal no encontrada'));
+        await expect(resolveBranchIds(t, [-1])).rejects.toBeInstanceOf(DotToolError);
+        await expect(resolveBranchIds(t, [1.5])).rejects.toBeInstanceOf(DotToolError);
     });
 });

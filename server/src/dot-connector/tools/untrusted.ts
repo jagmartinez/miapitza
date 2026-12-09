@@ -11,9 +11,8 @@ const MARKDOWN_LINK_RE = /\[([^\]]*)\]\([^)]*\)/g;
 const URL_RE = /\b(?:https?|ftp):\/\/\S+/gi;
 const WWW_RE = /\bwww\.\S+/gi;
 const DOMAIN_RE = /\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|net|org|io|ai|app|dev|xyz|me|co|ni|mx|es)\b\S*/gi;
-/** Controles C0/C1, más los de formato que reordenan u ocultan texto (bidi, ancho cero, BOM). */
-// eslint-disable-next-line no-control-regex -- quitar controles es el propósito
-const CONTROL_RE = /[\u0000-\u001F\u007F-\u009F\u00AD\u061C\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u206F\uFEFF]/g;
+/** Controles (Cc) y caracteres de formato (Cf): bidi, ancho cero, BOM y el bloque Tags (texto invisible). */
+const CONTROL_RE = /[\p{Cc}\p{Cf}]/gu;
 
 function collapse(s: string): string {
     return s.replace(/\s+/g, ' ').trim();

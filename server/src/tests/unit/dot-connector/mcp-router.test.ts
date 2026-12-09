@@ -45,9 +45,11 @@ const tool: ReadToolDef<any> = {
     description: 'Devuelve un texto.',
     inputSchema: { fallar: z.boolean().optional() },
     gate: { tipo: 'autenticado', requiereEmpresa: false },
-    async run(args) {
+    async run(args, t) {
         if (args.fallar) throw new Error(`fallo con ${TOKEN}`);
-        return { resumen: 'hola', datos: { ok: true } };
+        // La empresa B tarda más: así las peticiones se intercalan.
+        await new Promise(r => setTimeout(r, t.ctx.companyId === 4 ? 30 : 5));
+        return { resumen: 'hola', datos: { ok: true, empresa: t.ctx.companyId, usuario: t.ctx.userId } };
     },
 };
 
@@ -82,6 +84,10 @@ describe('/mcp sin estado', () => {
         });
         verify = jest.fn(async (token: string) => {
             if (token === TOKEN) return authInfo(token);
+            if (token === 'tok-B') {
+                const ctxB = { ...ctx, companyId: 4, userId: 10 };
+                return authInfo(token, { clientId: 'cli-B', extra: { ctx: ctxB, familyId: 'fam-B', clientId: 'cli-B', scopes: ['dot:read'] } });
+            }
             if (token === 'otro-resource') return authInfo(token, { resource: new URL('https://otro.test/mcp') });
             if (token === 'sin-scope') return authInfo(token, { scopes: [] });
             throw new InvalidTokenError('Token inválido o vencido');
@@ -164,6 +170,30 @@ describe('/mcp sin estado', () => {
         verify.mockImplementation(async t => authInfo(t));
         expect((await post(ping, 'otro-token-valido')).status).toBe(200);
     }, 30_000);
+
+    it('dos tokens de empresas distintas en paralelo: cada uno ve solo su contexto y su audit', async () => {
+        const audit = AuditLogService.log as unknown as jest.Mock;
+        const call = (id: number, token: string) =>
+            post({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'eco', arguments: {} } }, token);
+        const rs = await Promise.all([call(1, 'tok-B'), call(2, TOKEN), call(3, 'tok-B'), call(4, TOKEN)]);
+        const empresas = rs.map(r => sse(r.text)[0].result.structuredContent);
+        expect(empresas.map(e => [e.empresa, e.usuario])).toEqual([[4, 10], [3, 9], [4, 10], [3, 9]]);
+        const rows = audit.mock.calls.map(c => c[0] as { companyId: number; userId: number; details: { familyId: string } });
+        expect(rows).toHaveLength(4);
+        for (const row of rows) {
+            expect([[4, 10, 'fam-B'], [3, 9, 'fam-1']]).toContainEqual([row.companyId, row.userId, row.details.familyId]);
+        }
+    });
+
+    it('JSON mal formado → 400 -32700 y cuerpo enorme → 413, sin pila', async () => {
+        const bad = await request(server).post('/mcp').set('Accept', ACCEPT).set('Content-Type', 'application/json')
+            .set('Authorization', `Bearer ${TOKEN}`).send('{"jsonrpc": "2.0", ');
+        expect(bad.status).toBe(400);
+        expect(bad.body.error.code).toBe(-32700);
+        const big = await post({ jsonrpc: '2.0', id: 1, method: 'ping', params: { x: 'a'.repeat(300 * 1024) } });
+        expect(big.status).toBe(413);
+        expect(`${bad.text}${big.text}`).not.toMatch(/at .+\.(js|ts):\d+|SyntaxError/);
+    });
 
     it('método desconocido → -32601 y queda en log', async () => {
         const r = await post({ jsonrpc: '2.0', id: 4, method: 'eventos/suscribir', params: {} });
