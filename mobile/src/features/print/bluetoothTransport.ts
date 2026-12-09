@@ -16,6 +16,34 @@ function mapNative(e: unknown): PrinterError {
     return new PrinterError('io', { cause: e });
 }
 
+/**
+ * Readiness check before the kitchen cycle claims a job: configured address, permission already granted,
+ * Bluetooth on and the printer still bonded. Never asks for the permission and never connects.
+ */
+export function createBluetoothReady(
+    getAddress: () => Promise<string | null>,
+    plugin: BluetoothPrinterPlugin = BluetoothPrinter,
+): () => Promise<void> {
+    return async () => {
+        const address = await getAddress();
+        if (!address) throw new PrinterError('not-configured');
+        let granted: boolean;
+        try {
+            granted = (await plugin.checkPermission()).granted;
+        } catch (e) {
+            throw mapNative(e);
+        }
+        if (!granted) throw new PrinterError('permission');
+        let devices: { address: string }[];
+        try {
+            ({ devices } = await plugin.listBonded());
+        } catch (e) {
+            throw mapNative(e);
+        }
+        if (!devices.some((d) => d.address.toLowerCase() === address.toLowerCase())) throw new PrinterError('not-configured');
+    };
+}
+
 /** Never asks for the permission: automatic printing must not open dialogs (only the Impresora screen requests it). */
 export function createBluetoothTransport(
     getAddress: () => Promise<string | null>,

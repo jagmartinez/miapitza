@@ -80,4 +80,11 @@ describe('kitchenApi print jobs', () => {
         await expect(api.reprintBatch(8, 3)).resolves.toMatchObject({ jobId: 9, token: null });
         expect(post).toHaveBeenNthCalledWith(3, '/orders/kitchen/batches/8/reprint', { branchId: 3 });
     });
+
+    it('release posts the claim token to the release route', async () => {
+        const post = vi.fn().mockResolvedValueOnce({ data: { data: { ok: true } } });
+        const api = createKitchenApi(httpWith(post, vi.fn()));
+        await expect(api.releaseClaim!(5, 'tok')).resolves.toBe(true);
+        expect(post).toHaveBeenCalledWith('/orders/kitchen/print-jobs/5/release', { token: 'tok' });
+    });
 });

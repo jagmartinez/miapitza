@@ -15,6 +15,8 @@ export interface UseWebKitchenPrinterOptions {
   service: {
     getConfig(): WebPrinterConfig | null;
     printBytes(bytes: Uint8Array): Promise<void>;
+    /** Lanza un PrinterError si no hay impresora emparejada: el ciclo no reclama trabajos. */
+    ready?(): Promise<void>;
   };
   store: PendingConfirmStore;
   realtime: KitchenRealtime;
@@ -95,6 +97,7 @@ export function useWebKitchenPrinter(o: UseWebKitchenPrinterOptions): WebKitchen
       api,
       store,
       branchId: id,
+      ready: service.ready ? () => service.ready!() : undefined,
       print: (bytes: Uint8Array) => service.printBytes(bytes),
       render: (p: Parameters<typeof kitchenPayload>[0], opts?: { reprint?: boolean }) =>
         kitchenPayload(p, { codePage: cfg.codePage, codePageIndex: cfg.codePageIndex }, opts),

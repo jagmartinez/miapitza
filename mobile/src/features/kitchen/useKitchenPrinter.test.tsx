@@ -191,6 +191,31 @@ describe('useKitchenPrinter', () => {
         expect(h.result.current.lastError).toBeUndefined();
     });
 
+    it('a printer that is not ready (not bonded, Bluetooth off) claims nothing and shows the error', async () => {
+        let ready = false;
+        const s = setup({ pending: async () => [{ id: 1, createdAt: '2026-11-21T10:00:00.000Z' }] });
+        const service = { ...s.service, ready: vi.fn(async () => { if (!ready) throw new PrinterError('unavailable'); }) } as unknown as PrintService;
+        const h = renderHook(() => useKitchenPrinter({ api: s.api, service, store: s.store, realtime: s.rt, branchId: 3, enabled: true }));
+        await flush();
+        expect(s.pending).not.toHaveBeenCalled();
+        expect(s.api.claim).not.toHaveBeenCalled();
+        expect(h.result.current.status).toBe('error');
+        expect(h.result.current.lastError).toBe('Impresora apagada o fuera de alcance');
+        ready = true;
+        await tick(30_000);
+        expect(s.api.claim).toHaveBeenCalled();
+        expect(h.result.current.status).toBe('ok');
+    });
+
+    it('a failed print gives the claim back to the server', async () => {
+        const s = setup({ pending: async () => [{ id: 1, createdAt: '2026-11-21T10:00:00.000Z' }], print: async () => { throw new PrinterError('io'); } });
+        const release = vi.fn(async () => true);
+        const api = { ...s.api, releaseClaim: release } as unknown as KitchenPrintApi;
+        renderHook(() => useKitchenPrinter({ api, service: s.service, store: s.store, realtime: s.rt, branchId: 3, enabled: true }));
+        await flush();
+        expect(release).toHaveBeenCalledWith(1, 'tok');
+    });
+
     it('reprint uses reprintBatch with the batch id', async () => {
         const s = setup();
         const h = mount(s);

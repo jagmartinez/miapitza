@@ -575,6 +575,10 @@ export const kitchenPrintAPI: KitchenPrintApi & {
         const res = await api.post(`/orders/kitchen/print-jobs/${jobId}/printed`, { token });
         return res.data?.data?.ok === true;
     },
+    async releaseClaim(jobId, token) {
+        const res = await api.post(`/orders/kitchen/print-jobs/${jobId}/release`, { token });
+        return res.data?.data?.ok === true;
+    },
     async reprintBatch(batchId, branchId) {
         const res = await api.post(`/orders/kitchen/batches/${batchId}/reprint`, { branchId });
         return res.data.data;

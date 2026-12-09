@@ -26,7 +26,7 @@ import { getKdsTimeClass, getKdsWaitMinutes, getKitchenReceivedAt, summarizeKds 
 import { getApiErrorMessage } from '../utils/apiError';
 import { notifyError } from '../services/notify';
 import { seatLabel } from '../utils/seatLabel';
-import { printBytes, usePrintService } from '../printing/usePrintService';
+import { ensurePrinterPaired, printBytes, usePrintService } from '../printing/usePrintService';
 import { loadPrinterConfig } from '../printing/webPrinterConfig';
 import { createLocalPendingConfirmStore, useWebKitchenPrinter, webKitchenRealtime } from '../printing/useWebKitchenPrinter';
 
@@ -229,7 +229,7 @@ export default function Kitchen({ displayMode = false }: { displayMode?: boolean
 
     // Impresión automática de comandas y avisos: solo con una impresora COCINA emparejada en este navegador.
     const printService = usePrintService();
-    const printerService = useMemo(() => ({ getConfig: () => loadPrinterConfig(), printBytes }), []);
+    const printerService = useMemo(() => ({ getConfig: () => loadPrinterConfig(), printBytes, ready: ensurePrinterPaired }), []);
     const pendingStore = useMemo(() => createLocalPendingConfirmStore(), []);
     const kitchenPrinter = useWebKitchenPrinter({
         api: kitchenPrintAPI,

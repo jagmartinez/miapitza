@@ -223,6 +223,32 @@ describe('useWebKitchenPrinter', () => {
     expect(h.result.current.lastError).toBeTruthy();
   });
 
+  it('sin impresora emparejada no reclama trabajos y muestra el error', async () => {
+    let paired = false;
+    const s = setup({ pending: async () => [{ id: 1, createdAt: '2026-11-21T10:00:00.000Z' }] });
+    const service = { ...s.service, ready: vi.fn(async () => { if (!paired) throw new PrinterError('not-configured'); }) };
+    const h = renderHook(() => useWebKitchenPrinter({ api: s.api, service, store: s.store, realtime: s.rt, branchId: 3, enabled: true }));
+    await flush();
+    expect(service.ready).toHaveBeenCalled();
+    expect(s.pending).not.toHaveBeenCalled();
+    expect(s.api.claim).not.toHaveBeenCalled();
+    expect(h.result.current.status).toBe('error');
+    expect(h.result.current.lastError).toBe('Vuelve a emparejar la impresora');
+    paired = true;
+    await tick(30_000);
+    expect(s.api.claim).toHaveBeenCalled();
+    expect(h.result.current.status).toBe('ok');
+  });
+
+  it('un fallo de impresión devuelve el reclamo al servidor', async () => {
+    const s = setup({ pending: async () => [{ id: 1, createdAt: '2026-11-21T10:00:00.000Z' }], print: async () => { throw new PrinterError('unavailable'); } });
+    const release = vi.fn(async () => true);
+    const api = { ...s.api, releaseClaim: release };
+    renderHook(() => useWebKitchenPrinter({ api, service: s.service, store: s.store, realtime: s.rt, branchId: 3, enabled: true }));
+    await flush();
+    expect(release).toHaveBeenCalledWith(1, 'tok');
+  });
+
   it('un ciclo sin trabajos pendientes limpia el error', async () => {
     let jobs = 1;
     const s = setup({

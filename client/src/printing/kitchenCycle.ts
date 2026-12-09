@@ -8,6 +8,8 @@ export interface KitchenPrintApi {
     branchId: number,
   ): Promise<{ claimed: true; token: string; payload: KitchenPrintPayload } | { claimed: false }>;
   confirm(jobId: number, token: string): Promise<boolean>;
+  /** Devuelve un reclamo tras un fallo de impresión para que otro equipo lo tome ya (idempotente). */
+  releaseClaim?(jobId: number, token: string): Promise<boolean>;
   reprintBatch(
     batchId: number,
     branchId: number,
@@ -31,6 +33,8 @@ export interface KitchenCycleDeps {
   print: (bytes: Uint8Array) => Promise<void>;
   render: (p: KitchenPrintPayload, opts?: { reprint?: boolean }) => Uint8Array;
   branchId: number;
+  /** Lanza un PrinterError si la impresora no está lista (sin emparejar, sin permiso): entonces no se reclama nada. */
+  ready?: () => Promise<void>;
 }
 
 export interface KitchenCycleResult {
@@ -63,7 +67,16 @@ export async function runKitchenPrintCycle(deps: KitchenCycleDeps): Promise<Kitc
       result.apiError ??= err;
     }
   }
-  // 2) Pendientes en orden de creación
+  // 2) Sin impresora lista no se reclama: un equipo sin papel no debe retener los trabajos de la sucursal
+  if (deps.ready) {
+    try {
+      await deps.ready();
+    } catch (e) {
+      result.lastError = toPrinterError(e);
+      return result;
+    }
+  }
+  // 3) Pendientes en orden de creación
   try {
     const time = (s: string) => {
       const t = Date.parse(s);
@@ -78,6 +91,11 @@ export async function runKitchenPrintCycle(deps: KitchenCycleDeps): Promise<Kitc
       } catch (e) {
         result.failed++;
         result.lastError = toPrinterError(e);
+        // Sin papel: se libera el reclamo para que otro equipo lo imprima sin esperar los 2 min.
+        // Un vencimiento (timeout) se conserva: el envío aún podría salir tarde y duplicar la comanda.
+        if (result.lastError.kind !== 'timeout' && api.releaseClaim) {
+          await api.releaseClaim(job.id, claim.token).catch(() => undefined);
+        }
         return result;
       }
       result.printed++;

@@ -9,7 +9,7 @@ import type { KitchenRealtime } from './useKitchenQueue';
 
 export interface UseKitchenPrinterOptions {
     api: KitchenPrintApi;
-    service: Pick<PrintService, 'config' | 'printBytes'>;
+    service: Pick<PrintService, 'config' | 'printBytes'> & Partial<Pick<PrintService, 'ready'>>;
     store: PendingConfirmStore;
     realtime: KitchenRealtime;
     /** Null = unknown branch: the printer stays off and the API is never called. */
@@ -57,6 +57,7 @@ export function useKitchenPrinter(o: UseKitchenPrinterOptions): KitchenPrinter {
             api,
             store,
             branchId: id,
+            ready: service.ready ? () => service.ready!() : undefined,
             print: (bytes: Uint8Array) => service.printBytes(() => bytes),
             render: (p: Parameters<typeof kitchenPayload>[0], opts?: { reprint?: boolean }) =>
                 kitchenPayload(p, { codePage: cfg.codePage, codePageIndex: cfg.codePageIndex }, opts),

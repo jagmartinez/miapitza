@@ -85,6 +85,57 @@ describe('runKitchenPrintCycle', () => {
     expect(r.lastError?.kind).toBe('unavailable');
   });
 
+  it('impresora no lista: confirma lo guardado pero no consulta ni reclama', async () => {
+    const store = memStore([{ jobId: 9, token: 'x' }]);
+    const pending = vi.fn(async () => [{ id: 1, createdAt: '2026-12-08T10:00:00Z' }]);
+    const claim = vi.fn();
+    const confirm = vi.fn(async () => true);
+    const api = makeApi({ pending, claim, confirm });
+    const r = await runKitchenPrintCycle({
+      api, store, render, branchId: 1, print: async () => {},
+      ready: async () => { throw new PrinterError('not-configured'); },
+    });
+    expect(confirm).toHaveBeenCalledWith(9, 'x');
+    expect(pending).not.toHaveBeenCalled();
+    expect(claim).not.toHaveBeenCalled();
+    expect(r.lastError?.kind).toBe('not-configured');
+    expect(r.printed).toBe(0);
+  });
+
+  it('impresora lista: reclama e imprime como siempre', async () => {
+    const printed: number[] = [];
+    const api = makeApi({ pending: async () => [{ id: 4, createdAt: '2026-12-08T10:00:00Z' }] });
+    const r = await runKitchenPrintCycle({ api, store: memStore(), render, branchId: 1, print: async (b) => { printed.push(b[0]); }, ready: async () => {} });
+    expect(printed).toEqual([4]);
+    expect(r).toEqual({ printed: 1, failed: 0 });
+  });
+
+  it('fallo de impresión libera el reclamo para que otro equipo lo tome', async () => {
+    const release = vi.fn(async () => true);
+    const api = makeApi({ pending: async () => [{ id: 5, createdAt: '2026-12-08T10:00:00Z' }, { id: 6, createdAt: '2026-12-08T10:01:00Z' }], releaseClaim: release });
+    const r = await runKitchenPrintCycle({ api, store: memStore(), render, branchId: 1, print: async () => { throw new PrinterError('unavailable'); } });
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(release).toHaveBeenCalledWith(5, 't5');
+    expect(r.failed).toBe(1);
+    expect(r.lastError?.kind).toBe('unavailable');
+  });
+
+  it('timeout conserva el reclamo (el envío podría salir tarde)', async () => {
+    const release = vi.fn(async () => true);
+    const api = makeApi({ pending: async () => [{ id: 5, createdAt: '2026-12-08T10:00:00Z' }], releaseClaim: release });
+    const r = await runKitchenPrintCycle({ api, store: memStore(), render, branchId: 1, print: async () => { throw new PrinterError('timeout'); } });
+    expect(release).not.toHaveBeenCalled();
+    expect(r.lastError?.kind).toBe('timeout');
+  });
+
+  it('un fallo al liberar (servidor viejo, red) no cambia el resultado', async () => {
+    const api = makeApi({ pending: async () => [{ id: 5, createdAt: '2026-12-08T10:00:00Z' }], releaseClaim: async () => { throw new Error('404'); } });
+    const r = await runKitchenPrintCycle({ api, store: memStore(), render, branchId: 1, print: async () => { throw new PrinterError('io'); } });
+    expect(r.failed).toBe(1);
+    expect(r.lastError?.kind).toBe('io');
+    expect(r.apiError).toBeUndefined();
+  });
+
   it('error no-PrinterError se envuelve en io', async () => {
     const api = makeApi({ pending: async () => [{ id: 1, createdAt: '2026-12-08T10:00:00.000Z' }] });
     const r = await runKitchenPrintCycle({ api, store: memStore(), render, branchId: 1, print: async () => { throw new Error('boom'); } });

@@ -269,6 +269,21 @@ export class KitchenPrintService {
         });
     }
 
+    /**
+     * The claimant could not print: its lease ends now so another device can
+     * claim the job at once instead of waiting 2 minutes. Token-gated and
+     * idempotent; the token is kept, so a late confirm from the same device
+     * still works until someone else claims the job.
+     */
+    static async release(companyId: number, jobId: number, token: string): Promise<boolean> {
+        if (!token) return false;
+        const result = await prisma.kitchenPrintJob.updateMany({
+            where: { id: jobId, companyId, printClaimToken: token, status: 'PENDING' },
+            data: { printClaimedAt: null }
+        });
+        return result.count === 1;
+    }
+
     /** PRINTED when the token matches and the job is still PENDING, even after the lease expired. */
     static async confirm(companyId: number, jobId: number, token: string): Promise<boolean> {
         if (!token) return false;

@@ -2,7 +2,7 @@ import { PrinterError } from '@web/printing/transport';
 import { textDocument } from '@web/printing/escpos/templates';
 import { createPrintService } from './printService';
 import { fakeTransport } from './fakeTransport';
-import { createBluetoothTransport } from './bluetoothTransport';
+import { createBluetoothReady, createBluetoothTransport } from './bluetoothTransport';
 import { createSessionStore, memoryStore, type DevicePrinterConfig } from '../../core/session';
 import { printOrShare, printOut, setPrintService } from './printOut';
 
@@ -95,6 +95,40 @@ describe('bluetoothTransport', () => {
         await expect(t.send(new Uint8Array([1]))).rejects.toMatchObject({ kind: 'io' });
         await expect(t.send(new Uint8Array([1]))).rejects.toMatchObject({ kind: 'io' });
         await expect(createBluetoothTransport(async () => null, p).send(new Uint8Array([1]))).rejects.toMatchObject({ kind: 'not-configured' });
+    });
+});
+
+describe('createBluetoothReady (kitchen cycle gate)', () => {
+    const plugin = (devices: { name: string; address: string }[] = [{ name: 'POS-80', address: 'aa:bb' }]) => ({
+        listBonded: vi.fn().mockResolvedValue({ devices }),
+        checkPermission: vi.fn().mockResolvedValue({ granted: true }),
+        requestPermission: vi.fn(),
+        send: vi.fn(),
+    });
+
+    it('ready when the configured printer is bonded and the permission granted; never asks nor sends', async () => {
+        const p = plugin();
+        await expect(createBluetoothReady(async () => 'AA:BB', p)()).resolves.toBeUndefined();
+        expect(p.requestPermission).not.toHaveBeenCalled();
+        expect(p.send).not.toHaveBeenCalled();
+    });
+
+    it('no address -> not-configured; denied -> permission; not bonded -> not-configured; Bluetooth off -> unavailable', async () => {
+        const p = plugin();
+        await expect(createBluetoothReady(async () => null, p)()).rejects.toMatchObject({ kind: 'not-configured' });
+        p.checkPermission.mockResolvedValueOnce({ granted: false });
+        await expect(createBluetoothReady(async () => 'AA:BB', p)()).rejects.toMatchObject({ kind: 'permission' });
+        await expect(createBluetoothReady(async () => 'CC:DD', p)()).rejects.toMatchObject({ kind: 'not-configured' });
+        p.listBonded.mockRejectedValueOnce({ code: 'UNAVAILABLE' });
+        await expect(createBluetoothReady(async () => 'AA:BB', p)()).rejects.toMatchObject({ kind: 'unavailable' });
+        expect(p.requestPermission).not.toHaveBeenCalled();
+    });
+
+    it('printService exposes the readiness check only when given one', async () => {
+        const store = createSessionStore(memoryStore());
+        const ready = vi.fn(async () => undefined);
+        expect(createPrintService({ store, transport: fakeTransport(), ready }).ready).toBe(ready);
+        expect(createPrintService({ store, transport: fakeTransport() }).ready).toBeUndefined();
     });
 });
 

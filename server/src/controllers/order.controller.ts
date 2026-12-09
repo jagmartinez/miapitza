@@ -88,6 +88,17 @@ export class OrderController {
         }
     }
 
+    /** POST /orders/kitchen/print-jobs/:id/release { token } — gives a claim back after a failed print (idempotent). */
+    static async releaseKitchenPrintJob(req: Request, res: Response, next: NextFunction) {
+        try {
+            const token = typeof req.body?.token === 'string' ? req.body.token : '';
+            const ok = await KitchenPrintService.release(req.user!.companyId, Number(req.params.id), token);
+            res.json({ success: true, data: { ok } });
+        } catch (error) {
+            forwardKitchenPrintError(error, next, 'Error al liberar el trabajo de impresión');
+        }
+    }
+
     /** POST /orders/kitchen/print-jobs/:id/printed { token } — the opaque claim token is the authority. */
     static async confirmKitchenPrintJob(req: Request, res: Response, next: NextFunction) {
         try {

@@ -50,6 +50,7 @@ describe('kitchen print routes: contract', () => {
         ["router.get('/kitchen/print-jobs/pending'", kds],
         ["router.post('/kitchen/print-jobs/:id/claim'", kds],
         ["router.post('/kitchen/print-jobs/:id/printed'", kds],
+        ["router.post('/kitchen/print-jobs/:id/release'", kds],
         ["router.post('/kitchen/batches/:batchId/reprint'", kds],
         ["router.post('/kitchen/print-settings/enable'", "requirePermission('printers.manage', 'SUPERADMIN', 'ADMIN')"]
     ])('%s is guarded by %s and declared before /:id', (route, guard) => {
@@ -126,6 +127,13 @@ describe('kitchen print routes: responses', () => {
         const confirm = jest.spyOn(KitchenPrintService, 'confirm').mockResolvedValue(true);
         const { res } = await call(OrderController.confirmKitchenPrintJob, req({ params: { id: '9' }, body: { token: 'tok' } }));
         expect(confirm).toHaveBeenCalledWith(1, 9, 'tok');
+        expect(res.json).toHaveBeenCalledWith({ success: true, data: { ok: true } });
+    });
+
+    it('release returns { data: { ok } } with company, job and token', async () => {
+        const release = jest.spyOn(KitchenPrintService, 'release').mockResolvedValue(true);
+        const { res } = await call(OrderController.releaseKitchenPrintJob, req({ params: { id: '9' }, body: { token: 'tok' } }));
+        expect(release).toHaveBeenCalledWith(1, 9, 'tok');
         expect(res.json).toHaveBeenCalledWith({ success: true, data: { ok: true } });
     });
 

@@ -336,6 +336,40 @@ describe('KitchenPrintService.confirm', () => {
     });
 });
 
+describe('KitchenPrintService.release', () => {
+    it('ends the lease now with the right token and keeps the token (late confirm still works)', async () => {
+        const updateMany = jest.spyOn(prisma.kitchenPrintJob, 'updateMany').mockResolvedValue({ count: 1 });
+        await expect(KitchenPrintService.release(1, 50, 'tok')).resolves.toBe(true);
+        const args = updateMany.mock.calls[0][0] as { where: Row; data: Row };
+        expect(args.where).toEqual({ id: 50, companyId: 1, printClaimToken: 'tok', status: 'PENDING' });
+        expect(args.data).toEqual({ printClaimedAt: null });
+    });
+
+    it('is idempotent: a second release with the same token answers the same', async () => {
+        jest.spyOn(prisma.kitchenPrintJob, 'updateMany').mockResolvedValue({ count: 1 });
+        await expect(KitchenPrintService.release(1, 50, 'tok')).resolves.toBe(true);
+        await expect(KitchenPrintService.release(1, 50, 'tok')).resolves.toBe(true);
+    });
+
+    it('a foreign or taken-over token releases nothing', async () => {
+        jest.spyOn(prisma.kitchenPrintJob, 'updateMany').mockResolvedValue({ count: 0 });
+        await expect(KitchenPrintService.release(1, 50, 'ajeno')).resolves.toBe(false);
+    });
+
+    it('rejects an empty token without touching the database', async () => {
+        const updateMany = jest.spyOn(prisma.kitchenPrintJob, 'updateMany');
+        await expect(KitchenPrintService.release(1, 50, '')).resolves.toBe(false);
+        expect(updateMany).not.toHaveBeenCalled();
+    });
+
+    it('a released job (printClaimedAt null) can be claimed at once by another device', async () => {
+        const tx = fakeTx({ jobs: [job({ printClaimToken: 'old', printClaimedAt: null })] });
+        useTx(tx);
+        const result = await KitchenPrintService.claim(1, 3, 50);
+        expect(result.claimed).toBe(true);
+    });
+});
+
 const voidedLine = { name: 'Pizza Margarita', modifiers: ['Sin cebolla'], notes: 'Bien cocida', voidedQuantity: 1, remainingQuantity: 1 };
 
 describe('KitchenPrintService.recordVoid', () => {

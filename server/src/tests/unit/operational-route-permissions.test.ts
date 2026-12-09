@@ -28,6 +28,7 @@ describe('Operational route permission contract', () => {
         expect(routes).toContain(`router.get('/kitchen/print-jobs/pending', ${kds}`);
         expect(routes).toContain(`router.post('/kitchen/print-jobs/:id/claim', ${kds}`);
         expect(routes).toContain(`router.post('/kitchen/print-jobs/:id/printed', ${kds}`);
+        expect(routes).toContain(`router.post('/kitchen/print-jobs/:id/release', ${kds}`);
         expect(routes).toContain(`router.post('/kitchen/batches/:batchId/reprint', ${kds}`);
         expect(routes).toContain("router.post('/kitchen/print-settings/enable', requirePermission('printers.manage', 'SUPERADMIN', 'ADMIN')");
     });

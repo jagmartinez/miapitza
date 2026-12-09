@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { createPrintQueue } from './printQueue';
+import { PrinterError } from './transport';
 import { testPage } from './escpos/templates';
 import { createWebSerialTransport } from './webSerialTransport';
 import { loadPrinterConfig, savePrinterConfig, type WebPrinterConfig } from './webPrinterConfig';
@@ -10,6 +11,11 @@ const queue = createPrintQueue(transport);
 
 /** Envío directo a la cola de la pestaña (ciclo automático de cocina). */
 export const printBytes = (bytes: Uint8Array): Promise<void> => queue.run(bytes);
+
+/** Lanza PrinterError('not-configured') si este navegador no tiene un puerto emparejado (sin abrir diálogos). */
+export async function ensurePrinterPaired(): Promise<void> {
+  if (!(await transport.isPaired().catch(() => false))) throw new PrinterError('not-configured');
+}
 
 /** Web Serial disponible en este navegador (sin abrir diálogos). */
 export const isWebSerialSupported = (): boolean => transport.isSupported();

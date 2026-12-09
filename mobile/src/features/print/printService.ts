@@ -8,11 +8,14 @@ export interface PrintService {
     config(): Promise<DevicePrinterConfig | null>;
     printBytes(build: (cfg: EscPosConfig) => Uint8Array): Promise<void>;
     printTest(): Promise<void>;
+    /** Throws a PrinterError when the printer cannot be used now (no printer, no permission, not bonded, Bluetooth off). Never asks. */
+    ready?(): Promise<void>;
 }
 
 export function createPrintService(deps: {
     store: { printerConfig(): Promise<DevicePrinterConfig | null> };
     transport: PrinterTransport;
+    ready?: () => Promise<void>;
 }): PrintService {
     const queue = createPrintQueue(deps.transport);
     const config = () => deps.store.printerConfig();
@@ -21,5 +24,5 @@ export function createPrintService(deps: {
         if (!cfg) throw new PrinterError('not-configured');
         await queue.run(build({ codePage: cfg.codePage, codePageIndex: cfg.codePageIndex }));
     }
-    return { config, printBytes, printTest: () => printBytes(testPage) };
+    return { config, printBytes, printTest: () => printBytes(testPage), ...(deps.ready ? { ready: deps.ready } : {}) };
 }

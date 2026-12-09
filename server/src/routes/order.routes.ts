@@ -36,6 +36,7 @@ router.get('/kitchen/history', requirePermission('kds.view', 'SUPERADMIN', 'ADMI
 router.get('/kitchen/print-jobs/pending', requirePermission('kds.view', 'SUPERADMIN', 'ADMIN', 'COCINA', 'CHEF'), validate(s.kitchenPrintPending), OrderController.getKitchenPrintJobsPending);
 router.post('/kitchen/print-jobs/:id/claim', requirePermission('kds.view', 'SUPERADMIN', 'ADMIN', 'COCINA', 'CHEF'), validate(s.kitchenPrintClaim), OrderController.claimKitchenPrintJob);
 router.post('/kitchen/print-jobs/:id/printed', requirePermission('kds.view', 'SUPERADMIN', 'ADMIN', 'COCINA', 'CHEF'), validate(s.kitchenPrintConfirm), OrderController.confirmKitchenPrintJob);
+router.post('/kitchen/print-jobs/:id/release', requirePermission('kds.view', 'SUPERADMIN', 'ADMIN', 'COCINA', 'CHEF'), validate(s.kitchenPrintConfirm), OrderController.releaseKitchenPrintJob);
 router.post('/kitchen/batches/:batchId/reprint', requirePermission('kds.view', 'SUPERADMIN', 'ADMIN', 'COCINA', 'CHEF'), validate(s.kitchenBatchReprint), OrderController.reprintKitchenBatch);
 router.post('/kitchen/print-settings/enable', requirePermission('printers.manage', 'SUPERADMIN', 'ADMIN'), validate(s.kitchenAutoPrintEnable), OrderController.enableKitchenAutoPrint);
 router.get('/discount/supervisors', deviceLimiter, requirePermission('orders.edit', 'SUPERADMIN', 'ADMIN', 'MESERO', 'CAJERO'), OrderController.listDiscountSupervisors);

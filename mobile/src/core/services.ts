@@ -4,7 +4,7 @@ import { createRealtime } from './realtime';
 import { createSessionStore, memoryStore, nativeSecureStore } from './session';
 import { createDeviceApi } from '../features/device/deviceApi';
 import { createPinApi } from '../features/pin/pinApi';
-import { createBluetoothTransport } from '../features/print/bluetoothTransport';
+import { createBluetoothReady, createBluetoothTransport } from '../features/print/bluetoothTransport';
 import { createPrintService } from '../features/print/printService';
 import { setPrintService } from '../features/print/printOut';
 import { createAccountApi } from '../features/account/accountApi';
@@ -28,9 +28,11 @@ export function createServices() {
         url: wsUrlFor(API_URL),
         getToken: async () => (await sessions.load())?.token ?? null,
     });
+    const printerAddress = async () => (await sessions.printerConfig())?.address ?? null;
     const printService = createPrintService({
         store: sessions,
-        transport: createBluetoothTransport(async () => (await sessions.printerConfig())?.address ?? null),
+        transport: createBluetoothTransport(printerAddress),
+        ready: createBluetoothReady(printerAddress),
     });
     setPrintService(printService);
     return {
