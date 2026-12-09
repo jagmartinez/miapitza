@@ -3,6 +3,7 @@ import { describe, expect, it, jest } from '@jest/globals';
 import prisma from '../../../utils/prisma';
 import { AuthService } from '../../../services/auth.service';
 import { UserService } from '../../../services/user.service';
+import { HrEmployeeService } from '../../../services/hr.service';
 import { revokeDotGrantsForUser } from '../../../dot-connector/revocation';
 
 const OLD_PASSWORD = 'Vieja!Clave2026';
@@ -14,8 +15,9 @@ function makeTx(grants: Array<{ id: number; familyId: string; companyId: number;
     const updatedUser = { id: 7, companyId: 1, name: 'Ana', role: { id: 2, name: 'ADMIN' }, userRoles: [] };
     return {
         // Primero el bloqueo de Company (sin filas); luego la lectura con bloqueo de familias.
-        $queryRaw: jest.fn((strings: TemplateStringsArray) => Promise.resolve(
-            strings.join('?').includes('OAuthGrant') ? grants : [],
+        // Acepta plantilla etiquetada o un objeto Prisma.sql (bloqueo de Employee en la terminación).
+        $queryRaw: jest.fn((query: TemplateStringsArray | { strings: readonly string[] }) => Promise.resolve(
+            ('strings' in query ? query.strings : query).join('?').includes('OAuthGrant') ? grants : [],
         )),
         user: {
             update: jest.fn().mockResolvedValue(updatedUser as never),
@@ -222,6 +224,48 @@ describe('ganchos de revocación dot', () => {
         useTx(tx);
         await UserService.update(7, 1, { status: 'ACTIVE' }, ['ADMIN'], 1);
         expectNotRevoked(tx);
+    });
+
+    it('terminación de empleado → USUARIO_DESACTIVADO', async () => {
+        jest.spyOn(prisma.employee, 'findFirst').mockResolvedValue({
+            id: 8, companyId: 1, userId: 7, employeeCode: 'EMP-7', legalName: 'Ana Pérez',
+            status: 'ACTIVE', hireDate: new Date('2025-01-01T00:00:00Z'), terminationDate: null,
+        } as never);
+        const tx = Object.assign(makeTx(), {
+            employee: { updateMany: jest.fn().mockResolvedValue({ count: 1 } as never) },
+            employeeBranchAssignment: {
+                findFirst: jest.fn().mockResolvedValue(null as never),
+                updateMany: jest.fn().mockResolvedValue({ count: 1 } as never),
+            },
+            employmentContract: {
+                findFirst: jest.fn().mockResolvedValue(null as never),
+                updateMany: jest.fn().mockResolvedValue({ count: 1 } as never),
+            },
+            biometricProfile: {
+                findFirst: jest.fn().mockResolvedValue(null as never),
+                updateMany: jest.fn().mockResolvedValue({ count: 0 } as never),
+            },
+            payrollCoverageClaim: { findFirst: jest.fn().mockResolvedValue(null as never) },
+        });
+        const userUpdateMany = jest.fn().mockResolvedValue({ count: 1 } as never);
+        Object.assign(tx.user, { updateMany: userUpdateMany });
+        useTx(tx);
+
+        await HrEmployeeService.setStatus(8, 1, 'TERMINATED', '2026-07-13', 'Baja', 3);
+
+        expect(tx.oAuthGrant.updateMany).toHaveBeenCalledWith({
+            where: { userId: 7, revokedAt: null },
+            data: { revokedAt: expect.any(Date), revokedReason: 'SEGURIDAD' },
+        });
+        expect(tx.oAuthAuthorizationCode.updateMany).toHaveBeenCalledWith({
+            where: { userId: 7, usedAt: null },
+            data: { usedAt: expect.any(Date) },
+        });
+        expect(tx.auditLog.create).toHaveBeenCalledWith(expect.objectContaining({
+            data: expect.objectContaining({ action: 'DOT_REVOKED', userId: 7, details: expect.objectContaining({ via: 'sistema', detalle: 'USUARIO_DESACTIVADO' }) }),
+        }));
+        expect(tx.oAuthGrant.updateMany.mock.invocationCallOrder[0])
+            .toBeLessThan(userUpdateMany.mock.invocationCallOrder[0]);
     });
 
     it('delete → USUARIO_DESACTIVADO', async () => {

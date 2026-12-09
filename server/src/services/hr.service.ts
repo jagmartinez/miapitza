@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import prisma from '../utils/prisma';
 import { isValidTimeZone, zonedDateKey } from '../utils/timezone';
 import { AuditLogService } from './audit-log.service';
+import { revokeDotGrantsForUser } from '../dot-connector/revocation';
 import { BranchService } from './branch.service';
 import { isValidWeeklyRestDays, normalizeWeeklyRestDays } from '../utils/hr-rest-days';
 import { MIN_LOCATION_ACCURACY_M } from '../utils/hr-location';
@@ -739,6 +740,10 @@ export class HrEmployeeService {
                     where: { employeeId: id, status: 'ACTIVE' },
                     data: { status: 'TERMINATED', endDate: statusDate },
                 });
+                // Employee.userId is unique: termination deactivates exactly this
+                // one user. Revoke dot grants before touching the User row (lock order
+                // Company -> code -> User, see revokeDotGrantsForUser).
+                await revokeDotGrantsForUser(existing.userId, 'USUARIO_DESACTIVADO', tx);
                 await tx.user.updateMany({
                     where: { id: existing.userId, companyId },
                     data: { status: 'INACTIVE' },

@@ -3,6 +3,18 @@ import { afterEach, describe, expect, it, jest } from '@jest/globals';
 import prisma from '../../utils/prisma';
 import { HrEmployeeService } from '../../services/hr.service';
 
+/** Termination also revokes dot grants (dot-connector/revocation.ts); no active families here. */
+function dotRevocationMocks() {
+    return {
+        // Tagged template (revocation) or Prisma.sql object (employee lock).
+        $queryRaw: jest.fn((query: TemplateStringsArray | { strings: readonly string[] }) => Promise.resolve(
+            ('strings' in query ? query.strings : query).join('?').includes('OAuthGrant') ? [] : [{ id: 8 }],
+        )),
+        oAuthAuthorizationCode: { updateMany: jest.fn().mockResolvedValue({ count: 0 } as never) },
+        oAuthGrant: { updateMany: jest.fn().mockResolvedValue({ count: 0 } as never) },
+    };
+}
+
 describe('HrEmployeeService tenant and account invariants', () => {
     afterEach(() => { jest.restoreAllMocks(); });
 
@@ -250,7 +262,7 @@ describe('HrEmployeeService tenant and account invariants', () => {
             terminationDate: null,
         } as never);
         const tx = {
-            $queryRaw: jest.fn().mockResolvedValue([{ id: 8 }] as never),
+            ...dotRevocationMocks(),
             employee: { updateMany: jest.fn().mockResolvedValue({ count: 1 } as never) },
             employeeBranchAssignment: {
                 findFirst: jest.fn().mockResolvedValue(null as never),
@@ -260,7 +272,10 @@ describe('HrEmployeeService tenant and account invariants', () => {
                 findFirst: jest.fn().mockResolvedValue(null as never),
                 updateMany: jest.fn().mockResolvedValue({ count: 1 } as never),
             },
-            user: { updateMany: jest.fn().mockResolvedValue({ count: 1 } as never) },
+            user: {
+                updateMany: jest.fn().mockResolvedValue({ count: 1 } as never),
+                findUnique: jest.fn().mockResolvedValue({ companyId: 4 } as never),
+            },
             userSession: { updateMany: jest.fn().mockResolvedValue({ count: 2 } as never) },
             biometricProfile: {
                 findFirst: jest.fn().mockResolvedValue({
@@ -287,6 +302,17 @@ describe('HrEmployeeService tenant and account invariants', () => {
             where: { id: 21, companyId: 4 },
             data: { status: 'INACTIVE' },
         });
+        // dot: grants revoked in the same transaction, before the User row is written.
+        expect(tx.oAuthGrant.updateMany).toHaveBeenCalledWith({
+            where: { userId: 21, revokedAt: null },
+            data: { revokedAt: expect.any(Date), revokedReason: 'SEGURIDAD' },
+        });
+        expect(tx.oAuthAuthorizationCode.updateMany).toHaveBeenCalledWith({
+            where: { userId: 21, usedAt: null },
+            data: { usedAt: expect.any(Date) },
+        });
+        expect(tx.oAuthGrant.updateMany.mock.invocationCallOrder[0])
+            .toBeLessThan(tx.user.updateMany.mock.invocationCallOrder[0]);
         expect(tx.userSession.updateMany).toHaveBeenCalledWith({
             where: { userId: 21, revoked: false },
             data: { revoked: true },
@@ -313,7 +339,7 @@ describe('HrEmployeeService tenant and account invariants', () => {
             status: 'ACTIVE', hireDate: new Date('2025-01-01T00:00:00Z'), terminationDate: null,
         } as never);
         const tx = {
-            $queryRaw: jest.fn().mockResolvedValue([{ id: 8 }] as never),
+            ...dotRevocationMocks(),
             employee: { updateMany: jest.fn().mockResolvedValue({ count: 1 } as never) },
             employeeBranchAssignment: {
                 findFirst: jest.fn().mockResolvedValue(null as never),
@@ -323,7 +349,10 @@ describe('HrEmployeeService tenant and account invariants', () => {
                 findFirst: jest.fn().mockResolvedValue(null as never),
                 updateMany: jest.fn().mockResolvedValue({ count: 1 } as never),
             },
-            user: { updateMany: jest.fn().mockResolvedValue({ count: 1 } as never) },
+            user: {
+                updateMany: jest.fn().mockResolvedValue({ count: 1 } as never),
+                findUnique: jest.fn().mockResolvedValue({ companyId: 4 } as never),
+            },
             userSession: { updateMany: jest.fn().mockResolvedValue({ count: 0 } as never) },
             biometricProfile: {
                 // Self-revoked earlier: no ACTIVE/PENDING profile, approval kept.
