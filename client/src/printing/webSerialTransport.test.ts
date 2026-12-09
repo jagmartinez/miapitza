@@ -169,8 +169,35 @@ describe('correcciones de la revisión', () => {
     expect(p.log.indexOf('close')).toBeLessThan(p.log.indexOf('write2'));
   });
 
-  it('isPaired es false si el dispositivo ya no está conectado', async () => {
+  it('isPaired no depende de port.connected', async () => {
     const p = stateful('p', { connected: false });
-    expect(await createWebSerialTransport(env([p.port])).isPaired()).toBe(false);
+    expect(await createWebSerialTransport(env([p.port])).isPaired()).toBe(true);
+  });
+
+  it('abort() que nunca resuelve no impide rechazar con timeout', async () => {
+    const p = stateful('p', { hangWrite: true });
+    const orig = (p.port.writable as { getWriter(): Record<string, unknown> }).getWriter;
+    (p.port.writable as { getWriter(): unknown }).getWriter = () => ({ ...orig(), abort: () => new Promise(() => undefined) });
+    const t = createWebSerialTransport({ ...env([p.port]), timeoutMs: 20, cleanupMs: 20 } as never);
+    const err = await t.send(new Uint8Array(4)).catch((x) => x);
+    expect(err.kind).toBe('timeout');
+  });
+
+  it('un open() tardío tras el corte no cierra el puerto reabierto por otro envío', async () => {
+    const p = stateful('p');
+    let release: () => void = () => undefined;
+    const origOpen = p.port.open as () => Promise<void>;
+    let first = true;
+    p.port.open = vi.fn(() => {
+      if (first) { first = false; return new Promise<void>((r) => { release = r; }); }
+      return origOpen();
+    });
+    const t = createWebSerialTransport({ ...env([p.port]), timeoutMs: 20, cleanupMs: 20 } as never);
+    await expect(t.send(new Uint8Array(1))).rejects.toMatchObject({ kind: 'timeout' });
+    await t.send(new Uint8Array(2));
+    const before = p.log.length;
+    release();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(p.log.slice(before)).toEqual([]);
   });
 });

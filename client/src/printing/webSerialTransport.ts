@@ -28,6 +28,8 @@ export interface WebSerialEnv {
   locks?: LocksLike;
   /** Tope por envío, menor que el de la cola (15 s). */
   timeoutMs?: number;
+  /** Tope de cada paso de limpieza (abort/close) tras un fallo. */
+  cleanupMs?: number;
 }
 
 export type WebSerialTransport = PrinterTransport & { pair(): Promise<void>; isPaired(): Promise<boolean> };
@@ -37,12 +39,15 @@ function browserEnv(): WebSerialEnv {
   return { serial: nav?.serial as SerialLike | undefined, locks: nav?.locks as LocksLike | undefined };
 }
 
+interface Ctx { aborted: boolean; cleaned: boolean; port?: SerialPortLike; writer?: SerialWriter }
+
 const errName = (e: unknown) => (e && typeof e === 'object' && 'name' in e ? String((e as { name: unknown }).name) : '');
 
 export function createWebSerialTransport(env?: WebSerialEnv): WebSerialTransport {
   // Sin argumento se lee `navigator` en cada llamada (el permiso puede cambiar con la sesión).
   const get = () => env ?? browserEnv();
   const timeoutMs = env?.timeoutMs ?? 12000;
+  const cleanupMs = env?.cleanupMs ?? 2000;
   let lastPaired: SerialPortLike | undefined;
   let dirty: SerialPortLike | undefined;
 
@@ -72,17 +77,31 @@ export function createWebSerialTransport(env?: WebSerialEnv): WebSerialTransport
     }
   }
 
-  async function cleanup(port: SerialPortLike, writer: SerialWriter | undefined, failed: boolean): Promise<void> {
+  /** Espera `p` a lo sumo cleanupMs; devuelve false si venció o falló. */
+  async function bounded(p: Promise<void> | undefined): Promise<boolean> {
+    if (!p) return true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const limit = new Promise<boolean>((r) => { timer = setTimeout(() => r(false), cleanupMs); });
+    try {
+      return await Promise.race([p.then(() => true, () => false), limit]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function cleanup(port: SerialPortLike, writer: SerialWriter | undefined, failed: boolean, ctx: Ctx): Promise<void> {
+    if (ctx.cleaned) return;
+    ctx.cleaned = true;
     let bad = false;
     if (writer) {
-      if (failed) await writer.abort?.().catch(() => undefined);
-      try { writer.releaseLock(); } catch { bad = true; await writer.abort?.().catch(() => undefined); }
+      if (failed && !(await bounded(writer.abort?.()))) bad = true;
+      try { writer.releaseLock(); } catch { bad = true; if (!(await bounded(writer.abort?.()))) bad = true; }
     }
-    try { await port.close(); } catch { bad = true; }
+    if (!(await bounded(port.close()))) bad = true;
     if (bad) dirty = port;
   }
 
-  async function write(serial: SerialLike, bytes: Uint8Array, ctx: { aborted: boolean; port?: SerialPortLike; writer?: SerialWriter }): Promise<void> {
+  async function write(serial: SerialLike, bytes: Uint8Array, ctx: Ctx): Promise<void> {
     const port = await firstPort(serial);
     ctx.port = port;
     try {
@@ -91,6 +110,8 @@ export function createWebSerialTransport(env?: WebSerialEnv): WebSerialTransport
       if (e instanceof PrinterError) throw e;
       throw new PrinterError(errName(e) === 'NetworkError' || errName(e) === 'NotFoundError' ? 'unavailable' : 'io', { cause: e });
     }
+    // Un open() que resuelve tarde tras el corte no toca el puerto: ya fue limpiado y puede estar en uso.
+    if (ctx.aborted) throw new PrinterError('timeout');
     let writer: SerialWriter | undefined;
     let failed = false;
     try {
@@ -105,13 +126,13 @@ export function createWebSerialTransport(env?: WebSerialEnv): WebSerialTransport
       failed = true;
       throw e instanceof PrinterError ? e : new PrinterError('io', { cause: e });
     } finally {
-      await cleanup(port, writer, failed);
+      if (!ctx.aborted) await cleanup(port, writer, failed, ctx);
     }
   }
 
   /** Corta un envío colgado antes que la cola, para no retener el bloqueo ni escribir tarde. */
   async function timed(serial: SerialLike, bytes: Uint8Array): Promise<void> {
-    const ctx: { aborted: boolean; port?: SerialPortLike; writer?: SerialWriter } = { aborted: false };
+    const ctx: Ctx = { aborted: false, cleaned: false };
     const job = write(serial, bytes, ctx);
     let timer: ReturnType<typeof setTimeout> | undefined;
     const limit = new Promise<never>((_, rej) => { timer = setTimeout(() => rej(new PrinterError('timeout')), timeoutMs); });
@@ -121,7 +142,7 @@ export function createWebSerialTransport(env?: WebSerialEnv): WebSerialTransport
       if (e instanceof PrinterError && e.kind === 'timeout' && !ctx.aborted) {
         ctx.aborted = true;
         job.catch(() => undefined);
-        if (ctx.port) await cleanup(ctx.port, ctx.writer, true);
+        if (ctx.port) await cleanup(ctx.port, ctx.writer, true, ctx);
       }
       throw e;
     } finally {
@@ -162,7 +183,8 @@ export function createWebSerialTransport(env?: WebSerialEnv): WebSerialTransport
       const { serial } = get();
       if (!serial) return false;
       try {
-        return (await serial.getPorts()).some((p) => p.connected !== false);
+        // `connected` no sirve: un puerto Bluetooth inactivo puede reportar false.
+        return (await serial.getPorts()).length > 0;
       } catch {
         return false;
       }
