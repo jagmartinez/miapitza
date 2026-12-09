@@ -19,8 +19,14 @@ describe('UserService security transitions', () => {
             userSession: { updateMany: jest.fn().mockResolvedValue({ count: 2 } as never) },
             // Deactivation also revokes dot connector grants (dot-connector/revocation.ts).
             $queryRaw: jest.fn().mockResolvedValue([] as never),
-            oAuthAuthorizationCode: { updateMany: jest.fn().mockResolvedValue({ count: 0 } as never) },
+            // No dot rows for this user: the revocation's pre-check returns without locking.
+            oAuthAuthorizationCode: {
+                findFirst: jest.fn().mockResolvedValue(null as never),
+                updateMany: jest.fn().mockResolvedValue({ count: 0 } as never),
+            },
+            oAuthPreAuthorization: { findFirst: jest.fn().mockResolvedValue(null as never) },
             oAuthGrant: {
+                findFirst: jest.fn().mockResolvedValue(null as never),
                 updateMany: jest.fn().mockResolvedValue({ count: 0 } as never),
             },
         };

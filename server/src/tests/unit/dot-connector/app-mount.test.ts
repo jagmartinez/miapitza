@@ -189,7 +189,7 @@ describe('montaje del conector en app.ts', () => {
         }
         const off = loadApp({ ...ON, DOT_CONNECTOR_ENABLED: '0' });
         expect(off.dotConnector).toBeNull();
-    });
+    }, 90_000); // Carga la app completa tres veces.
 
     it('apagado no carga la configuración (sin variables del conector no falla)', async () => {
         const { app, dotConnector } = loadApp({ DOT_CONNECTOR_ENABLED: 'false', PUBLIC_BASE_URL: '', DOT_CONNECTOR_ENC_KEY: '' });

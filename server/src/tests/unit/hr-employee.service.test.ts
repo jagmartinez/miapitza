@@ -10,8 +10,20 @@ function dotRevocationMocks() {
         $queryRaw: jest.fn((query: TemplateStringsArray | { strings: readonly string[] }) => Promise.resolve(
             ('strings' in query ? query.strings : query).join('?').includes('OAuthGrant') ? [] : [{ id: 8 }],
         )),
-        oAuthAuthorizationCode: { updateMany: jest.fn().mockResolvedValue({ count: 0 } as never) },
-        oAuthGrant: { updateMany: jest.fn().mockResolvedValue({ count: 0 } as never) },
+        // The non-locking pre-check finds a pending authorization code, so the
+        // revocation runs (lock, burn codes, revoke families).
+        oAuthAuthorizationCode: {
+            findFirst: jest.fn().mockResolvedValue({ id: 1 } as never),
+            updateMany: jest.fn().mockResolvedValue({ count: 0 } as never),
+        },
+        oAuthPreAuthorization: {
+            findFirst: jest.fn().mockResolvedValue(null as never),
+            updateMany: jest.fn().mockResolvedValue({ count: 0 } as never),
+        },
+        oAuthGrant: {
+            findFirst: jest.fn().mockResolvedValue(null as never),
+            updateMany: jest.fn().mockResolvedValue({ count: 0 } as never),
+        },
     };
 }
 
