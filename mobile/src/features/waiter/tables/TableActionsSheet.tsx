@@ -5,7 +5,7 @@ import { can } from '../../../core/permissions';
 import type { LoginUser } from '../../../core/session';
 import { plural } from '../../../core/text';
 import { PrinterError, printerErrorMessage } from '@web/printing/transport';
-import { IconArrowRight, IconFileInvoice, IconLink, IconPrinter } from '../../../ui/Icon';
+import { IconArrowRight, IconFileInvoice, IconHistory, IconLink, IconPrinter } from '../../../ui/Icon';
 import { money } from '../order/orderModel';
 import { Sheet } from './Sheet';
 import { elapsedMinutes, formatElapsed, type ActiveOrder, type PlanTable } from './tableState';
@@ -39,9 +39,14 @@ export interface TableActionsSheetProps {
     onPrintBill?: (order: ActiveOrder) => Promise<void>;
     /** Prints the fiscal invoice on the Bluetooth printer. When given, "Factura" prints and the PDF moves to "Compartir PDF". */
     onPrintInvoice?: (order: ActiveOrder) => Promise<void>;
+    /** Reopens a pre-invoiced order. Rejects with the server's reason when it refuses. */
+    onReversePreinvoice?: (order: ActiveOrder, reason: string) => Promise<void>;
 }
 
-export function TableActionsSheet({ table, areaName, order, user, online, now, loadDetail, onClose, onAction, onInvoicePdf, onPrintBill, onPrintInvoice }: TableActionsSheetProps) {
+const MIN_REASON = 3;
+const MAX_REASON = 500;
+
+export function TableActionsSheet({ table, areaName, order, user, online, now, loadDetail, onClose, onAction, onInvoicePdf, onPrintBill, onPrintInvoice, onReversePreinvoice }: TableActionsSheetProps) {
     const [paid, setPaid] = useState<number | null>(null);
     const [invoiceBusy, setInvoiceBusy] = useState(false);
     const [invoiceError, setInvoiceError] = useState<string | null>(null);
@@ -78,6 +83,29 @@ export function TableActionsSheet({ table, areaName, order, user, online, now, l
     const canInvoice = !!onInvoicePdf && can(user, 'invoices.issue') && can(user, 'invoices.view') && !!order.invoiceNumber && !order.pendingSync;
 
     const canBill = !!onPrintBill && can(user, 'invoices.issue') && !order.invoiceNumber && !order.pendingSync;
+
+    const canReverse = !!onReversePreinvoice && can(user, 'invoices.issue') && !!order.preInvoicedAt && !order.invoiceNumber && !order.pendingSync;
+    const [reverseOpen, setReverseOpen] = useState(false);
+    const [reason, setReason] = useState('');
+    const [reverseBusy, setReverseBusy] = useState(false);
+    const [reverseError, setReverseError] = useState<string | null>(null);
+    const reverseRef = useRef(false);
+    const reverseBill = async () => {
+        if (!onReversePreinvoice || reverseRef.current || reason.trim().length < MIN_REASON) return; // a double tap sends once
+        reverseRef.current = true;
+        setReverseBusy(true);
+        setReverseError(null);
+        try {
+            await onReversePreinvoice(order, reason.trim());
+            setReverseOpen(false);
+            onClose();
+        } catch (cause) {
+            setReverseError(getApiErrorMessage(cause, 'No se pudo anular la prefactura.'));
+        } finally {
+            reverseRef.current = false;
+            setReverseBusy(false);
+        }
+    };
 
     const [printBusy, setPrintBusy] = useState(false);
     const [printError, setPrintError] = useState<string | null>(null);
@@ -149,7 +177,7 @@ export function TableActionsSheet({ table, areaName, order, user, online, now, l
                     )}
                 </div>
             )}
-            {(canTransfer || canGroup || canInvoice || canBill) && (
+            {(canTransfer || canGroup || canInvoice || canBill || canReverse) && (
                 <div className="actions-grid">
                     {canTransfer && (
                         <button type="button" className="btn-ghost action-tile" disabled={!online} onClick={() => onAction('transfer')}>
@@ -169,6 +197,22 @@ export function TableActionsSheet({ table, areaName, order, user, online, now, l
                         <button type="button" className="btn-ghost action-tile" disabled={!online || printBusy} onClick={() => (order.preInvoicedAt ? void printWith(onPrintBill, 'la cuenta') : setConfirmBill(true))}>
                             <IconPrinter size={20} stroke={1.5} aria-hidden />
                             <span>{printBusy ? 'Imprimiendo…' : 'Imprimir cuenta'}</span>
+                            {!online && <small className="muted">requiere conexión</small>}
+                        </button>
+                    )}
+                    {canReverse && (
+                        <button
+                            type="button"
+                            className="btn-ghost action-tile"
+                            disabled={!online}
+                            onClick={() => {
+                                setReason('');
+                                setReverseError(null);
+                                setReverseOpen(true);
+                            }}
+                        >
+                            <IconHistory size={20} stroke={1.5} aria-hidden />
+                            <span>Anular prefactura</span>
                             {!online && <small className="muted">requiere conexión</small>}
                         </button>
                     )}
@@ -206,6 +250,30 @@ export function TableActionsSheet({ table, areaName, order, user, online, now, l
                                 }}
                             >
                                 Continuar
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+            {reverseOpen && (
+                <div className="sheet-backdrop" onClick={(e) => e.stopPropagation()}>
+                    <div className="sheet cash-confirm" role="alertdialog" aria-modal="true" aria-label="Anular prefactura">
+                        <h2 className="sheet-title">Anular prefactura</h2>
+                        <label className="field">
+                            <span>Motivo</span>
+                            <input type="text" value={reason} maxLength={MAX_REASON} autoFocus disabled={reverseBusy} onChange={(e) => setReason(e.target.value)} />
+                        </label>
+                        {reverseError && (
+                            <p className="error" role="alert">
+                                {reverseError}
+                            </p>
+                        )}
+                        <div className="cash-sheet-actions">
+                            <button type="button" className="btn" disabled={reverseBusy} onClick={() => setReverseOpen(false)}>
+                                Cancelar
+                            </button>
+                            <button type="button" className="btn btn-primary" disabled={reverseBusy || reason.trim().length < MIN_REASON} onClick={() => void reverseBill()}>
+                                Anular
                             </button>
                         </div>
                     </div>

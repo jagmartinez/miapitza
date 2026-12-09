@@ -427,6 +427,11 @@ export function createWaiterApi(deps: WaiterApiDeps) {
             const id = await syncedOrderId(orderId);
             return mutate<PrintableInvoiceSnapshot>({ method: 'POST', url: `/invoices/${id}/preinvoice`, owner });
         },
+        /** Reopens an order frozen by its pre-invoice (POST /invoices/:id/preinvoice/reverse). Online only: the server validates the reason. */
+        async reversePreinvoice(orderId: number, reason: string): Promise<void> {
+            if (!isOnline()) throw new Error('Requiere conexión');
+            await mutate<Json>({ method: 'POST', url: `/invoices/${orderId}/preinvoice/reverse`, data: { reason }, invalidates: true });
+        },
         /** The printable snapshot of the order's fiscal invoice (GET /invoices/:orderId; needs `invoices.view`). Online only. */
         async invoiceData(orderId: OrderRef): Promise<PrintableInvoiceSnapshot> {
             if (!isOnline()) throw new Error('Requiere conexión');

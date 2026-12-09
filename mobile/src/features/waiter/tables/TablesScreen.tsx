@@ -22,7 +22,7 @@ import { initialsOf, normalizeOrders, normalizePlan, ordersByTable, tableState, 
 import './tables.css';
 import './sheets.css';
 
-export type TablesApi = Pick<WaiterApi, 'floorPlan' | 'activeOrders' | 'orderDetail' | 'createOrder' | 'transfer' | 'groupTables' | 'invoicePdf'> & Partial<Pick<WaiterApi, 'preinvoice' | 'invoiceData'>>;
+export type TablesApi = Pick<WaiterApi, 'floorPlan' | 'activeOrders' | 'orderDetail' | 'createOrder' | 'transfer' | 'groupTables' | 'invoicePdf'> & Partial<Pick<WaiterApi, 'preinvoice' | 'invoiceData' | 'reversePreinvoice'>>;
 /** Where the order screen should land. */
 export type OrderIntent = 'view' | 'pay' | 'invoice';
 
@@ -97,6 +97,15 @@ export function TablesScreen({ session, api, realtime, queue, invalidate, onOpen
         if (!loadSnapshot || !printer.printInvoice) return;
         await printer.printInvoice(() => loadSnapshot(Number(order.id)), 'factura');
     };
+
+    const reversePreinvoice = api.reversePreinvoice;
+    const reverseBill = reversePreinvoice
+        ? async (order: ActiveOrder, reason: string) => {
+              await reversePreinvoice(Number(order.id), reason);
+              setToast('Prefactura anulada. Ya puedes agregar productos a la misma cuenta.');
+              void load(false); // the mutation already dropped the cache
+          }
+        : undefined;
 
     const load = useCallback(
         async (fresh: boolean): Promise<boolean> => {
@@ -426,6 +435,7 @@ export function TablesScreen({ session, api, realtime, queue, invalidate, onOpen
                     onInvoicePdf={async (order) => printer.sharePdf(await api.invoicePdf(Number(order.id)), `factura-${order.invoiceNumber}.pdf`)}
                     onPrintBill={hasPrinter ? printBill : undefined}
                     onPrintInvoice={hasPrinter ? printInvoice : undefined}
+                    onReversePreinvoice={reverseBill}
                 />
             )}
         </main>

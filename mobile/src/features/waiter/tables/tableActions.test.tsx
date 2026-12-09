@@ -472,3 +472,101 @@ describe('Bluetooth printing from the sheet', () => {
         expect(preinvoice).toHaveBeenCalledWith(102);
     });
 });
+
+describe('Anular prefactura', () => {
+    const FROZEN = '2026-12-08T10:00:00Z';
+    function setupReverse(permissions: string[], over: { reverse?: ReturnType<typeof vi.fn>; order?: Record<string, unknown> } = {}) {
+        const reversePreinvoice = over.reverse ?? vi.fn().mockResolvedValue(undefined);
+        const orders = activeOrders.map((o) => (o.id === 102 ? { ...o, preInvoicedAt: FROZEN, ...over.order } : o));
+        const api = makeApi({ activeOrders: vi.fn().mockResolvedValue(result(orders)), reversePreinvoice } as never);
+        render(<TablesScreen session={userSession(permissions)} api={api} realtime={makeRealtime()} queue={null} invalidate={vi.fn().mockResolvedValue(undefined)} onOpenOrder={vi.fn()} onSwitchUser={vi.fn()} />);
+        return { api, reversePreinvoice };
+    }
+    const sheetOf = async () => {
+        await screen.findByTestId('tile-2');
+        await longPress(tile(2));
+        return screen.findByRole('dialog', { name: /Acciones de la mesa 2/ });
+    };
+    const openDialog = async () => {
+        const sheet = await sheetOf();
+        fireEvent.click(within(sheet).getByRole('button', { name: 'Anular prefactura' }));
+        return screen.findByRole('alertdialog', { name: 'Anular prefactura' });
+    };
+
+    it('the tile is hidden without preInvoicedAt, with an invoice number, or without invoices.issue', async () => {
+        setupReverse(ALL, { order: { preInvoicedAt: null } });
+        expect(within(await sheetOf()).queryByRole('button', { name: 'Anular prefactura' })).toBeNull();
+        cleanup();
+        setupReverse(ALL, { order: { invoiceNumber: 'F-1' } });
+        expect(within(await sheetOf()).queryByRole('button', { name: 'Anular prefactura' })).toBeNull();
+        cleanup();
+        setupReverse(['orders.view', 'tables.transfer']);
+        expect(within(await sheetOf()).queryByRole('button', { name: 'Anular prefactura' })).toBeNull();
+    });
+
+    it('offline the tile is disabled and says it needs a connection', async () => {
+        setupReverse(ALL);
+        await screen.findByTestId('tile-2');
+        setOnline(false);
+        await longPress(tile(2));
+        const tileBtn = within(await screen.findByRole('dialog')).getByRole('button', { name: /Anular prefactura/ });
+        expect(tileBtn).toBeDisabled();
+        expect(within(tileBtn).getByText('requiere conexión')).toBeInTheDocument();
+    });
+
+    it('Anular stays disabled until the trimmed reason has 3 characters; the field caps at 500', async () => {
+        setupReverse(ALL);
+        const dialog = await openDialog();
+        const anular = within(dialog).getByRole('button', { name: 'Anular' });
+        const motivo = within(dialog).getByLabelText('Motivo');
+        expect(motivo).toHaveAttribute('maxlength', '500');
+        expect(anular).toBeDisabled();
+        fireEvent.change(motivo, { target: { value: '  ab  ' } });
+        expect(anular).toBeDisabled();
+        fireEvent.change(motivo, { target: { value: '  abc ' } });
+        expect(anular).toBeEnabled();
+    });
+
+    it('Cancelar closes the dialog without calling the API', async () => {
+        const { reversePreinvoice } = setupReverse(ALL);
+        const dialog = await openDialog();
+        fireEvent.change(within(dialog).getByLabelText('Motivo'), { target: { value: 'error de mesa' } });
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Cancelar' }));
+        expect(screen.queryByRole('alertdialog')).toBeNull();
+        expect(reversePreinvoice).not.toHaveBeenCalled();
+    });
+
+    it('Anular sends the trimmed reason once, closes everything, refreshes and tells the waiter', async () => {
+        let release: () => void = () => undefined;
+        const reverse = vi.fn().mockReturnValue(new Promise<void>((r) => (release = r)));
+        const { api } = setupReverse(ALL, { reverse });
+        const dialog = await openDialog();
+        fireEvent.change(within(dialog).getByLabelText('Motivo'), { target: { value: '  cliente pidió cambios  ' } });
+        const anular = within(dialog).getByRole('button', { name: 'Anular' });
+        const before = api.activeOrders.mock.calls.length;
+        fireEvent.click(anular);
+        fireEvent.click(anular); // double tap
+        expect(anular).toBeDisabled();
+        expect(reverse).toHaveBeenCalledTimes(1);
+        expect(reverse).toHaveBeenCalledWith(102, 'cliente pidió cambios');
+        await act(async () => release());
+        await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+        expect(screen.queryByRole('dialog')).toBeNull();
+        expect(await screen.findByText('Prefactura anulada. Ya puedes agregar productos a la misma cuenta.')).toBeInTheDocument();
+        await waitFor(() => expect(api.activeOrders.mock.calls.length).toBeGreaterThan(before));
+    });
+
+    it('a server error shows inside the dialog, which stays open and can retry', async () => {
+        const rejection = new AxiosError('fail', '400', undefined, null, { status: 400, data: { success: false, message: 'El motivo para revertir la prefactura debe tener entre 3 y 500 caracteres' }, statusText: '', headers: {}, config: {} as never });
+        const reverse = vi.fn().mockRejectedValueOnce(rejection).mockResolvedValue(undefined);
+        setupReverse(ALL, { reverse });
+        const dialog = await openDialog();
+        fireEvent.change(within(dialog).getByLabelText('Motivo'), { target: { value: 'abc' } });
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Anular' }));
+        expect(await within(dialog).findByRole('alert')).toHaveTextContent('El motivo para revertir la prefactura debe tener entre 3 y 500 caracteres');
+        expect(screen.getByRole('alertdialog', { name: 'Anular prefactura' })).toBeInTheDocument();
+        await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Anular' })).toBeEnabled());
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Anular' }));
+        await waitFor(() => expect(reverse).toHaveBeenCalledTimes(2));
+    });
+});
