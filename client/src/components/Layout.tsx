@@ -116,7 +116,7 @@ export default function Layout() {
             >
                 {/* A crashing page keeps the shell (menu, sync, toasts) usable; navigating resets it. */}
                 <ErrorBoundary variant="page" resetKey={location.pathname}>
-                    {showDotBanner && <DotConnectorBanner />}
+                    {showDotBanner && !isTableWorkspace && !pageBare && <DotConnectorBanner />}
                     <Outlet />
                 </ErrorBoundary>
                 <SyncStatus />

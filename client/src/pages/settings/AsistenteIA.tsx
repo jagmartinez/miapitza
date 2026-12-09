@@ -81,6 +81,13 @@ export default function AsistenteIA() {
 
   useEffect(() => { void cargar(); }, [cargar]);
 
+  // Al volver de ChatGPT tras conectar, la pantalla refleja la nueva conexión sin recargar.
+  useEffect(() => {
+    const alVolver = () => { if (document.visibilityState === 'visible') void cargar(); };
+    document.addEventListener('visibilitychange', alVolver);
+    return () => document.removeEventListener('visibilitychange', alVolver);
+  }, [cargar]);
+
   const copiar = async (texto: string, ok: string) => {
     try {
       if (!navigator.clipboard?.writeText) throw new Error('sin portapapeles');
@@ -109,7 +116,9 @@ export default function AsistenteIA() {
         pre = await dotConnectorAPI.preAutorizar(reemplazar);
       } catch (err) {
         // Otra persona conectó entre la carga y el clic: se pide la misma confirmación.
-        if (reemplazar || !esConexionActiva(err) || !(await confirmarReemplazo())) throw err;
+        if (reemplazar || !esConexionActiva(err)) throw err;
+        void cargar();
+        if (!(await confirmarReemplazo())) throw err;
         pre = await dotConnectorAPI.preAutorizar(true);
       }
       setInstrucciones(pre);

@@ -108,6 +108,14 @@ describe('AsistenteIA', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Conectar' }));
     await waitFor(() => expect(mocks.preAutorizar).toHaveBeenLastCalledWith(true));
     expect(mocks.confirm).toHaveBeenCalledTimes(1);
+    expect(mocks.status).toHaveBeenCalledTimes(2);
+  });
+
+  it('vuelve a consultar el estado al regresar a la pestaña', async () => {
+    renderPage();
+    await screen.findByRole('button', { name: 'Conectar' });
+    document.dispatchEvent(new Event('visibilitychange'));
+    await waitFor(() => expect(mocks.status).toHaveBeenCalledTimes(2));
   });
 
   it('Revocar confirma y llama revocar', async () => {
