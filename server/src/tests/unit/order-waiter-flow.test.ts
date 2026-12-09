@@ -338,6 +338,16 @@ describe('order WS events', () => {
         }
     });
 
+    it('removeItem: un ADMIN con sucursal propia es de toda la empresa; un MESERO queda en su sucursal', async () => {
+        jest.spyOn(WebSocketService, 'broadcastOrderUpdate').mockImplementation(() => undefined);
+        jest.spyOn(OrderService, 'getById').mockResolvedValue(fullOrder as never);
+        const remove = jest.spyOn(OrderService, 'removeItem').mockResolvedValue({ success: true, orderId: 41 } as never);
+        await OrderController.removeItem(reqFor({ params: { itemId: '10' }, user: { companyId: 1, branchId: 1, userId: 2, role: 'ADMIN', roles: ['ADMIN'] } }), mockRes(), jest.fn());
+        expect(remove).toHaveBeenLastCalledWith(10, 1, undefined, 2);
+        await OrderController.removeItem(reqFor({ params: { itemId: '10' } }), mockRes(), jest.fn());
+        expect(remove).toHaveBeenLastCalledWith(10, 1, 3, 8);
+    });
+
     it('a failed mutation emits nothing and a failed emit does not fail the request', async () => {
         const emit = jest.spyOn(WebSocketService, 'broadcastOrderUpdate').mockImplementation(() => undefined);
         jest.spyOn(OrderService, 'getById').mockResolvedValue(fullOrder as never);

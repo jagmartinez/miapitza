@@ -203,6 +203,8 @@ export interface ModifierGroupWithModifiers {
 export interface MenuItem {
   id: number;
   name: string;
+  /** DIRECT = reventa sin preparación; PREPARED = lleva receta. */
+  type?: 'PREPARED' | 'DIRECT';
   description?: string;
   price: number;
   defaultPrice?: number;

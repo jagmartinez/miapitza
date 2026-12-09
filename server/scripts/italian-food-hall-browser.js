@@ -1,3 +1,5 @@
+/* global document */
+/* eslint-disable @typescript-eslint/no-unused-vars -- script de consola: la función se invoca a mano */
 /*
  * Crea Italian Food Hall (SUC4) usando la API de la app, desde una sesión de SUPERADMIN abierta en el navegador.
  * Se usó en producción el 2026-12-07 porque la base de Railway no es accesible desde fuera.

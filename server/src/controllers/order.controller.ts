@@ -370,7 +370,8 @@ export class OrderController {
             const removed = await OrderService.removeItem(
                 itemId,
                 companyId,
-                req.user!.role === 'SUPERADMIN' ? undefined : req.user!.branchId,
+                // Same scope as updateItem: company-wide admins (ADMIN too) get no branch filter.
+                resolveBranchScope(req.user!),
                 req.user!.userId
             );
             await OrderController.emitOrderUpdate(removed.orderId, 'ITEMS_CHANGED', companyId);

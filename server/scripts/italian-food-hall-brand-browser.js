@@ -1,3 +1,5 @@
+/* global document */
+/* eslint-disable @typescript-eslint/no-unused-vars -- script de consola: la función se invoca a mano */
 /*
  * Marca "Italian Food Hall" para el selector de marcas del POS.
  * Crea la marca (si no existe) y se la asigna a los platos PROPIOS de SUC4 (branchId = SUC4).

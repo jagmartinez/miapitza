@@ -1,3 +1,5 @@
+/* global document */
+/* eslint-disable @typescript-eslint/no-unused-vars -- script de consola: la función se invoca a mano */
 /*
  * Carga el menú de Italian Food Hall (SUC4) usando la API de la app, desde una sesión de SUPERADMIN/ADMIN abierta en el navegador.
  * Fuente: artifact "Menú La Mia Pitza – Template", transcrito el 2026-12-08 y actualizado el 2026-12-09

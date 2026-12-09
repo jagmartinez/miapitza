@@ -405,6 +405,13 @@ export default function BenefitsGovernance({ embedded = false, section, createAc
       ),
     }));
 
+  useEffect(() => {
+    if (!createActionRef) return undefined;
+    createActionRef.current = tab === 'SETTLEMENTS' ? () => setShowSettlement(true) : () => openPolicyEditor();
+    return () => {
+      createActionRef.current = null;
+    };
+  });
   if (loading) return <HrLoading />;
   const settlementFormId = `${fid}-settlement-form`;
   const policyFormId = `${fid}-policy-form`;
@@ -434,13 +441,6 @@ export default function BenefitsGovernance({ embedded = false, section, createAc
         !draftIndemnityJustification.trim()
       )
   );
-  useEffect(() => {
-    if (!createActionRef) return undefined;
-    createActionRef.current = tab === 'SETTLEMENTS' ? () => setShowSettlement(true) : () => openPolicyEditor();
-    return () => {
-      createActionRef.current = null;
-    };
-  });
   return (
     <div className={`benefits-governance-page ${form.stack}`}>
       {!embedded && (

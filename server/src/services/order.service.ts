@@ -816,12 +816,18 @@ export class OrderService {
         }
         // Table -> Order lock order; replayed whole on deadlock/lock-wait.
         return await transactionWithP2034Retry(async (tx) => {
+            // Lock the table BEFORE any plain read: under REPEATABLE READ the first
+            // plain read fixes the snapshot, so reading first would let a payment
+            // that committed while we waited on this lock stay invisible (items
+            // merged into a PAID order, or a stale subtotal saved as the total).
+            if (data.tableId) {
+                await tx.$queryRaw`SELECT id FROM \`Table\` WHERE id = ${data.tableId} AND companyId = ${companyId} FOR UPDATE`;
+            }
             const branch = await tx.branch.findFirst({ where: { id: data.branchId, companyId, status: 'ACTIVE' }, select: { id: true } });
             if (!branch) throw new Error('Sucursal no encontrada o inactiva para esta empresa');
             // The order's table (if any) must belong to the same company AND the
             // same branch as the order, so branch-scoped reporting/billing stays consistent.
             if (data.tableId) {
-                await tx.$queryRaw`SELECT id FROM \`Table\` WHERE id = ${data.tableId} AND companyId = ${companyId} FOR UPDATE`;
                 const table = await tx.table.findFirst({
                     where: { id: data.tableId, companyId },
                     select: { id: true, branchId: true, status: true, activeTableGroupId: true }

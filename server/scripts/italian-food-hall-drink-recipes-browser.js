@@ -1,3 +1,5 @@
+/* global document */
+/* eslint-disable @typescript-eslint/no-unused-vars -- script de consola: la función se invoca a mano */
 /*
  * Receta (1 unidad del producto de inventario) y activación de las gaseosas/agua de Italian Food Hall (SUC4).
  * Complementa italian-food-hall-menu-browser.js. Vinos, té y limonadas quedan fuera: no tienen producto o receta definidos.
