@@ -5,6 +5,9 @@ import { useAuth } from '../hooks/useAuth';
 import { canManagePrinters } from '../utils/authz';
 import { usePrintService } from '../printing/usePrintService';
 import { PrinterError } from '../printing/transport';
+import { kitchenPrintAPI } from '../services/api';
+import { getApiErrorMessage } from '../utils/apiError';
+import { useConfirmDialog } from '../context/ConfirmContext';
 import { CODE_PAGES, defaultPrinterConfig, type PrinterRole } from '../printing/webPrinterConfig';
 import { DEFAULT_CODEPAGE_INDEX, type CodePage } from '../printing/escpos';
 
@@ -21,6 +24,7 @@ export default function PrinterSettings() {
     const { user } = useAuth();
     const { supported, paired, config, saveConfig, pair, printTest } = usePrintService();
     const canManage = canManagePrinters(user);
+    const { confirm } = useConfirmDialog();
     const [note, setNote] = useState<Note | null>(null);
     const [busy, setBusy] = useState(false);
     const [role, setRole] = useState<PrinterRole>(config?.role ?? 'SALON');
@@ -48,9 +52,48 @@ export default function PrinterSettings() {
         }
     };
 
-    const handleSave = () => {
-        saveConfig({ ...(config ?? defaultPrinterConfig(user?.branchId ?? null)), role, codePage, codePageIndex: DEFAULT_CODEPAGE_INDEX[codePage] });
+    const branchId = user?.branchId ?? config?.branchId ?? null;
+
+    const handleSave = async () => {
+        if (busy) return;
+        setNote(null);
+        // Al guardar como COCINA se activa la impresión automática de la sucursal (el servidor es idempotente).
+        if (role === 'COCINA') {
+            if (branchId == null) {
+                setNote({ kind: 'error', text: 'No se pudo determinar la sucursal de este dispositivo' });
+                return;
+            }
+            setBusy(true);
+            try {
+                await kitchenPrintAPI.enableAutoPrint(branchId);
+            } catch (e) {
+                setNote({ kind: 'error', text: getApiErrorMessage(e, 'No se pudo activar la impresión automática') });
+                return;
+            } finally {
+                setBusy(false);
+            }
+        }
+        saveConfig({ ...(config ?? defaultPrinterConfig(branchId)), branchId: config?.branchId ?? branchId, role, codePage, codePageIndex: DEFAULT_CODEPAGE_INDEX[codePage] });
         setNote({ kind: 'ok', text: 'Guardado' });
+    };
+
+    const handleRestartAuto = async () => {
+        if (busy) return;
+        if (branchId == null) {
+            setNote({ kind: 'error', text: 'No se pudo determinar la sucursal de este dispositivo' });
+            return;
+        }
+        if (!(await confirm('Las comandas pendientes anteriores a este momento no se imprimirán.', { variant: 'warning' }))) return;
+        setBusy(true);
+        setNote(null);
+        try {
+            await kitchenPrintAPI.enableAutoPrint(branchId, true);
+            setNote({ kind: 'ok', text: 'Impresión automática reiniciada' });
+        } catch (e) {
+            setNote({ kind: 'error', text: getApiErrorMessage(e, 'No se pudo reiniciar la impresión automática') });
+        } finally {
+            setBusy(false);
+        }
     };
 
     const handleTest = async () => {
@@ -89,7 +132,8 @@ export default function PrinterSettings() {
 
             <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', marginTop: 16 }}>
                 {canManage && <Button variant="secondary" icon={Link2} onClick={() => void handlePair()}>{paired ? 'Cambiar impresora' : 'Emparejar impresora'}</Button>}
-                {canManage && <Button variant="primary" onClick={handleSave} disabled={!paired}>Guardar</Button>}
+                {canManage && <Button variant="primary" onClick={() => void handleSave()} disabled={!paired || busy}>Guardar</Button>}
+                {canManage && config?.role === 'COCINA' && <Button variant="secondary" onClick={() => void handleRestartAuto()} disabled={busy}>Reiniciar impresión automática</Button>}
                 <Button icon={Printer} loading={busy} disabled={!paired || !config} onClick={() => void handleTest()}>Imprimir prueba</Button>
             </div>
             {!canManage && <p>Solo un administrador puede cambiar la impresora.</p>}

@@ -8,6 +8,9 @@ import { loadPrinterConfig, savePrinterConfig, type WebPrinterConfig } from './w
 const transport = createWebSerialTransport();
 const queue = createPrintQueue(transport);
 
+/** Envío directo a la cola de la pestaña (ciclo automático de cocina). */
+export const printBytes = (bytes: Uint8Array): Promise<void> => queue.run(bytes);
+
 export function usePrintService() {
   const [config, setConfig] = useState<WebPrinterConfig | null>(() => loadPrinterConfig());
   const [paired, setPaired] = useState(false);

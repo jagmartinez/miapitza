@@ -15,6 +15,7 @@ import { closeWebSocket } from '../utils/websocket';
 import { resolveApiBaseUrl } from '../utils/runtime-routing';
 import { markLiveResponse, markServedFromCache } from './cacheStatus';
 import { describeApiError } from '../utils/apiError';
+import type { KitchenPrintApi } from '../printing/kitchenCycle';
 
 const IDEMPOTENCY_HEADER = 'X-Idempotency-Key';
 
@@ -555,6 +556,32 @@ export const ordersAPI = {
 
     /** Facturas fiscales de comensal (orden dividida). */
     listSplitInvoices: (orderId: number) => api.get(`/orders/${orderId}/split-invoices`),
+};
+
+/** Cola de impresión de cocina (misma forma que `KitchenPrintApi` de printing/kitchenCycle). */
+export const kitchenPrintAPI: KitchenPrintApi & {
+    enableAutoPrint(branchId: number, reset?: boolean): Promise<void>;
+} = {
+    async pending(branchId) {
+        // Nunca desde la caché sin conexión: una lista vieja haría reclamar trabajos ya impresos.
+        const res = await api.get('/orders/kitchen/print-jobs/pending', { params: { branchId }, skipOfflineCache: true });
+        return res.data?.data ?? [];
+    },
+    async claim(jobId, branchId) {
+        const res = await api.post(`/orders/kitchen/print-jobs/${jobId}/claim`, { branchId });
+        return res.data?.data ?? { claimed: false };
+    },
+    async confirm(jobId, token) {
+        const res = await api.post(`/orders/kitchen/print-jobs/${jobId}/printed`, { token });
+        return res.data?.data?.ok === true;
+    },
+    async reprintBatch(batchId, branchId) {
+        const res = await api.post(`/orders/kitchen/batches/${batchId}/reprint`, { branchId });
+        return res.data.data;
+    },
+    async enableAutoPrint(branchId, reset = false) {
+        await api.post('/orders/kitchen/print-settings/enable', reset ? { branchId, reset: true } : { branchId });
+    },
 };
 
 export const invoicesAPI = {

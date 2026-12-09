@@ -1,7 +1,7 @@
-import { useState, useEffect, useRef, useCallback, useContext, type ReactNode } from 'react';
+import { useState, useEffect, useRef, useCallback, useContext, useMemo, type ReactNode } from 'react';
 import { useAuth } from '../hooks/useAuth';
-import { ordersAPI, tablesAPI } from '../services/api';
-import { Ban, ChefHat, CheckCircle, CheckCheck, AlertCircle, Volume2, VolumeX, AlertTriangle, Play, Check, ListOrdered, ChevronDown, Maximize2, Minimize2, MonitorUp, ArrowLeft, Search } from 'lucide-react';
+import { kitchenPrintAPI, ordersAPI, tablesAPI } from '../services/api';
+import { Ban, ChefHat, CheckCircle, CheckCheck, AlertCircle, Volume2, VolumeX, AlertTriangle, Play, Check, ListOrdered, ChevronDown, Maximize2, Minimize2, MonitorUp, ArrowLeft, Search, Printer } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { initializeSound, playNotificationSound } from '../utils/sound';
 import { escapeHtml } from '../utils/escapeHtml';
@@ -26,6 +26,9 @@ import { getKdsTimeClass, getKdsWaitMinutes, getKitchenReceivedAt, summarizeKds 
 import { getApiErrorMessage } from '../utils/apiError';
 import { notifyError } from '../services/notify';
 import { seatLabel } from '../utils/seatLabel';
+import { printBytes, usePrintService } from '../printing/usePrintService';
+import { loadPrinterConfig } from '../printing/webPrinterConfig';
+import { createLocalPendingConfirmStore, useWebKitchenPrinter, webKitchenRealtime } from '../printing/useWebKitchenPrinter';
 
 const KITCHEN_HISTORY_LIMIT = 500;
 
@@ -222,6 +225,21 @@ export default function Kitchen({ displayMode = false }: { displayMode?: boolean
     const loadOrdersRequestRef = useRef(0);
     const [loadError, setLoadError] = useState<string | null>(null);
     const [isFullscreen, setIsFullscreen] = useState(Boolean(document.fullscreenElement));
+    const [reprinting, setReprinting] = useState<ReadonlySet<number>>(new Set());
+
+    // Impresión automática de comandas y avisos: solo con una impresora COCINA emparejada en este navegador.
+    const printService = usePrintService();
+    const printerService = useMemo(() => ({ getConfig: () => loadPrinterConfig(), printBytes }), []);
+    const pendingStore = useMemo(() => createLocalPendingConfirmStore(), []);
+    const kitchenPrinter = useWebKitchenPrinter({
+        api: kitchenPrintAPI,
+        service: printerService,
+        store: pendingStore,
+        realtime: webKitchenRealtime,
+        branchId: user?.branchId ?? printService.config?.branchId ?? null,
+        enabled: printService.supported && printService.config?.role === 'COCINA',
+    });
+    const hasKitchenPrinter = kitchenPrinter.status !== 'off';
 
     const themeContext = useContext(ThemeContext);
     const themeRef = useRef<'light' | 'dark'>(themeContext?.theme ?? 'light');
@@ -298,6 +316,30 @@ export default function Kitchen({ displayMode = false }: { displayMode?: boolean
             if (requestId === loadOrdersRequestRef.current) setLoading(false);
         }
     }, [showHistory, soundEnabled]);
+
+    // Una comanda impresa automáticamente: recarga la cola para que desaparezca "Sin imprimir".
+    const { printedCount } = kitchenPrinter;
+    useEffect(() => {
+        if (printedCount > 0) void loadOrders();
+    }, [printedCount, loadOrders]);
+
+    const handleReprint = async (order: Order) => {
+        const batchId = order.kitchenBatchId;
+        if (batchId == null || reprinting.has(batchId)) return;
+        setReprinting((prev) => new Set(prev).add(batchId));
+        try {
+            await kitchenPrinter.reprint(batchId);
+            await loadOrders();
+        } catch (error) {
+            showError(`No se pudo reimprimir: ${error instanceof Error && error.message ? error.message : 'error desconocido'}`);
+        } finally {
+            setReprinting((prev) => {
+                const next = new Set(prev);
+                next.delete(batchId);
+                return next;
+            });
+        }
+    };
 
     useEffect(() => {
         loadOrders();
@@ -672,6 +714,22 @@ export default function Kitchen({ displayMode = false }: { displayMode?: boolean
                 </div>
 
                 <div className="kds-ticket__foot">
+                    {hasKitchenPrinter && order.printJobId != null && order.printedAt === null && (
+                        <span className="kds-ticket__unprinted">Sin imprimir</span>
+                    )}
+                    {hasKitchenPrinter && !showHistory && order.kitchenBatchId != null && (
+                        <Button
+                            variant="secondary"
+                            className="kds-ticket__btn"
+                            icon={Printer}
+                            loading={reprinting.has(order.kitchenBatchId)}
+                            disabled={reprinting.has(order.kitchenBatchId)}
+                            onClick={() => void handleReprint(order)}
+                            aria-label={`Reimprimir comanda de la orden ${order.id}`}
+                        >
+                            Reimprimir
+                        </Button>
+                    )}
                     <span className="kds-ticket__who">
                         {order.user && (
                             <span className="kitchen-waiter-dot" style={{ backgroundColor: getUserAccentColor(order.user) }} aria-hidden="true" />
@@ -759,6 +817,15 @@ export default function Kitchen({ displayMode = false }: { displayMode?: boolean
                         {!displayMode && <Button variant="secondary" icon={ListOrdered} onClick={() => setShowHistory((value) => !value)}>
                             {showHistory ? 'Ver cola activa' : 'Historial'}
                         </Button>}
+                        {hasKitchenPrinter && (
+                            <span
+                                className={`kitchen-printer-status ${kitchenPrinter.status === 'ok' ? 'is-ok' : 'is-error'}`}
+                                role="status"
+                            >
+                                <Printer size={16} aria-hidden="true" />
+                                {kitchenPrinter.status === 'ok' ? 'Impresora lista' : `Impresora: ${kitchenPrinter.lastError ?? 'error'}`}
+                            </span>
+                        )}
                         <IconButton
                             icon={soundEnabled ? Volume2 : VolumeX}
                             label={soundEnabled ? 'Sonido ON' : 'Sonido OFF'}

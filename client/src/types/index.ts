@@ -315,6 +315,9 @@ export interface Order {
   kitchenBatchSequence?: number;
   kitchenBatchStatus?: 'PENDING' | 'IN_PREPARATION' | 'READY' | 'RELEASED';
   kitchenBatchSentAt?: string;
+  /** Comanda de la tanda: null en `printedAt` = aún sin imprimir (solo en la cola activa). */
+  printJobId?: number | null;
+  printedAt?: string | null;
   cancelledById?: number;
   cancelledBy?: { id: number; name: string };
   cancelReason?: string;
