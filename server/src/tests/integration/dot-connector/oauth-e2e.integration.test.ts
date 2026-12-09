@@ -246,7 +246,7 @@ describe('flujo completo', () => {
 
     let early: Awaited<ReturnType<typeof openAuthorize>>;
 
-    it('5. /authorize abierto antes de la pre-autorización no emite y consume la solicitud', async () => {
+    it('5. abre /authorize antes de la pre-autorización (el consentimiento se comprueba en el 6)', async () => {
         early = await openAuthorize(app, clientId);
         // "Conectar" en la web llega después de abrir /authorize (paso 6).
     });
