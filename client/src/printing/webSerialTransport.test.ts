@@ -29,7 +29,7 @@ function fakePort(opts: { openFails?: Error[]; writeFails?: Error } = {}) {
 
 function env(ports: unknown[]) {
   const serial = { getPorts: vi.fn(async () => ports), requestPort: vi.fn(async () => ports[0]) };
-  const locks = { request: vi.fn(async (_n: string, cb: () => Promise<unknown>) => cb()) };
+  const locks = { request: vi.fn(async (_n: string, _o: { signal?: AbortSignal }, cb: () => Promise<unknown>) => cb()) };
   return { serial, locks } as unknown as WebSerialEnv & { serial: typeof serial; locks: typeof locks };
 }
 
@@ -42,7 +42,7 @@ describe('createWebSerialTransport', () => {
     expect(port.open).toHaveBeenCalledWith({ baudRate: 9600 });
     expect(written.map((w) => w.length)).toEqual([512, 512, 176]);
     expect(calls.slice(-2)).toEqual(['releaseLock', 'close']);
-    expect(e.locks.request).toHaveBeenCalledWith('printer', expect.any(Function));
+    expect(e.locks.request).toHaveBeenCalledWith('printer', {}, expect.any(Function));
   });
 
   it('libera y cierra tras un error de escritura', async () => {
@@ -199,5 +199,50 @@ describe('correcciones de la revisión', () => {
     release();
     await new Promise((r) => setTimeout(r, 10));
     expect(p.log.slice(before)).toEqual([]);
+  });
+
+  it('trabajo abandonado mientras espera el bloqueo: no abre el puerto ni escribe', async () => {
+    const { port, written } = fakePort();
+    const e = env([port]);
+    let grant: (() => void) | undefined;
+    e.locks.request = vi.fn((_n: string, o: { signal?: AbortSignal }, cb: () => Promise<unknown>) =>
+      new Promise((resolve, reject) => {
+        // Bloqueo en manos de otra pestaña: se concede al llamar grant(), salvo que la señal ya haya abortado.
+        o.signal?.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })));
+        grant = () => { if (!o.signal?.aborted) cb().then(resolve, reject); };
+      })) as never;
+    const t = createWebSerialTransport(e);
+    const ac = new AbortController();
+    const onStart = vi.fn();
+    const p = t.send(new Uint8Array(10), { signal: ac.signal, onStart });
+    ac.abort();
+    await expect(p).rejects.toMatchObject({ kind: 'timeout' });
+    grant?.();
+    await Promise.resolve();
+    expect(onStart).not.toHaveBeenCalled();
+    expect(port.open).not.toHaveBeenCalled();
+    expect(written).toHaveLength(0);
+  });
+
+  it('avisa onStart al obtener el bloqueo y pasa la señal a locks.request', async () => {
+    const { port } = fakePort();
+    const e = env([port]);
+    const ac = new AbortController();
+    const onStart = vi.fn();
+    await createWebSerialTransport(e).send(new Uint8Array(10), { signal: ac.signal, onStart });
+    expect(onStart).toHaveBeenCalledTimes(1);
+    expect(e.locks.request).toHaveBeenCalledWith('printer', { signal: ac.signal }, expect.any(Function));
+  });
+
+  it('si la señal ya abortó cuando llega el bloqueo, no imprime', async () => {
+    const { port, written } = fakePort();
+    const e = env([port]);
+    const ac = new AbortController();
+    ac.abort();
+    // Un locks que ignora la señal y concede igual: el callback debe negarse.
+    e.locks.request = vi.fn(async (_n: string, _o: unknown, cb: () => Promise<unknown>) => cb()) as never;
+    await expect(createWebSerialTransport(e).send(new Uint8Array(10), { signal: ac.signal })).rejects.toMatchObject({ kind: 'timeout' });
+    expect(port.open).not.toHaveBeenCalled();
+    expect(written).toHaveLength(0);
   });
 });

@@ -21,7 +21,7 @@ interface SerialLike {
   requestPort(): Promise<SerialPortLike>;
 }
 interface LocksLike {
-  request<T>(name: string, cb: () => Promise<T>): Promise<T>;
+  request<T>(name: string, options: { signal?: AbortSignal }, cb: () => Promise<T>): Promise<T>;
 }
 export interface WebSerialEnv {
   serial?: SerialLike;
@@ -153,11 +153,23 @@ export function createWebSerialTransport(env?: WebSerialEnv): WebSerialTransport
   return {
     isSupported: () => Boolean(get().serial),
 
-    async send(bytes) {
+    async send(bytes, opts) {
       const { serial, locks } = get();
       if (!serial) throw new PrinterError('unsupported');
-      const run = () => timed(serial, bytes);
-      await (locks ? locks.request('printer', run) : run());
+      const signal = opts?.signal;
+      const run = async () => {
+        // La cola ya abandonó el trabajo mientras esperaba el bloqueo: no se imprime.
+        if (signal?.aborted) throw new PrinterError('timeout');
+        opts?.onStart?.();
+        await timed(serial, bytes);
+      };
+      if (!locks) return run();
+      try {
+        await locks.request('printer', signal ? { signal } : {}, run);
+      } catch (e) {
+        if (errName(e) === 'AbortError') throw new PrinterError('timeout', { cause: e });
+        throw e;
+      }
     },
 
     async pair() {

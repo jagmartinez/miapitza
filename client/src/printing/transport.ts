@@ -1,6 +1,13 @@
+export interface SendOptions {
+  /** La cola abandonó el trabajo: si el envío aún no empezó (p. ej. espera de bloqueo), no debe empezar. */
+  signal?: AbortSignal;
+  /** El transporte avisa cuando el envío empieza de verdad (bloqueo obtenido); la cola cuenta su tiempo desde ahí. */
+  onStart?: () => void;
+}
+
 export interface PrinterTransport {
   isSupported(): boolean;
-  send(bytes: Uint8Array): Promise<void>;
+  send(bytes: Uint8Array, opts?: SendOptions): Promise<void>;
 }
 
 export type PrinterErrorKind = 'unavailable' | 'permission' | 'unsupported' | 'timeout' | 'io' | 'not-configured';

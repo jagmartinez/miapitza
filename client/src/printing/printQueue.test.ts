@@ -23,6 +23,48 @@ describe('printQueue', () => {
     expect(log).toEqual(['start1', 'end1', 'start2', 'end2']);
   });
 
+  it('la espera del bloqueo no cuenta: el tiempo corre desde onStart', async () => {
+    vi.useFakeTimers();
+    const transport: PrinterTransport = {
+      isSupported: () => true,
+      send: async (_b, opts) => {
+        await new Promise((r) => setTimeout(r, 10_000)); // espera del bloqueo de otra pestaña
+        opts?.onStart?.();
+        await new Promise((r) => setTimeout(r, 10_000)); // envío real
+      },
+    };
+    const q = createPrintQueue(transport);
+    let settled: string | undefined;
+    const p = q.run(bytes).then(() => { settled = 'ok'; }, (e) => { settled = e.kind; });
+    await vi.advanceTimersByTimeAsync(20_000);
+    await p;
+    expect(settled).toBe('ok');
+  });
+
+  it('vence sin empezar: la señal se aborta y un inicio tardío no imprime', async () => {
+    vi.useFakeTimers();
+    let signal: AbortSignal | undefined;
+    const printed = vi.fn();
+    const transport: PrinterTransport = {
+      isSupported: () => true,
+      send: async (_b, opts) => {
+        signal = opts?.signal;
+        await new Promise((r) => setTimeout(r, 20_000)); // el bloqueo llega tarde
+        if (opts?.signal?.aborted) throw new PrinterError('timeout');
+        opts?.onStart?.();
+        printed();
+      },
+    };
+    const q = createPrintQueue(transport);
+    const p = q.run(bytes);
+    const assertion = expect(p).rejects.toMatchObject({ kind: 'timeout' });
+    await vi.advanceTimersByTimeAsync(15_000);
+    await assertion;
+    expect(signal?.aborted).toBe(true);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(printed).not.toHaveBeenCalled();
+  });
+
   it('timeout a los 15 s', async () => {
     vi.useFakeTimers();
     const transport: PrinterTransport = { isSupported: () => true, send: () => new Promise(() => {}) };

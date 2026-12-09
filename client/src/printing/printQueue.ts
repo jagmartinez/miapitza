@@ -9,10 +9,22 @@ function sendWithTimeout(
   onUnderlying: (settled: Promise<void>) => void,
 ): Promise<void> {
   return new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new PrinterError('timeout')), timeoutMs);
+    const abort = new AbortController();
+    const expire = () => {
+      abort.abort();
+      reject(new PrinterError('timeout'));
+    };
+    let timer = setTimeout(expire, timeoutMs);
+    // La espera del bloqueo entre pestañas no cuenta: el tiempo se mide desde que el envío empieza.
+    // Si vence antes de empezar, la señal cancela la espera y el trabajo nunca imprime (sin papel tardío).
+    const onStart = () => {
+      if (abort.signal.aborted) return;
+      clearTimeout(timer);
+      timer = setTimeout(expire, timeoutMs);
+    };
     let p: Promise<void>;
     try {
-      p = transport.send(bytes);
+      p = transport.send(bytes, { signal: abort.signal, onStart });
     } catch (e) {
       clearTimeout(timer);
       reject(e);
