@@ -458,23 +458,34 @@ export function findToken(tokenHash: string, db: Db = prisma): Promise<TokenWith
  * el par sucesor cifrado, en el mismo UPDATE) y crea los tokens sucesores en
  * la misma familia. La validez del grant y del cliente la comprueba el llamador.
  *
- * Las rotaciones de una familia se serializan con `SELECT ... FOR UPDATE` sobre
- * su `OAuthGrant`, tomado antes de tocar `OAuthToken`: sin él, dos refresh
- * simultáneos chocaban en InnoDB (el UPDATE en espera del segundo retenía un
- * candado de hueco que bloqueaba el INSERT de los sucesores del primero) y uno
- * moría por deadlock. La familia se ubica fuera de la transacción para que la
- * lectura posterior al UPDATE vea lo último confirmado.
+ * Candados en el orden global Company → códigos → OAuthGrant → OAuthToken:
+ * primero `Company ... FOR UPDATE` (el INSERT de los sucesores toma un candado
+ * compartido sobre la empresa por la FK, y las revocaciones bloquean la empresa
+ * antes que las familias), luego `OAuthGrant ... FOR UPDATE`, que serializa las
+ * rotaciones de la familia (sin él, dos refresh simultáneos chocaban en InnoDB
+ * por un candado de hueco y uno moría por deadlock). Familia y empresa se
+ * ubican fuera de la transacción para que las lecturas posteriores vean lo
+ * último confirmado.
+ *
+ * - `revoked`: la familia se revocó (o desapareció) antes de tomar el candado;
+ *   no consume el refresh ni crea sucesores.
  */
 export async function rotateRefresh(
     oldHash: string,
     now: Date,
     successor: { tokens: NewToken[]; graceEnc: string | null },
     db: Db = prisma,
-): Promise<'rotated' | 'already_used' | 'not_found'> {
-    const located = await db.oAuthToken.findUnique({ where: { tokenHash: oldHash }, select: { familyId: true } });
+): Promise<'rotated' | 'already_used' | 'not_found' | 'revoked'> {
+    const located = await db.oAuthToken.findUnique({
+        where: { tokenHash: oldHash },
+        select: { familyId: true, companyId: true },
+    });
     if (!located) return 'not_found';
     return inTransaction(db, async tx => {
-        await tx.$queryRaw`SELECT id FROM \`OAuthGrant\` WHERE familyId = ${located.familyId} FOR UPDATE`;
+        await tx.$queryRaw`SELECT id FROM \`Company\` WHERE id = ${located.companyId} FOR UPDATE`;
+        const grant = await tx.$queryRaw<Array<{ revokedAt: Date | null }>>`
+            SELECT revokedAt FROM \`OAuthGrant\` WHERE familyId = ${located.familyId} FOR UPDATE`;
+        if (grant.length === 0 || grant[0].revokedAt !== null) return 'revoked';
         const consumed = await tx.oAuthToken.updateMany({
             where: { tokenHash: oldHash, type: 'REFRESH', usedAt: null, expiresAt: { gt: now } },
             data: { usedAt: now, graceEnc: successor.graceEnc },

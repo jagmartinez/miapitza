@@ -329,6 +329,10 @@ export async function exchangeRefreshToken(
         logDot('token_ok', { grant_type: grantType, client_id: clientId, familyId: row.familyId, scopes: granted });
         return response(issued.access, issued.refresh, granted);
     }
+    if (outcome === 'revoked') {
+        // Revocada entre la lectura y el candado: ya no hay nada que revocar.
+        throw rejectGrant(grantType, 'familia_revocada', clientId, INVALID_REFRESH);
+    }
     if (outcome === 'already_used') {
         // La fila leída antes no trae `usedAt` ni `graceEnc`: se relee.
         const fresh = await findToken(hash);

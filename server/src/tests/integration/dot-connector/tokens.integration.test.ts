@@ -2,11 +2,13 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, jest } from '@je
 import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import request from 'supertest';
+import { InvalidGrantError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import type { Express } from 'express';
 import prisma from '../../../utils/prisma';
 import { loadDotConfig } from '../../../dot-connector/config';
 import { newOpaqueToken, sha256Hex } from '../../../dot-connector/crypto';
-import { createCode, createPreAuth, findToken, purgeExpired, revokeGrantsOfCompany, upsertClient } from '../../../dot-connector/repo';
+import { createCode, createPreAuth, findToken, purgeExpired, revokeGrantsOfCompany, rotateRefresh, upsertClient } from '../../../dot-connector/repo';
+import { revokeDotGrantsForUser } from '../../../dot-connector/revocation';
 import { REDIRECT, makeTestApp, type TestApp } from './test-app';
 
 const RUN = `${Date.now()}_${process.pid}`;
@@ -417,6 +419,102 @@ describe('refresh', () => {
         expect(await prisma.oAuthToken.count({ where: { familyId: conn.familyId } })).toBe(4);
         const logged = (console.log as jest.Mock).mock.calls.map(args => String(args[0])).join(' ');
         expect(logged).toContain('dot_refresh_gracia');
+    });
+
+    it('familia revocada entre la lectura y la rotación → invalid_grant sin consumir el refresh ni crear sucesores', async () => {
+        const s = await seedUser();
+        const conn = await connect(t.app, s);
+        const deps = t.provider.consentDeps;
+        const real = deps.buildAuthContext;
+        deps.buildAuthContext = async (userId: number) => {
+            deps.buildAuthContext = real;
+            await prisma.oAuthGrant.update({
+                where: { familyId: conn.familyId },
+                data: { revokedAt: clock(), revokedReason: 'MANUAL' },
+            });
+            return real(userId);
+        };
+        const res = await refresh(t.app, conn.refresh);
+        expect(res.status).toBe(400);
+        expect(res.body.error).toBe('invalid_grant');
+        expect((await grantOf(conn.familyId))?.revokedReason).toBe('MANUAL');
+        expect((await findToken(sha256Hex(conn.refresh)))?.usedAt).toBeNull();
+        expect(await prisma.oAuthToken.count({ where: { familyId: conn.familyId } })).toBe(2);
+        expect(await auditsOf(s, 'DOT_REVOKED')).toHaveLength(0);
+    });
+
+    it('rotateRefresh sobre una familia revocada → revoked', async () => {
+        const s = await seedUser();
+        const conn = await connect(t.app, s);
+        await revokeGrantsOfCompany(s.companyId, 'MANUAL', clock());
+        const outcome = await rotateRefresh(sha256Hex(conn.refresh), clock(), { tokens: [], graceEnc: null });
+        expect(outcome).toBe('revoked');
+        expect((await findToken(sha256Hex(conn.refresh)))?.usedAt).toBeNull();
+    });
+
+    it('refresh en carrera con revocaciones de empresa y de usuario: sin deadlock ni 500 y estado consistente (30 vueltas)', async () => {
+        // Directo al proveedor: por HTTP, 60 llamadas a /token chocan con el limitador del SDK (50 / 15 min).
+        const client = await t.provider.clientsStore.getClient(CLIENT);
+        if (!client) throw new Error('cliente no encontrado');
+        const s = await seedUser();
+        for (let i = 0; i < 30; i += 1) {
+            const c = await newCode(s);
+            const issued = await t.provider.exchangeAuthorizationCode(client, c.code, undefined, REDIRECT, new URL(RESOURCE));
+            const refreshToken = issued.refresh_token ?? '';
+            const revoke = i % 2 === 0
+                ? revokeGrantsOfCompany(s.companyId, 'MANUAL', clock()).then(ids => ids.length)
+                : prisma.$transaction(tx => revokeDotGrantsForUser(s.userId, 'CAMBIO_CONTRASENA', tx));
+            const [outcome, revoked] = await Promise.all([
+                t.provider.exchangeRefreshToken(client, refreshToken).then(
+                    tokens => ({ ok: true as const, tokens }),
+                    (error: unknown) => ({ ok: false as const, error }),
+                ),
+                revoke,
+            ]);
+            if (!outcome.ok) expect(outcome.error).toBeInstanceOf(InvalidGrantError);
+            expect(revoked).toBe(1);
+            const grant = await grantOf(c.familyId);
+            expect(grant?.revokedAt).not.toBeNull();
+            expect(grant?.revokedReason).toBe(i % 2 === 0 ? 'MANUAL' : 'SEGURIDAD');
+            const tokens = await prisma.oAuthToken.count({ where: { familyId: c.familyId } });
+            const used = (await findToken(sha256Hex(refreshToken)))?.usedAt ?? null;
+            if (outcome.ok) {
+                expect(used).not.toBeNull();
+                expect(tokens).toBe(4);
+                await expect(t.provider.verifyAccessToken(outcome.tokens.access_token)).rejects.toThrow();
+            } else {
+                expect(used).toBeNull();
+                expect(tokens).toBe(2);
+            }
+        }
+    });
+
+    it('rotateRefresh en carrera con revocaciones de empresa y de usuario: sin deadlock (30 vueltas)', async () => {
+        const client = await t.provider.clientsStore.getClient(CLIENT);
+        if (!client) throw new Error('cliente no encontrado');
+        const s = await seedUser();
+        const resource = RESOURCE;
+        for (let i = 0; i < 30; i += 1) {
+            const c = await newCode(s);
+            const issued = await t.provider.exchangeAuthorizationCode(client, c.code, undefined, REDIRECT, new URL(RESOURCE));
+            const oldHash = sha256Hex(issued.refresh_token ?? '');
+            const successor = {
+                graceEnc: null,
+                tokens: [
+                    { tokenHash: sha256Hex(newOpaqueToken()), type: 'ACCESS' as const, scopes: ['dot:read'], resource, expiresAt: new Date(nowMs + 3600 * SEC) },
+                    { tokenHash: sha256Hex(newOpaqueToken()), type: 'REFRESH' as const, scopes: ['dot:read'], resource, expiresAt: new Date(nowMs + 3600 * SEC) },
+                ],
+            };
+            const revoke = i % 2 === 0
+                ? revokeGrantsOfCompany(s.companyId, 'MANUAL', clock()).then(ids => ids.length)
+                : prisma.$transaction(tx => revokeDotGrantsForUser(s.userId, 'CAMBIO_CONTRASENA', tx));
+            const [outcome, revoked] = await Promise.all([rotateRefresh(oldHash, clock(), successor), revoke]);
+            expect(['rotated', 'revoked']).toContain(outcome);
+            expect(revoked).toBe(1);
+            expect((await grantOf(c.familyId))?.revokedAt).not.toBeNull();
+            const tokens = await prisma.oAuthToken.count({ where: { familyId: c.familyId } });
+            expect(tokens).toBe(outcome === 'rotated' ? 4 : 2);
+        }
     });
 
     it('refresh con scope= vacío conserva [dot:read]', async () => {
