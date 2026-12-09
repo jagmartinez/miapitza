@@ -57,6 +57,8 @@ import { getApiErrorMessage } from '../utils/apiError';
 import { useSeatAccounts } from '../hooks/useSeatAccounts';
 import { seatCountFor } from '../utils/seatAccounts';
 import { markErrorHandled, notifyError } from '../services/notify';
+import { invoiceTicket } from '../printing/escpos/templates';
+import { openHtmlWindow, printWithFallback, salonPrinterReady } from '../printing/salonPrint';
 
 type TablesView = 'tiles' | 'plan' | 'list';
 const TABLES_VIEW_KEY = 'tables.view';
@@ -549,21 +551,25 @@ export default function Tables() {
         // Reserve the window before awaiting fiscal issuance; never issue and
         // then silently lose the printable document to a popup blocker.
         const isFiscalReprint = Boolean(order.invoiceNumber);
-        const invoiceWindow = window.open('', '_blank');
-        if (!invoiceWindow) {
+        // Con impresora de salón no se reserva ventana: el ticket va por Web Serial.
+        const useBluetooth = salonPrinterReady();
+        const invoiceWindow = useBluetooth ? null : window.open('', '_blank');
+        if (!useBluetooth && !invoiceWindow) {
             showError('No se pudo abrir la factura. Permite ventanas emergentes e inténtalo de nuevo; no se emitió ningún documento.');
             return;
         }
         try {
-            invoiceWindow.document.write(
-                isFiscalReprint
-                    ? renderInvoiceLoadingHtml(order.id)
-                    : renderPreInvoiceLoadingHtml(order.id),
-            );
-            invoiceWindow.document.close();
+            if (invoiceWindow) {
+                invoiceWindow.document.write(
+                    isFiscalReprint
+                        ? renderInvoiceLoadingHtml(order.id)
+                        : renderPreInvoiceLoadingHtml(order.id),
+                );
+                invoiceWindow.document.close();
+            }
         } catch (popupError) {
             console.error('Invoice popup could not be prepared:', popupError);
-            if (!invoiceWindow.closed) invoiceWindow.close();
+            if (invoiceWindow && !invoiceWindow.closed) invoiceWindow.close();
             showError('No se pudo preparar la ventana de factura; no se emitió ningún documento.');
             return;
         }
@@ -580,7 +586,7 @@ export default function Tables() {
                 throw new Error('El documento no devolvió una referencia imprimible.');
             }
         } catch (error) {
-            invoiceWindow.close();
+            invoiceWindow?.close();
             showError(extractApiError(
                 error,
                 isFiscalReprint
@@ -596,16 +602,27 @@ export default function Tables() {
             const invoiceHtml = isFiscalReprint
                 ? renderInvoiceHtml(invoice)
                 : renderPreInvoiceHtml(invoice);
-            invoiceWindow.document.open();
-            invoiceWindow.document.write(invoiceHtml);
-            invoiceWindow.document.close();
-            invoiceWindow.focus();
-            window.setTimeout(() => {
-                if (!invoiceWindow.closed) invoiceWindow.print();
-            }, 250);
+            if (useBluetooth) {
+                // Un fallo de impresión nunca bloquea: queda un aviso con Reintentar / Usar método anterior.
+                await printWithFallback({
+                    label: isFiscalReprint ? 'la factura' : 'la cuenta',
+                    build: (cfg) => invoiceTicket(invoice, isFiscalReprint ? 'factura' : 'cuenta', cfg),
+                    legacy: () => {
+                        if (!openHtmlWindow(invoiceHtml)) showError('No se pudo abrir la factura. Permite ventanas emergentes e inténtalo de nuevo.');
+                    },
+                });
+            } else if (invoiceWindow) {
+                invoiceWindow.document.open();
+                invoiceWindow.document.write(invoiceHtml);
+                invoiceWindow.document.close();
+                invoiceWindow.focus();
+                window.setTimeout(() => {
+                    if (!invoiceWindow.closed) invoiceWindow.print();
+                }, 250);
+            }
         } catch (printError) {
             console.error('Invoice issued but printable snapshot could not be shown:', printError);
-            if (!invoiceWindow.closed) invoiceWindow.close();
+            if (invoiceWindow && !invoiceWindow.closed) invoiceWindow.close();
             showWarning(isFiscalReprint
                 ? `La factura ${invoiceNumber} existe, pero no se pudo mostrar para imprimir.`
                 : 'La prefactura fue emitida, pero no se pudo mostrar. Usa Reimprimir prefactura.');

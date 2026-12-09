@@ -4,6 +4,8 @@ import { notifyError } from '../services/notify';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
 import { cashShiftsAPI, cashArqueoAPI, suppliersAPI } from '../services/api';
+import { cashReportTicket } from '../printing/escpos/cashReport';
+import { openHtmlWindow, printWithFallback, salonPrinterReady } from '../printing/salonPrint';
 import { buildCashShiftReportHtml, getMovementAuditLabel, getMovementCategoryLabel, getMovementPaymentOrigin } from './cashShiftReport';
 import {
     AppSelect, Badge, Button, DataTable, DateInput, Field, FormGrid, FormSection, FullScreenModal, Input,
@@ -399,20 +401,36 @@ export default function CashShiftPage() {
             const movements = data.movements;
             const counts = data.counts;
 
-            const printWindow = window.open('', '_blank');
-            if (!printWindow) {
-                showError('No se pudo abrir el reporte. Permite ventanas emergentes e inténtalo de nuevo.');
-                return;
-            }
-
-            printWindow.document.write(buildCashShiftReportHtml({
+            const reportInput = {
                 shift, amounts, movements, counts, symbol,
                 salesCash: Number(summary?.totalSalesCash || 0),
                 header: data.header ?? null,
                 salesByMethod: data.salesByMethod ?? summary?.salesByMethod ?? null,
                 discounts: typeof data.discounts === 'number' ? data.discounts : null,
                 tips: typeof data.tips === 'number' ? data.tips : null,
-            }));
+            };
+
+            // Con impresora de salón el reporte va como ticket; un fallo deja aviso con el método anterior.
+            if (salonPrinterReady()) {
+                await printWithFallback({
+                    label: 'el reporte de caja',
+                    build: (cfg) => cashReportTicket(reportInput, cfg),
+                    legacy: () => {
+                        if (!openHtmlWindow(buildCashShiftReportHtml(reportInput))) {
+                            showError('No se pudo abrir el reporte. Permite ventanas emergentes e inténtalo de nuevo.');
+                        }
+                    },
+                });
+                return;
+            }
+
+            const printWindow = window.open('', '_blank');
+            if (!printWindow) {
+                showError('No se pudo abrir el reporte. Permite ventanas emergentes e inténtalo de nuevo.');
+                return;
+            }
+
+            printWindow.document.write(buildCashShiftReportHtml(reportInput));
             printWindow.document.close();
         } catch (error) {
             console.error('Error printing report:', error);

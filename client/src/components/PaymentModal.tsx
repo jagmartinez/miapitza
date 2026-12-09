@@ -17,6 +17,8 @@ import {
 } from 'lucide-react';
 import { paymentsAPI, splitBillAPI } from '../services/api';
 import type { Order, PaymentMethodType, SplitPlanInput } from '../types';
+import { invoiceTicket } from '../printing/escpos/templates';
+import { openHtmlWindow, printWithFallback, salonPrinterReady } from '../printing/salonPrint';
 import { isCashPaymentMethodType } from '../utils/paymentAccess';
 import { newIdempotencyKey } from '../utils/idempotency';
 import {
@@ -145,7 +147,12 @@ function methodIcon(type?: PaymentMethodType) {
     return Smartphone;
 }
 
+/** Facturas ya enviadas a la impresora de salón en esta sesión: cada factura se imprime sola una vez. */
+const autoPrintedInvoices = new Set<string>();
+
 function reserveInvoiceWindow(orderId: number): Window | null {
+    // Con impresora de salón no se abre ventana: la factura va por Web Serial.
+    if (salonPrinterReady()) return null;
     const invoiceWindow = window.open('', '_blank');
     if (!invoiceWindow) return null;
     try {
@@ -179,6 +186,25 @@ function presentFiscalInvoice(
     completion: PaymentCompletion,
 ): boolean {
     const invoices = completionInvoices(completion);
+    if (invoices.length > 0 && !invoiceWindow && salonPrinterReady()) {
+        // El cobro ya está hecho: no se espera ni se bloquea; un fallo deja un aviso con Reintentar / Usar método anterior.
+        // Cuenta dividida: cada factura de comensal sale como su propio ticket (una sola cola, en orden).
+        for (const invoice of invoices) {
+            const key = String(invoice.invoiceNumber);
+            if (autoPrintedInvoices.has(key)) continue;
+            autoPrintedInvoices.add(key);
+            void printWithFallback({
+                label: invoices.length > 1 ? `la factura ${key}` : 'la factura',
+                build: (cfg) => invoiceTicket(invoice, 'factura', cfg),
+                legacy: () => {
+                    if (!openHtmlWindow(renderInvoiceHtml(invoice))) {
+                        console.error('Invoice legacy window blocked');
+                    }
+                },
+            });
+        }
+        return true;
+    }
     if (invoices.length === 0 || !invoiceWindow || invoiceWindow.closed) {
         if (invoiceWindow && !invoiceWindow.closed) invoiceWindow.close();
         return false;

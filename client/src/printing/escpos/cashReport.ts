@@ -1,0 +1,81 @@
+import { buildCashShiftReportHtml, getMovementAuditLabel, getMovementPaymentOrigin } from '../../pages/cashShiftReport';
+import type { CashMovement } from '../../types';
+import { EscPosBuilder, type EscPosConfig } from './builder';
+import { DOUBLE_WIDTH, TICKET_WIDTH, ticketText, wrap } from './text';
+
+export type CashShiftReportInput = Parameters<typeof buildCashShiftReportHtml>[0];
+
+const money = (v: unknown) => Number(v || 0).toFixed(2);
+
+function stamp(value: string | Date | null | undefined): string {
+    if (!value) return '';
+    const d = new Date(value);
+    if (Number.isNaN(d.getTime())) return '';
+    const p = (n: number) => String(n).padStart(2, '0');
+    return `${p(d.getDate())}/${p(d.getMonth() + 1)}/${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+const hhmm = (value: string) => {
+    const s = stamp(value);
+    return s ? s.slice(11) : '--:--';
+};
+
+/** Reporte de cierre de turno para la impresora térmica: los mismos datos que `buildCashShiftReportHtml`. */
+export function cashReportTicket(data: CashShiftReportInput, cfg: EscPosConfig): Uint8Array {
+    const { shift, amounts, movements, counts, symbol } = data;
+    const b = new EscPosBuilder(cfg);
+    const t = (s: unknown) => ticketText(String(s ?? ''), cfg.codePage);
+    const cur = t(symbol);
+    const m = (v: unknown) => `${cur} ${money(v)}`;
+    const wrapped = (s: string, prefix = '') => {
+        const pad = ' '.repeat(prefix.length);
+        wrap(t(s), TICKET_WIDTH - prefix.length).forEach((l, i) => b.text((i === 0 ? prefix : pad) + l));
+    };
+
+    b.init().align('center').bold(true).size('double');
+    for (const l of wrap('CIERRE DE CAJA', DOUBLE_WIDTH)) b.text(l);
+    b.size('normal').bold(false);
+    wrapped(`Turno #${shift.id}`);
+    b.align('left').rule('=');
+    wrapped(`Caja: ${shift.cashRegister}`);
+    wrapped(`Cajero: ${shift.user}`);
+    b.text(`Apertura: ${stamp(shift.startDate)}`);
+    b.text(`Cierre: ${shift.endDate ? stamp(shift.endDate) : 'Pendiente'}`);
+    b.rule('-');
+
+    b.bold(true).text('RESUMEN DE TOTALES').bold(false);
+    b.line('Monto inicial', m(amounts.startAmount));
+    b.line('Ventas netas efectivo', `+ ${m(amounts.totalSalesCash ?? data.salesCash ?? 0)}`);
+    b.line('Otros ingresos de caja', `+ ${m(amounts.otherIncome)}`);
+    b.line('Gastos / retiros', `- ${m(amounts.otherOutflows)}`);
+    b.rule('-').bold(true);
+    b.line('Monto esperado', amounts.expectedEndAmount === undefined ? 'Oculto hasta cerrar' : m(amounts.expectedEndAmount));
+    b.bold(false);
+    b.text('');
+    b.bold(true).text('RESULTADOS DEL ARQUEO').bold(false);
+    b.line('Monto contado', m(amounts.actualEndAmount));
+    if (amounts.expectedEndAmount !== undefined) b.bold(true).line('Diferencia', m(amounts.difference)).bold(false);
+    b.rule('-');
+
+    b.bold(true).text('BILLETAJE (EFECTIVO)').bold(false);
+    b.line('Denominación        Cant.', 'Subtotal');
+    for (const r of counts.bills) b.line(`Billete ${cur} ${r.denomination}`.padEnd(20) + String(r.count).padStart(5), m(r.denomination * r.count));
+    for (const r of counts.coins) b.line(`Moneda ${cur} ${money(r.denomination)}`.padEnd(20) + String(r.count).padStart(5), m(r.denomination * r.count));
+    b.rule('-').bold(true).line('TOTAL EFECTIVO', m(amounts.actualEndAmount)).bold(false);
+    b.rule('-');
+
+    b.bold(true).text('MOVIMIENTOS').bold(false);
+    const all = [...movements.in, ...movements.out].sort((x: CashMovement, y: CashMovement) => new Date(x.createdAt).getTime() - new Date(y.createdAt).getTime());
+    if (all.length === 0) wrapped('No se registraron movimientos adicionales');
+    for (const mv of all) {
+        const inc = mv.type === 'IN';
+        b.line(`${hhmm(mv.createdAt)} ${inc ? 'INGRESO' : 'EGRESO'} ${t(mv.documentNumber || mv.reference || '-')}`, `${inc ? '+' : '-'}${m(mv.amount)}`);
+        wrapped(`${getMovementPaymentOrigin(mv)} - ${getMovementAuditLabel(mv)}`, '  ');
+        wrapped(`${mv.description ?? ''}${mv.supplier ? ` (${mv.supplier.name})` : ''}`, '  ');
+    }
+    b.rule('-').text('').text('').text('_'.repeat(TICKET_WIDTH / 2 - 2) + '  ' + '_'.repeat(TICKET_WIDTH / 2 - 2));
+    b.line('Firma del Cajero'.padEnd(TICKET_WIDTH / 2), 'Firma del Supervisor');
+    b.text('').align('center');
+    wrapped('Comprobante oficial de arqueo de caja.');
+    wrapped(`Generado ${stamp(new Date())}`);
+    return b.feed(4).cut().bytes();
+}
