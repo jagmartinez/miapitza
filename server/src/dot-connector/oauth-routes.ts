@@ -4,8 +4,9 @@ import { metadataHandler } from '@modelcontextprotocol/sdk/server/auth/handlers/
 import { createOAuthMetadata, mcpAuthRouter } from '@modelcontextprotocol/sdk/server/auth/router.js';
 import type { OAuthMetadata } from '@modelcontextprotocol/sdk/shared/auth.js';
 import type { DotConfig } from './config';
-import { consentCsp, handleConsentPost } from './consent';
+import { consentCsp, handleConsentPost, renderRedirectRejected } from './consent';
 import { READ_SCOPE } from './constants';
+import { logDot } from './log';
 import { esc, sendMessagePage, setAuthorizeHeaders } from './pages';
 import type { DotOAuthProvider } from './provider';
 
@@ -56,6 +57,28 @@ export function buildOAuthRouter(provider: DotOAuthProvider, cfg: DotConfig): Ro
         express.urlencoded({ extended: false, limit: '4kb' }),
         (req, res) => {
             void handleConsentPost(req, res, provider.consentDeps);
+        },
+    );
+
+    // Guardia de /authorize: el SDK compara redirect_uri relajando el puerto en
+    // loopback y, si otro parámetro falla, redirige ahí antes de llamar a
+    // `authorize`. Aquí, antes del SDK, la comparación con la allowlist es exacta.
+    router.all(
+        '/authorize',
+        express.urlencoded({ extended: false, limit: '16kb' }),
+        (req, res, next) => {
+            const source: unknown = req.method === 'POST' ? req.body : req.query;
+            const uri = source && typeof source === 'object' ? (source as Record<string, unknown>).redirect_uri : undefined;
+            if (uri === undefined || (typeof uri === 'string' && cfg.redirectUriAllowlist.includes(uri))) {
+                next();
+                return;
+            }
+            const now = provider.consentDeps.now();
+            const shown = typeof uri === 'string' ? uri : '[no es texto]';
+            renderRedirectRejected(res, cfg, shown, now).catch(error => {
+                logDot('authorize_error', { error: error instanceof Error ? error.message.slice(0, 120) : 'desconocido' });
+                sendMessagePage(res, 400, csp, 'No se puede conectar', esc('La dirección de regreso no está permitida.'));
+            });
         },
     );
 

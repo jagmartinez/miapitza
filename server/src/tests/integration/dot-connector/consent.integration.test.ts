@@ -152,6 +152,33 @@ describe('GET /authorize (startAuthorization)', () => {
         expect(rejection).not.toBeNull();
     });
 
+    it('loopback con otro puerto y otro parámetro inválido → página 400, nunca redirección', async () => {
+        const otherPort = 'http://localhost:9999/cb';
+        const res = await start(t.app, { redirect_uri: otherPort, code_challenge_method: 'plain' });
+        expect(res.status).toBe(400);
+        expect(res.headers.location).toBeUndefined();
+        expect(res.headers['content-type']).toContain('text/html');
+        expect(res.headers['content-security-policy']).toContain("frame-ancestors 'none'");
+    });
+
+    it('POST /authorize con redirect_uri fuera de la allowlist → página 400 sin Location', async () => {
+        const res = await request(t.app).post('/authorize').type('form').send({
+            response_type: 'code', client_id: CLIENT, redirect_uri: 'http://localhost:9999/cb',
+            code_challenge: CHALLENGE, code_challenge_method: 'plain', state: 'st1',
+        });
+        expect(res.status).toBe(400);
+        expect(res.headers.location).toBeUndefined();
+    });
+
+    it('POST /authorize válido sigue mostrando el consentimiento', async () => {
+        const res = await request(t.app).post('/authorize').type('form').send({
+            response_type: 'code', client_id: CLIENT, redirect_uri: REDIRECT,
+            code_challenge: CHALLENGE, code_challenge_method: 'S256', state: 'st1', resource: RESOURCE,
+        });
+        expect(res.status).toBe(200);
+        expect((await findRequest(formOf(res.text).req))?.state).toBe('st1');
+    });
+
     it("scope= vacío → solicitud con ['dot:read']", async () => {
         const res = await start(t.app, { scope: '' });
         expect(res.status).toBe(200);
@@ -332,6 +359,7 @@ describe('POST /authorize/consent: credenciales', () => {
         expect(res.text).toContain(GENERIC);
         expect(failure).toHaveBeenCalledWith(s.userId, expect.any(String));
         expect(success).not.toHaveBeenCalled();
+        expect((await findRequest(f.req))?.attempts).toBe(1);
     });
 
     it('empresa inactiva con contraseña correcta → genérico', async () => {
@@ -341,6 +369,7 @@ describe('POST /authorize/consent: credenciales', () => {
         const res = await post(t.app, { ...f, ...creds(s) });
         expect(res.status).toBe(401);
         expect(res.text).toContain(GENERIC);
+        expect((await findRequest(f.req))?.attempts).toBe(1);
     });
 
     it('2FA sin código pide el código', async () => {
@@ -486,6 +515,19 @@ describe('POST /authorize/consent: elegibilidad y pre-autorización', () => {
 });
 
 describe('POST /authorize/consent: flujo correcto', () => {
+    it('dos envíos simultáneos válidos → un solo 302, un solo código y una sola pre-autorización usada', async () => {
+        const s = await seedUser();
+        await preAuth(s, new Date(Date.now() - 2000));
+        await preAuth(s, new Date(Date.now() - 1000));
+        const f = await begin(t.app);
+        const results = await Promise.all([post(t.app, { ...f, ...creds(s) }), post(t.app, { ...f, ...creds(s) })]);
+        const statuses = results.map(r => r.status).sort();
+        expect(statuses.filter(x => x === 302)).toHaveLength(1);
+        expect(statuses.filter(x => x !== 302)).toHaveLength(1);
+        expect(await prisma.oAuthAuthorizationCode.count({ where: { companyId: s.companyId } })).toBe(1);
+        expect(await prisma.oAuthPreAuthorization.count({ where: { userId: s.userId, usedAt: { not: null } } })).toBe(1);
+    });
+
     it('Location con code y state; repetir da 400; el código guarda todo', async () => {
         const s = await seedUser();
         await preAuth(s);

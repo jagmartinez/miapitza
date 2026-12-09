@@ -127,6 +127,22 @@ function formatDate(date: Date, timeZone: string): string {
 // -------------------------------------------------------- GET /authorize
 
 /**
+ * `redirect_uri` fuera de la allowlist (o no registrada por el cliente):
+ * log, `DotRejectedAttempt` y página 400. Nunca redirige ni lanza.
+ */
+export async function renderRedirectRejected(
+    res: Response,
+    cfg: DotConfig,
+    redirectUri: string,
+    now: Date,
+    clientId?: string,
+): Promise<void> {
+    logDot('authorize_rechazado', { causa: 'redirect_uri_no_permitida', client_id: clientId, redirect_uri: redirectUri });
+    await reject('REDIRECT_URI', redirectUri, now);
+    sendMessagePage(res, 400, consentCsp(cfg), 'No se puede conectar', esc('La dirección de regreso no está permitida.'));
+}
+
+/**
  * Crea la solicitud de autorización y muestra el consentimiento. Nunca lanza:
  * el SDK convertiría la excepción en una redirección al cliente.
  */
@@ -145,9 +161,7 @@ export async function startAuthorization(
         // El SDK relaja el puerto en loopback: aquí la comparación es exacta.
         const registered = Array.isArray(client.redirect_uris) && client.redirect_uris.includes(redirectUri);
         if (!cfg.redirectUriAllowlist.includes(redirectUri) || !registered) {
-            logDot('authorize_rechazado', { causa: 'redirect_uri_no_permitida', client_id: client.client_id, redirect_uri: redirectUri });
-            await reject('REDIRECT_URI', redirectUri, now);
-            return bad('La dirección de regreso no está permitida.');
+            return await renderRedirectRejected(res, cfg, redirectUri, now, client.client_id);
         }
         const resource = params.resource ? params.resource.href : cfg.resourceUrl;
         if (resource !== cfg.resourceUrl) {
