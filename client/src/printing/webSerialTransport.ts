@@ -32,7 +32,7 @@ export interface WebSerialEnv {
   cleanupMs?: number;
 }
 
-export type WebSerialTransport = PrinterTransport & { pair(): Promise<void>; isPaired(): Promise<boolean> };
+export type WebSerialTransport = PrinterTransport & { pair(): Promise<void>; isPaired(): Promise<boolean>; forgetAll(): Promise<void> };
 
 function browserEnv(): WebSerialEnv {
   const nav = typeof navigator === 'undefined' ? undefined : (navigator as unknown as Record<string, unknown>);
@@ -189,6 +189,16 @@ export function createWebSerialTransport(env?: WebSerialEnv): WebSerialTransport
       for (const other of await serial.getPorts()) {
         if (other !== port && typeof other.forget === 'function') await other.forget().catch(() => undefined);
       }
+    },
+
+    /** Olvida el permiso de todos los puertos (quitar impresora). Errores ignorados. */
+    async forgetAll() {
+      const { serial } = get();
+      if (!serial) return;
+      lastPaired = undefined;
+      dirty = undefined;
+      const ports = await serial.getPorts().catch(() => [] as SerialPortLike[]);
+      for (const p of ports) if (typeof p.forget === 'function') await p.forget().catch(() => undefined);
     },
 
     async isPaired() {

@@ -3,7 +3,7 @@ import { createPrintQueue } from './printQueue';
 import { PrinterError } from './transport';
 import { testPage } from './escpos/templates';
 import { createWebSerialTransport } from './webSerialTransport';
-import { loadPrinterConfig, savePrinterConfig, type WebPrinterConfig } from './webPrinterConfig';
+import { clearPrinterConfig, loadPrinterConfig, savePrinterConfig, type WebPrinterConfig } from './webPrinterConfig';
 
 // Un solo transporte y una sola cola por pestaña: un trabajo a la vez.
 const transport = createWebSerialTransport();
@@ -33,6 +33,14 @@ export function usePrintService() {
     setConfig(c);
   }, []);
 
+  /** Quita la impresora: borra la configuración (vuelve el método anterior) y olvida el puerto. */
+  const removePrinter = useCallback(async () => {
+    clearPrinterConfig();
+    setConfig(null);
+    await transport.forgetAll().catch(() => undefined);
+    await refresh();
+  }, [refresh]);
+
   /** Debe llamarse directamente desde un clic (requestPort exige gesto del usuario). */
   const pair = useCallback(async () => {
     await transport.pair();
@@ -45,5 +53,5 @@ export function usePrintService() {
     await queue.run(testPage({ codePage: c.codePage, codePageIndex: c.codePageIndex }));
   }, [config]);
 
-  return { supported, paired, config, saveConfig, pair, printTest };
+  return { supported, paired, config, saveConfig, removePrinter, pair, printTest };
 }

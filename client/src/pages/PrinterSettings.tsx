@@ -1,12 +1,12 @@
-import { useState } from 'react';
-import { Printer, Link2 } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Printer, Link2, Trash2 } from 'lucide-react';
 import { AppSelect, Badge, Button, Field, FormGrid, FormSection, PageContent, PageHeader } from '@/ui';
 import './PrinterSettings.css';
 import { useAuth } from '../hooks/useAuth';
 import { canManagePrinters } from '../utils/authz';
 import { usePrintService } from '../printing/usePrintService';
 import { PrinterError } from '../printing/transport';
-import { kitchenPrintAPI } from '../services/api';
+import { branchesAPI, kitchenPrintAPI } from '../services/api';
 import { getApiErrorMessage } from '../utils/apiError';
 import { useConfirmDialog } from '../context/ConfirmContext';
 import { CODE_PAGES, defaultPrinterConfig, type PrinterRole } from '../printing/webPrinterConfig';
@@ -23,8 +23,27 @@ const roleLabel = (r: PrinterRole) => (r === 'COCINA' ? 'Cocina' : 'Salón');
 
 export default function PrinterSettings() {
     const { user } = useAuth();
-    const { supported, paired, config, saveConfig, pair, printTest } = usePrintService();
+    const { supported, paired, config, saveConfig, removePrinter, pair, printTest } = usePrintService();
     const canManage = canManagePrinters(user);
+    // Administrador sin sucursal (de toda la empresa): elige la sucursal de este equipo.
+    const needsBranchPick = canManage && user?.branchId == null;
+    const [branches, setBranches] = useState<{ value: number; label: string }[]>([]);
+    const [pickedBranch, setPickedBranch] = useState<number | null>(config?.branchId ?? null);
+    useEffect(() => {
+        if (!needsBranchPick || !supported) return;
+        let alive = true;
+        branchesAPI.getAll({ status: 'ACTIVE' })
+            .then((response) => {
+                if (!alive) return;
+                const rows = (response.data?.data ?? []) as Array<{ id: number; name: string }>;
+                setBranches(rows.map((b) => ({ value: b.id, label: b.name })));
+                if (rows.length === 1) setPickedBranch((current) => current ?? rows[0].id);
+            })
+            .catch((e) => {
+                if (alive) setNote({ kind: 'error', text: getApiErrorMessage(e, 'No se pudieron cargar las sucursales') });
+            });
+        return () => { alive = false; };
+    }, [needsBranchPick, supported]);
     const { confirm } = useConfirmDialog();
     const [note, setNote] = useState<Note | null>(null);
     const [busy, setBusy] = useState(false);
@@ -53,7 +72,8 @@ export default function PrinterSettings() {
         }
     };
 
-    const branchId = user?.branchId ?? config?.branchId ?? null;
+    // Una sola sucursal para activar, reiniciar y guardar: la del usuario; si no tiene, la elegida (o la guardada).
+    const branchId = user?.branchId ?? pickedBranch ?? null;
 
     const handleSave = async () => {
         if (busy) return;
@@ -61,7 +81,7 @@ export default function PrinterSettings() {
         // Al guardar como COCINA se activa la impresión automática de la sucursal (el servidor es idempotente).
         if (role === 'COCINA') {
             if (branchId == null) {
-                setNote({ kind: 'error', text: 'No se pudo determinar la sucursal de este dispositivo' });
+                setNote({ kind: 'error', text: needsBranchPick ? 'Elige la sucursal de este equipo' : 'No se pudo determinar la sucursal de este dispositivo' });
                 return;
             }
             setBusy(true);
@@ -74,7 +94,7 @@ export default function PrinterSettings() {
                 setBusy(false);
             }
         }
-        saveConfig({ ...(config ?? defaultPrinterConfig(branchId)), branchId: config?.branchId ?? branchId, role, codePage, codePageIndex: DEFAULT_CODEPAGE_INDEX[codePage] });
+        saveConfig({ ...(config ?? defaultPrinterConfig(branchId)), branchId, role, codePage, codePageIndex: DEFAULT_CODEPAGE_INDEX[codePage] });
         setNote({ kind: 'ok', text: 'Guardado' });
     };
 
@@ -92,6 +112,20 @@ export default function PrinterSettings() {
             setNote({ kind: 'ok', text: 'Impresión automática reiniciada' });
         } catch (e) {
             setNote({ kind: 'error', text: getApiErrorMessage(e, 'No se pudo reiniciar la impresión automática') });
+        } finally {
+            setBusy(false);
+        }
+    };
+
+    const handleRemove = async () => {
+        if (busy) return;
+        if (!(await confirm('Este equipo dejará de usar la impresora: cuentas, facturas y cierres vuelven a abrir la ventana de impresión del navegador, y la cocina deja de imprimir comandas aquí.', { variant: 'warning' }))) return;
+        setBusy(true);
+        setNote(null);
+        try {
+            await removePrinter();
+            setRole('SALON');
+            setNote({ kind: 'ok', text: 'Impresora quitada de este equipo' });
         } finally {
             setBusy(false);
         }
@@ -125,6 +159,7 @@ export default function PrinterSettings() {
                     <>
                         {canManage && <Button variant="secondary" icon={Link2} onClick={() => void handlePair()}>{paired ? 'Cambiar impresora' : 'Emparejar impresora'}</Button>}
                         <Button icon={Printer} loading={busy} disabled={!paired || !config} onClick={() => void handleTest()}>Imprimir prueba</Button>
+                        {canManage && config && <Button variant="secondary" icon={Trash2} onClick={() => void handleRemove()} disabled={busy}>Quitar impresora</Button>}
                         {canManage && <Button variant="primary" onClick={() => void handleSave()} disabled={!paired || busy}>Guardar</Button>}
                     </>
                 }
@@ -140,6 +175,11 @@ export default function PrinterSettings() {
                         : undefined}
                 >
                     <FormGrid>
+                        {needsBranchPick && (
+                            <Field label="Sucursal" htmlFor="printer-branch">
+                                <AppSelect inputId="printer-branch" options={branches} value={pickedBranch} onChange={(v) => setPickedBranch(v ?? null)} placeholder="Elige la sucursal" />
+                            </Field>
+                        )}
                         <Field label="Rol" htmlFor="printer-role">
                             <AppSelect inputId="printer-role" options={ROLE_OPTIONS} value={role} onChange={(v) => v && setRole(v)} isSearchable={false} />
                         </Field>

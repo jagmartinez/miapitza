@@ -245,4 +245,16 @@ describe('correcciones de la revisión', () => {
     expect(port.open).not.toHaveBeenCalled();
     expect(written).toHaveLength(0);
   });
+
+  it('forgetAll olvida el permiso de todos los puertos (quitar impresora)', async () => {
+    const a = fakePort();
+    const b = fakePort();
+    const fa = vi.fn(async () => undefined);
+    const fb = vi.fn(async () => { throw new Error('ya olvidado'); });
+    Object.assign(a.port, { forget: fa });
+    Object.assign(b.port, { forget: fb });
+    await createWebSerialTransport(env([a.port, b.port])).forgetAll();
+    expect(fa).toHaveBeenCalledTimes(1);
+    expect(fb).toHaveBeenCalledTimes(1);
+  });
 });

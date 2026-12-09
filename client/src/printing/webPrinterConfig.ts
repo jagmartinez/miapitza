@@ -37,3 +37,8 @@ export function loadPrinterConfig(storage?: Pick<Storage, 'getItem'>): WebPrinte
 export function savePrinterConfig(c: WebPrinterConfig, storage: Pick<Storage, 'setItem'> = localStorage): void {
   storage.setItem(PRINTER_CONFIG_KEY, JSON.stringify(c));
 }
+
+/** Quita la impresora de este navegador: cuentas, facturas y comandas vuelven al método anterior. */
+export function clearPrinterConfig(storage: Pick<Storage, 'removeItem'> = localStorage): void {
+  storage.removeItem(PRINTER_CONFIG_KEY);
+}
