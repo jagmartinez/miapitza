@@ -4,7 +4,7 @@ import { AppSelect, Button, Field, FormGrid, PageContent, PageHeader } from '@/u
 import { useAuth } from '../hooks/useAuth';
 import { canManagePrinters } from '../utils/authz';
 import { usePrintService } from '../printing/usePrintService';
-import { PrinterError, printerErrorMessage } from '../printing/transport';
+import { PrinterError } from '../printing/transport';
 import { CODE_PAGES, defaultPrinterConfig, type PrinterRole } from '../printing/webPrinterConfig';
 import { DEFAULT_CODEPAGE_INDEX, type CodePage } from '../printing/escpos';
 
@@ -71,7 +71,7 @@ export default function PrinterSettings() {
         <PageContent>
             <PageHeader title="Impresora" description="Impresión por Bluetooth desde el navegador" />
             <p>
-                {paired ? 'Impresora emparejada' : printerErrorMessage('not-configured')}
+                {paired ? 'Impresora emparejada' : 'Sin impresora emparejada'}
                 {config ? ` · ${roleLabel(config.role)} · ${config.codePage}` : ' · Sin configurar'}
             </p>
             {note && <p role={note.kind === 'error' ? 'alert' : 'status'}>{note.text}</p>}

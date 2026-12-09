@@ -6,11 +6,15 @@ const BAUD_RATE = 9600;
 interface SerialWriter {
   write(chunk: Uint8Array): Promise<void>;
   releaseLock(): void;
+  abort?(): Promise<void>;
 }
 interface SerialPortLike {
   open(o: { baudRate: number }): Promise<void>;
   close(): Promise<void>;
   writable: { getWriter(): SerialWriter } | null;
+  forget?(): Promise<void>;
+  /** Chrome lo expone en puertos Bluetooth; false = dispositivo ausente. */
+  connected?: boolean;
 }
 interface SerialLike {
   getPorts(): Promise<SerialPortLike[]>;
@@ -22,6 +26,8 @@ interface LocksLike {
 export interface WebSerialEnv {
   serial?: SerialLike;
   locks?: LocksLike;
+  /** Tope por envío, menor que el de la cola (15 s). */
+  timeoutMs?: number;
 }
 
 export type WebSerialTransport = PrinterTransport & { pair(): Promise<void>; isPaired(): Promise<boolean> };
@@ -36,14 +42,23 @@ const errName = (e: unknown) => (e && typeof e === 'object' && 'name' in e ? Str
 export function createWebSerialTransport(env?: WebSerialEnv): WebSerialTransport {
   // Sin argumento se lee `navigator` en cada llamada (el permiso puede cambiar con la sesión).
   const get = () => env ?? browserEnv();
+  const timeoutMs = env?.timeoutMs ?? 12000;
+  let lastPaired: SerialPortLike | undefined;
+  let dirty: SerialPortLike | undefined;
 
   async function firstPort(serial: SerialLike): Promise<SerialPortLike> {
-    const port = (await serial.getPorts())[0];
+    const ports = await serial.getPorts();
+    const port = (lastPaired && ports.includes(lastPaired) ? lastPaired : undefined) ?? ports[0];
     if (!port) throw new PrinterError('not-configured');
     return port;
   }
 
   async function openPort(port: SerialPortLike): Promise<void> {
+    if (dirty === port) {
+      // Un envío anterior no pudo liberar el puerto: se cierra antes de abrir.
+      await port.close().catch(() => undefined);
+      dirty = undefined;
+    }
     try {
       await port.open({ baudRate: BAUD_RATE });
     } catch (e) {
@@ -57,8 +72,19 @@ export function createWebSerialTransport(env?: WebSerialEnv): WebSerialTransport
     }
   }
 
-  async function write(serial: SerialLike, bytes: Uint8Array): Promise<void> {
+  async function cleanup(port: SerialPortLike, writer: SerialWriter | undefined, failed: boolean): Promise<void> {
+    let bad = false;
+    if (writer) {
+      if (failed) await writer.abort?.().catch(() => undefined);
+      try { writer.releaseLock(); } catch { bad = true; await writer.abort?.().catch(() => undefined); }
+    }
+    try { await port.close(); } catch { bad = true; }
+    if (bad) dirty = port;
+  }
+
+  async function write(serial: SerialLike, bytes: Uint8Array, ctx: { aborted: boolean; port?: SerialPortLike; writer?: SerialWriter }): Promise<void> {
     const port = await firstPort(serial);
+    ctx.port = port;
     try {
       await openPort(port);
     } catch (e) {
@@ -66,15 +92,40 @@ export function createWebSerialTransport(env?: WebSerialEnv): WebSerialTransport
       throw new PrinterError(errName(e) === 'NetworkError' || errName(e) === 'NotFoundError' ? 'unavailable' : 'io', { cause: e });
     }
     let writer: SerialWriter | undefined;
+    let failed = false;
     try {
       if (!port.writable) throw new PrinterError('io');
       writer = port.writable.getWriter();
-      for (let i = 0; i < bytes.length; i += CHUNK) await writer.write(bytes.subarray(i, i + CHUNK));
+      ctx.writer = writer;
+      for (let i = 0; i < bytes.length; i += CHUNK) {
+        if (ctx.aborted) throw new PrinterError('timeout');
+        await writer.write(bytes.subarray(i, i + CHUNK));
+      }
     } catch (e) {
+      failed = true;
       throw e instanceof PrinterError ? e : new PrinterError('io', { cause: e });
     } finally {
-      try { writer?.releaseLock(); } catch { /* ya liberado */ }
-      await port.close().catch(() => undefined);
+      await cleanup(port, writer, failed);
+    }
+  }
+
+  /** Corta un envío colgado antes que la cola, para no retener el bloqueo ni escribir tarde. */
+  async function timed(serial: SerialLike, bytes: Uint8Array): Promise<void> {
+    const ctx: { aborted: boolean; port?: SerialPortLike; writer?: SerialWriter } = { aborted: false };
+    const job = write(serial, bytes, ctx);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const limit = new Promise<never>((_, rej) => { timer = setTimeout(() => rej(new PrinterError('timeout')), timeoutMs); });
+    try {
+      await Promise.race([job, limit]);
+    } catch (e) {
+      if (e instanceof PrinterError && e.kind === 'timeout' && !ctx.aborted) {
+        ctx.aborted = true;
+        job.catch(() => undefined);
+        if (ctx.port) await cleanup(ctx.port, ctx.writer, true);
+      }
+      throw e;
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -84,27 +135,37 @@ export function createWebSerialTransport(env?: WebSerialEnv): WebSerialTransport
     async send(bytes) {
       const { serial, locks } = get();
       if (!serial) throw new PrinterError('unsupported');
-      const run = () => write(serial, bytes);
+      const run = () => timed(serial, bytes);
       await (locks ? locks.request('printer', run) : run());
     },
 
     async pair() {
       const { serial } = get();
       if (!serial) throw new PrinterError('unsupported');
+      let port: SerialPortLike;
       try {
-        await serial.requestPort();
+        port = await serial.requestPort();
       } catch (e) {
         // Cancelar el selector no es un error.
         if (errName(e) === 'NotFoundError') return;
         if (errName(e) === 'SecurityError' || errName(e) === 'NotAllowedError') throw new PrinterError('permission', { cause: e });
         throw new PrinterError('io', { cause: e });
       }
+      lastPaired = port;
+      // Cambiar de impresora: se olvidan los permisos de las demás.
+      for (const other of await serial.getPorts()) {
+        if (other !== port && typeof other.forget === 'function') await other.forget().catch(() => undefined);
+      }
     },
 
     async isPaired() {
       const { serial } = get();
       if (!serial) return false;
-      return (await serial.getPorts()).length > 0;
+      try {
+        return (await serial.getPorts()).some((p) => p.connected !== false);
+      } catch {
+        return false;
+      }
     },
   };
 }

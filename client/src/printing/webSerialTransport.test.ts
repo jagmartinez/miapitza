@@ -82,3 +82,95 @@ describe('createWebSerialTransport', () => {
     expect(e.serial.requestPort).toHaveBeenCalled();
   });
 });
+
+// ---- Ronda de correcciones ----
+function stateful(name: string, o: { releaseThrows?: boolean; closeFailsOnce?: boolean; hangWrite?: boolean; noForget?: boolean; connected?: boolean } = {}) {
+  const log: string[] = [];
+  let isOpen = false;
+  let closeFails = o.closeFailsOnce ?? false;
+  let relThrows = o.releaseThrows ?? false;
+  const port: Record<string, unknown> = {
+    name,
+    connected: o.connected,
+    open: vi.fn(async () => {
+      log.push('open');
+      if (isOpen) throw Object.assign(new Error('open'), { name: 'InvalidStateError' });
+      isOpen = true;
+    }),
+    close: vi.fn(async () => {
+      log.push('close');
+      if (closeFails) { closeFails = false; throw new Error('locked'); }
+      isOpen = false;
+    }),
+    writable: {
+      getWriter: () => ({
+        write: vi.fn((c: Uint8Array) => {
+          if (o.hangWrite) return new Promise<void>(() => undefined);
+          log.push(`write${c.length}`);
+          return Promise.resolve();
+        }),
+        abort: vi.fn(async () => { log.push('abort'); }),
+        releaseLock: vi.fn(() => {
+          if (relThrows) { relThrows = false; throw new TypeError('pending'); }
+          log.push('releaseLock');
+        }),
+      }),
+    },
+  };
+  if (!o.noForget) port.forget = vi.fn(async () => { log.push('forget'); });
+  return { port, log };
+}
+
+describe('correcciones de la revisión', () => {
+  it('pair olvida los demás puertos y se usa el nuevo', async () => {
+    const oldP = stateful('viejo');
+    const newP = stateful('nuevo');
+    const ports = [oldP.port, newP.port];
+    const e = env(ports);
+    e.serial.requestPort = vi.fn(async () => newP.port) as never;
+    const t = createWebSerialTransport(e);
+    await t.pair();
+    expect(oldP.port.forget).toHaveBeenCalled();
+    expect(newP.port.forget).not.toHaveBeenCalled();
+    await t.send(new Uint8Array(3));
+    expect(newP.log).toContain('write3');
+    expect(oldP.log).not.toContain('open');
+  });
+
+  it('sin forget usa el último puerto emparejado', async () => {
+    const oldP = stateful('viejo', { noForget: true });
+    const newP = stateful('nuevo', { noForget: true });
+    const e = env([oldP.port, newP.port]);
+    e.serial.requestPort = vi.fn(async () => newP.port) as never;
+    const t = createWebSerialTransport(e);
+    await t.pair();
+    await t.send(new Uint8Array(3));
+    expect(newP.log).toContain('write3');
+    expect(oldP.log).toEqual([]);
+  });
+
+  it('una escritura colgada se corta por tiempo, libera el bloqueo y cierra', async () => {
+    const p = stateful('p', { hangWrite: true });
+    const e = env([p.port]);
+    const t = createWebSerialTransport({ ...e, timeoutMs: 20 } as never);
+    const err = await t.send(new Uint8Array(4)).catch((x) => x);
+    expect(err.kind).toBe('timeout');
+    expect(p.log).toContain('abort');
+    expect(p.log).toContain('close');
+  });
+
+  it('si releaseLock falla y close rechaza, el siguiente envío cierra y reabre', async () => {
+    const p = stateful('p', { releaseThrows: true, closeFailsOnce: true });
+    const t = createWebSerialTransport(env([p.port]));
+    await t.send(new Uint8Array(2)).catch(() => undefined);
+    p.log.length = 0;
+    await t.send(new Uint8Array(2));
+    expect(p.log).toContain('write2');
+    expect(p.log.indexOf('close')).toBeLessThan(p.log.indexOf('write2'));
+  });
+
+  it('isPaired es false si el dispositivo ya no está conectado', async () => {
+    const p = stateful('p', { connected: false });
+    expect(await createWebSerialTransport(env([p.port])).isPaired()).toBe(false);
+  });
+});

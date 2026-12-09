@@ -16,8 +16,9 @@ export function defaultPrinterConfig(branchId: number | null = null): WebPrinter
   return { role: 'SALON', codePage: 'CP850', codePageIndex: DEFAULT_CODEPAGE_INDEX.CP850, branchId };
 }
 
-export function loadPrinterConfig(storage: Pick<Storage, 'getItem'> = localStorage): WebPrinterConfig | null {
+export function loadPrinterConfig(storage?: Pick<Storage, 'getItem'>): WebPrinterConfig | null {
   try {
+    storage ??= localStorage;
     const raw = storage.getItem(PRINTER_CONFIG_KEY);
     if (!raw) return null;
     const c = JSON.parse(raw) as Partial<WebPrinterConfig>;
