@@ -187,7 +187,7 @@ describe('KitchenPrintService.claim', () => {
                 waiter: 'Ana',
                 time: '2026-12-08T12:30:00.000Z',
                 batchSequence: 2,
-                items: [{ quantity: 2, name: 'Pizza Margarita', modifiers: ['Sin cebolla'], notes: null, originTableNumber: null }],
+                items: [{ quantity: 2, name: 'Pizza Margarita', modifiers: ['Sin cebolla'], notes: null, originTableNumber: null, seat: null }],
                 notes: null
             }
         });
@@ -196,6 +196,22 @@ describe('KitchenPrintService.claim', () => {
         expect(update.data.printClaimToken).toBe(result.token);
         expect(update.data.printClaimedAt).toBeInstanceOf(Date);
         expect(update.data.ticketSnapshot).toEqual((result.payload as { ticket: unknown }).ticket);
+    });
+
+    it('the frozen comanda carries each line\'s seat (R1)', async () => {
+        const tx = fakeTx({
+            batchItems: [
+                { quantity: 1, notes: '', seat: 2, originTableId: null, menuItem: { name: 'Pizza' }, modifiers: [] },
+                { quantity: 1, notes: '', seat: 1, originTableId: 9, menuItem: { name: 'Pasta' }, modifiers: [] },
+                { quantity: 1, notes: '', seat: null, originTableId: null, menuItem: { name: 'Agua' }, modifiers: [] }
+            ]
+        });
+        useTx(tx);
+        const result = await KitchenPrintService.claim(1, 3, 50);
+        if (!result.claimed || result.payload.kind !== 'COMANDA') throw new Error('expected a comanda');
+        expect(result.payload.ticket.items.map((item) => [item.seat, item.originTableNumber])).toEqual([[2, null], [1, '3'], [null, null]]);
+        const select = (tx.kitchenBatch.findUnique.mock.calls[0] as unknown as [{ select: { items: { select: Row } } }])[0].select.items.select;
+        expect(select.seat).toBe(true);
     });
 
     it('does not claim while another tablet holds a live lease', async () => {
@@ -293,7 +309,7 @@ describe('KitchenPrintService.claim', () => {
         const result = await KitchenPrintService.claim(1, 3, 50);
         if (!result.claimed || result.payload.kind !== 'COMANDA') throw new Error('expected a COMANDA claim');
         expect(result.payload.ticket.items).toEqual([
-            { quantity: 1, name: 'Ensalada', modifiers: [], notes: 'Bien cocida', originTableNumber: '3' }
+            { quantity: 1, name: 'Ensalada', modifiers: [], notes: 'Bien cocida', originTableNumber: '3', seat: null }
         ]);
     });
 });

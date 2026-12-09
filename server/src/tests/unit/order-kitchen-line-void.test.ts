@@ -13,6 +13,29 @@ afterEach(() => {
 
 type Row = Record<string, unknown>;
 
+/** Default sent line #10 (no seat, from the order's own table). */
+function lineItem(): Row {
+    return {
+        id: 10,
+        orderId: 41,
+        menuItemId: 3,
+        kitchenBatchId: 7,
+        quantity: 3,
+        price: 12.5,
+        subtotal: 37.5,
+        notes: null,
+        status: 'IN_PROGRESS',
+        sentAt: new Date('2026-11-18T12:00:00Z'),
+        startedAt: new Date('2026-11-18T12:01:00Z'),
+        finishedAt: null,
+        originOrderId: null,
+        originTableId: null,
+        voidedAt: null,
+        modifiers: [{ id: 1, modifierId: 9, name: 'Extra queso', price: 1 }],
+        menuItem: { id: 3, name: 'Hamburguesa', recipes: [] }
+    };
+}
+
 /**
  * Order #41: line #10 is 3 x 12.50 (sent, batch #7 IN_PREPARATION) and line
  * #11 is 1 x 20.00. Company tax 15 %, tip rate 10 %, stored tip 5.75.
@@ -46,25 +69,7 @@ function voidTx(options: {
         payments: [],
         ...options.order
     };
-    const item = options.item === undefined ? {
-        id: 10,
-        orderId: 41,
-        menuItemId: 3,
-        kitchenBatchId: 7,
-        quantity: 3,
-        price: 12.5,
-        subtotal: 37.5,
-        notes: null,
-        status: 'IN_PROGRESS',
-        sentAt: new Date('2026-11-18T12:00:00Z'),
-        startedAt: new Date('2026-11-18T12:01:00Z'),
-        finishedAt: null,
-        originOrderId: null,
-        originTableId: null,
-        voidedAt: null,
-        modifiers: [{ id: 1, modifierId: 9, name: 'Extra queso', price: 1 }],
-        menuItem: { id: 3, name: 'Hamburguesa', recipes: [] }
-    } : options.item;
+    const item = options.item === undefined ? lineItem() : options.item;
     const orderItemFindFirst = jest.fn<(args: unknown) => Promise<unknown>>()
         .mockResolvedValueOnce(options.replay ?? null)
         .mockResolvedValueOnce(item);
@@ -480,12 +485,34 @@ describe('OrderService.voidKitchenItem', () => {
                 companyId: 1,
                 orderId: 41,
                 kitchenBatchId: 7,
-                line: { name: 'Hamburguesa', modifiers: ['Extra queso'], notes: null, voidedQuantity: 2, remainingQuantity: 1 },
+                line: { name: 'Hamburguesa', modifiers: ['Extra queso'], notes: null, voidedQuantity: 2, remainingQuantity: 1, seat: null, originTableNumber: null },
                 actorName: 'Supervisora Ana',
                 reason: 'Cliente cambió de opinión'
             });
             expect(tx.user.findUnique).toHaveBeenCalledWith({ where: { id: 8 }, select: { name: true } });
             expect(recordVoid.mock.invocationCallOrder[0]).toBeGreaterThan(lockJobs.mock.invocationCallOrder[0]);
+        });
+
+        it('carries the seat of the voided line, with the origin table when it came from another table', async () => {
+            const own = voidTx({ order: { tableId: 12 }, item: { ...lineItem(), seat: 2, originTableId: 12 } });
+            useTx(own);
+            jest.spyOn(KitchenPrintService, 'lockOrderJobs').mockResolvedValue([]);
+            const recordVoid = jest.spyOn(KitchenPrintService, 'recordVoid').mockResolvedValue();
+            await OrderService.voidKitchenItem(41, 10, 1, 8, { ...baseInput, quantity: 2 });
+            expect(recordVoid).toHaveBeenCalledWith(own as never, expect.objectContaining({
+                line: expect.objectContaining({ seat: 2, originTableNumber: null })
+            }));
+
+            recordVoid.mockClear();
+            const foreign = voidTx({ order: { tableId: 12 }, item: { ...lineItem(), seat: 1, originTableId: 9 } });
+            const tableFindFirst = jest.fn(async (_args: unknown) => ({ number: 'M2' }));
+            (foreign as unknown as { table: { findFirst: typeof tableFindFirst } }).table = { findFirst: tableFindFirst };
+            useTx(foreign);
+            await OrderService.voidKitchenItem(41, 10, 1, 8, { ...baseInput, quantity: 2 });
+            expect(tableFindFirst).toHaveBeenCalledWith({ where: { id: 9, companyId: 1 }, select: { number: true } });
+            expect(recordVoid).toHaveBeenCalledWith(foreign as never, expect.objectContaining({
+                line: expect.objectContaining({ seat: 1, originTableNumber: 'M2' })
+            }));
         });
 
         it('records the notice before the waste consumption takes its warehouse locks', async () => {
@@ -536,7 +563,7 @@ describe('OrderService.voidKitchenItem', () => {
             await OrderService.voidKitchenItem(41, 10, 1, 8, baseInput);
 
             expect(recordVoid).toHaveBeenCalledWith(tx as never, expect.objectContaining({
-                line: { name: 'Pizza', modifiers: [], notes: 'Sin cebolla', voidedQuantity: 1, remainingQuantity: 0 }
+                line: { name: 'Pizza', modifiers: [], notes: 'Sin cebolla', voidedQuantity: 1, remainingQuantity: 0, seat: null, originTableNumber: null }
             }));
         });
 
@@ -581,7 +608,7 @@ describe('OrderService.voidKitchenItem', () => {
                     payload: expect.objectContaining({
                         actor: 'Supervisora Ana',
                         reason: 'Cliente cambió de opinión',
-                        lines: [{ name: 'Hamburguesa', modifiers: ['Extra queso'], notes: null, voidedQuantity: 2, remainingQuantity: 1 }]
+                        lines: [{ name: 'Hamburguesa', modifiers: ['Extra queso'], notes: null, voidedQuantity: 2, remainingQuantity: 1, seat: null, originTableNumber: null }]
                     })
                 })
             });

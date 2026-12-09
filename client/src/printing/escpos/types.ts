@@ -5,6 +5,8 @@ export interface KitchenTicketLine {
     modifiers: string[];
     notes: string | null;
     originTableNumber: string | null;
+    /** Cuentas por silla: silla de la línea (null = de la mesa). Ausente en snapshots anteriores. */
+    seat?: number | null;
 }
 
 export interface KitchenTicket {
@@ -25,6 +27,10 @@ export interface KitchenNoticeLine {
     notes: string | null;
     voidedQuantity: number;
     remainingQuantity: number;
+    /** Cuentas por silla: silla de la línea (null = de la mesa). Ausente en avisos anteriores. */
+    seat?: number | null;
+    /** Número de la mesa de origen cuando la línea vino de otra mesa (como en la comanda). */
+    originTableNumber?: string | null;
 }
 
 export interface KitchenNotice {

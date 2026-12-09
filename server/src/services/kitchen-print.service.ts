@@ -436,6 +436,7 @@ export class KitchenPrintService {
                     select: {
                         quantity: true,
                         notes: true,
+                        seat: true,
                         originTableId: true,
                         menuItem: { select: { name: true } },
                         modifiers: { orderBy: { id: 'asc' }, select: { name: true } }
@@ -467,7 +468,8 @@ export class KitchenPrintService {
                 notes: item.notes || null,
                 originTableNumber: item.originTableId != null && item.originTableId !== order.tableId
                     ? tableNumbers.get(item.originTableId) ?? null
-                    : null
+                    : null,
+                seat: item.seat ?? null
             })),
             notes: order.customerName ? `Cliente: ${order.customerName}` : null
         };

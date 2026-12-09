@@ -1788,7 +1788,12 @@ export class OrderService {
                         modifiers: item.modifiers.map((modifier) => modifier.name),
                         notes: item.notes || null,
                         voidedQuantity: voidQuantity,
-                        remainingQuantity
+                        remainingQuantity,
+                        // Cuentas por silla: el aviso dice de qué silla es la línea, como la comanda.
+                        seat: item.seat ?? null,
+                        originTableNumber: item.seat != null && item.originTableId != null && item.originTableId !== order.tableId
+                            ? (await tx.table.findFirst({ where: { id: item.originTableId, companyId }, select: { number: true } }))?.number ?? null
+                            : null
                     },
                     actorName: await KitchenPrintService.actorName(tx, actorUserId),
                     reason

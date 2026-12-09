@@ -101,6 +101,24 @@ describe('comanda', () => {
         const t = decode(comanda({ ...ticket, notes: 'sin 🔥 picante' }, cfg, UTC));
         expect(t).toContain('sin ? picante');
     });
+    it('imprime la silla de cada línea como el HTML de producción ("Silla N" / "M3 · Silla N")', () => {
+        const t = decode(comanda({
+            ...ticket,
+            items: [
+                { ...ticket.items[0], seat: 2 },
+                { ...ticket.items[1], seat: 1, originTableNumber: 'M3' },
+            ],
+        }, cfg, UTC));
+        expect(t).toContain('  Silla 2');
+        expect(t).toContain('  M3 · Silla 1');
+        // Con silla, el origen va en la etiqueta y no se repite como "De mesa".
+        expect(t).not.toContain('De mesa');
+    });
+    it('sin silla (o snapshot anterior sin el campo) no imprime silla y conserva "De mesa"', () => {
+        const t = decode(comanda({ ...ticket, items: [{ ...ticket.items[0], seat: null }, ticket.items[1]] }, cfg, UTC));
+        expect(t).not.toContain('Silla');
+        expect(t).toContain('De mesa 3');
+    });
 });
 
 const notice: KitchenNotice = {
@@ -143,6 +161,13 @@ describe('aviso', () => {
         expect(t).toContain('Cliente se arrepintió');
         expect(t).toContain('REIMPRESIÓN');
         expect(allFit(b)).toBe(true);
+    });
+    it('ANULACION con silla la imprime en la línea; sin silla no', () => {
+        const withSeat = decode(aviso({ ...notice, lines: [{ ...notice.lines[0], seat: 3 }] }, cfg, UTC));
+        expect(withSeat).toContain('  Silla 3');
+        const foreign = decode(aviso({ ...notice, lines: [{ ...notice.lines[0], seat: 1, originTableNumber: 'M2' }] }, cfg, UTC));
+        expect(foreign).toContain('  M2 · Silla 1');
+        expect(decode(aviso(notice, cfg, UTC))).not.toContain('Silla');
     });
     it('kitchenPayload despacha por tipo', () => {
         expect(decode(kitchenPayload({ kind: 'COMANDA', ticket }, cfg, UTC))).toContain('MESA 5');
@@ -203,6 +228,49 @@ describe('invoiceTicket', () => {
         expect(t).not.toContain('Propina');
         expect(t).toContain('Cliente: Cliente general');
         expect(t).toContain('Identificación: N/A');
+    });
+    it('displayMode SUMMARY imprime una sola línea por el subtotal bruto (como el HTML)', () => {
+        const t = decode(invoiceTicket({ ...snapshot, displayMode: 'SUMMARY' }, 'factura', cfg, UTC));
+        expect(t).toContain('Consumo de restaurante');
+        expect(t).toContain('1 x C$ 25.50');
+        expect(t).not.toContain('Pizza Margarita');
+        expect(t).not.toContain('Ensalada');
+        expect(t).not.toContain('Artículos');
+        const custom = decode(invoiceTicket({ ...snapshot, displayMode: 'SUMMARY', summaryLabel: 'Servicio de alimentos' }, 'factura', cfg, UTC));
+        expect(custom).toContain('Servicio de alimentos');
+        expect(custom).not.toContain('Consumo de restaurante');
+    });
+    it('DETAILED lista cada línea y el total de artículos', () => {
+        const t = decode(invoiceTicket(snapshot, 'factura', cfg, UTC));
+        expect(t).toContain('Pizza Margarita');
+        expect(t).toMatch(/Artículos +3/);
+    });
+    it('factura por comensal lleva "Comensal i de N" y el nombre', () => {
+        const t = decode(invoiceTicket({ ...snapshot, splitIndex: 2, splitCount: 3, payerName: 'Ana' }, 'factura', cfg, UTC));
+        expect(t).toContain('Comensal 2 de 3 - Ana');
+        const plain = decode(invoiceTicket({ ...snapshot, splitIndex: 1, splitCount: 4, payerName: 'Comensal 1' }, 'factura', cfg, UTC));
+        expect(plain).toContain('Comensal 1 de 4');
+        expect(plain).not.toContain('Comensal 1 de 4 -');
+        expect(decode(invoiceTicket(snapshot, 'factura', cfg, UTC))).not.toContain('Comensal');
+    });
+    it('sección "Método de pago" con cada pago; ausente sin pagos', () => {
+        const b = invoiceTicket({
+            ...snapshot,
+            payments: [
+                { methodName: 'Efectivo', methodType: 'CASH', amount: 20 },
+                { methodName: '  ', methodType: 'CARD', amount: 8.75 },
+            ],
+        }, 'factura', cfg, UTC);
+        const t = decode(b);
+        expect(t).toContain('Método de pago');
+        expect(t).toMatch(/Efectivo +C\$ 20\.00/);
+        expect(t).toMatch(/CARD +C\$ 8\.75/);
+        expect(allFit(b)).toBe(true);
+        expect(decode(invoiceTicket(snapshot, 'factura', cfg, UTC))).not.toContain('Método de pago');
+    });
+    it('PREFACTURA lleva el aviso "NO ES FACTURA FISCAL" como el HTML', () => {
+        expect(decode(invoiceTicket(snapshot, 'cuenta', cfg, UTC))).toContain('NO ES FACTURA FISCAL');
+        expect(decode(invoiceTicket(snapshot, 'factura', cfg, UTC))).not.toContain('NO ES FACTURA FISCAL');
     });
 });
 

@@ -1,4 +1,5 @@
-import type { PrintableInvoiceSnapshot } from '../../utils/invoicePrint';
+import { splitHeading, visibleLines, type PrintableInvoiceSnapshot } from '../../utils/invoicePrint';
+import { seatLabel } from '../../utils/seatLabel';
 import { EscPosBuilder, type EscPosConfig } from './builder';
 import { DOUBLE_WIDTH, TICKET_WIDTH, padLine, ticketText, wrap } from './text';
 import type { KitchenNotice, KitchenNoticeKind, KitchenPrintPayload, KitchenTicket } from './types';
@@ -83,7 +84,13 @@ export function comanda(t: KitchenTicket, cfg: EscPosConfig, opts: TemplateOpts 
         b.bold(true);
         w.big(`${it.quantity} x ${w.t(it.name).toUpperCase()}`);
         b.bold(false);
-        if (it.originTableNumber) b.text(`  De mesa ${w.t(it.originTableNumber)}`);
+        // Silla como en la comanda HTML y el KDS de producción ("Silla 2" o "M2 · Silla 2").
+        const seat = seatLabel(it.seat ?? null, it.originTableNumber);
+        if (seat) {
+            b.bold(true);
+            w.lines(bullet('  ', w.t(seat)));
+            b.bold(false);
+        } else if (it.originTableNumber) b.text(`  De mesa ${w.t(it.originTableNumber)}`);
         lineDetails(w, it.modifiers, it.notes);
         b.text('');
     }
@@ -117,6 +124,12 @@ export function aviso(n: KitchenNotice, cfg: EscPosConfig, opts: TemplateOpts = 
         if (n.kind === 'ANULACION') w.big(w.t(l.name).toUpperCase());
         else w.big(`${l.voidedQuantity} x ${w.t(l.name).toUpperCase()}`);
         b.bold(false);
+        const seat = seatLabel(l.seat ?? null, l.originTableNumber ?? null);
+        if (seat) {
+            b.bold(true);
+            w.lines(bullet('  ', w.t(seat)));
+            b.bold(false);
+        }
         lineDetails(w, l.modifiers, l.notes);
         if (n.kind === 'ANULACION') b.text(`Anulado: ${l.voidedQuantity}  Queda: ${l.remainingQuantity}`);
         b.text('');
@@ -147,7 +160,17 @@ export function invoiceTicket(s: PrintableInvoiceSnapshot, kind: 'cuenta' | 'fac
     b.rule('=').bold(true);
     w.wrapped(pre ? 'PREFACTURA' : `FACTURA ${s.invoiceNumber}`);
     b.bold(false);
-    if (pre) w.wrapped(`Referencia ${s.invoiceNumber}`);
+    if (pre) {
+        w.wrapped(`Referencia ${s.invoiceNumber}`);
+        w.wrapped('NO ES FACTURA FISCAL');
+    }
+    // Factura por comensal: "Comensal 2 de 3 - Ana", como el HTML de producción.
+    const heading = splitHeading(s);
+    if (heading) {
+        b.bold(true);
+        w.wrapped(heading);
+        b.bold(false);
+    }
     w.wrapped(`Orden #${s.orderId}`);
     b.text(full(s.date, opts.timeZone));
     b.align('left').rule('-');
@@ -160,18 +183,25 @@ export function invoiceTicket(s: PrintableInvoiceSnapshot, kind: 'cuenta' | 'fac
     b.rule('-');
 
     b.bold(true).line('Descripción', 'Subtotal').bold(false);
-    for (const it of s.items) {
+    // SUMMARY: una sola línea por el subtotal bruto (mismas líneas que el HTML de producción).
+    for (const it of visibleLines(s)) {
         w.wrapped(it.name);
         b.line(`  ${it.quantity} x ${m(it.price)}`, m(it.subtotal));
     }
     b.rule('-');
 
+    if (s.displayMode !== 'SUMMARY') b.line('Artículos', String(s.items.reduce((sum, it) => sum + it.quantity, 0)));
     b.line('Subtotal bruto', m(s.grossSubtotal));
     if (s.discount > 0) b.line('Descuento', `-${m(s.discount)}`);
     b.line('Subtotal neto', m(s.subtotal));
     b.line(`IVA (${s.taxRatePercent}%)`, m(s.tax));
     if (s.tipAmount > 0) b.line(`Propina (${s.tipRatePercent}%)`, m(s.tipAmount));
     b.rule('=').bold(true).size('double').text(padLine('TOTAL', m(s.total), DOUBLE_WIDTH)).size('normal').bold(false);
+    const payments = Array.isArray(s.payments) ? s.payments : [];
+    if (payments.length > 0) {
+        b.rule('-').bold(true).text('Método de pago').bold(false);
+        for (const p of payments) b.line(w.t((p.methodName ?? '').trim() || p.methodType || 'Pago'), m(p.amount));
+    }
     b.align('center').text('');
     w.wrapped(pre ? 'Documento previo al pago. No es una factura fiscal.' : '¡Gracias por su compra!');
     return b.feed(4).cut().bytes();
