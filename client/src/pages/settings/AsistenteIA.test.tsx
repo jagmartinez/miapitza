@@ -1,0 +1,173 @@
+// @vitest-environment jsdom
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import AsistenteIA from './AsistenteIA';
+
+const mocks = vi.hoisted(() => ({
+  status: vi.fn(),
+  preAutorizar: vi.fn(),
+  revocar: vi.fn(),
+  intentosRechazados: vi.fn(),
+  confirm: vi.fn(),
+  user: { id: 1, role: 'ADMIN', roles: ['ADMIN'] } as { id: number; role: string; roles: string[] },
+}));
+
+vi.mock('../../services/dotConnector', () => ({
+  dotConnectorAPI: {
+    status: () => mocks.status(),
+    preAutorizar: (r?: boolean) => mocks.preAutorizar(r),
+    revocar: () => mocks.revocar(),
+    intentosRechazados: () => mocks.intentosRechazados(),
+  },
+  DOT_CONNECTOR_CHANGED: 'dot-connector:changed',
+}));
+vi.mock('../../hooks/useAuth', () => ({ useAuth: () => ({ user: mocks.user }) }));
+vi.mock('../../context/ConfirmContext', () => ({ useConfirmDialog: () => ({ confirm: mocks.confirm }) }));
+const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() }));
+vi.mock('../../context/ToastContext', () => ({ useAppToast: () => toast }));
+
+const MCP = 'https://pos.example.test/mcp';
+const sinConexion = { habilitado: true, mcpUrl: MCP, conexion: null, ultimaRevocacion: null, avisos: [] };
+const conConexion = {
+  habilitado: true,
+  mcpUrl: MCP,
+  conexion: {
+    conectadaEn: '2026-12-09T15:00:00.000Z',
+    ultimaActividad: null,
+    permisos: ['Leer informes y pendientes'],
+    usuario: null,
+    cliente: 'ChatGPT',
+  },
+  ultimaRevocacion: { motivo: 'MANUAL', en: '2026-12-01T10:00:00.000Z' },
+  avisos: [],
+};
+const pre = {
+  mcpUrl: MCP,
+  expiraEn: '2026-12-09T16:30:00.000Z',
+  pasos: ['Abre ChatGPT.', `Pega esta URL: ${MCP}.`, 'Inicia sesión.'],
+};
+
+const renderPage = () => render(<MemoryRouter><AsistenteIA /></MemoryRouter>);
+
+describe('AsistenteIA', () => {
+  beforeEach(() => {
+    mocks.user = { id: 1, role: 'ADMIN', roles: ['ADMIN'] };
+    mocks.status.mockReset().mockResolvedValue(sinConexion);
+    mocks.preAutorizar.mockReset().mockResolvedValue(pre);
+    mocks.revocar.mockReset().mockResolvedValue({ revocadas: 1 });
+    mocks.intentosRechazados.mockReset().mockResolvedValue([]);
+    mocks.confirm.mockReset().mockResolvedValue(true);
+  });
+
+  it('sin conexión: Conectar muestra la URL /mcp y los pasos', async () => {
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Conectar' }));
+    await waitFor(() => expect(mocks.preAutorizar).toHaveBeenCalledWith(false));
+    expect(mocks.confirm).not.toHaveBeenCalled();
+    expect(await screen.findByText(MCP, { selector: 'code' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Copiar URL' })).toBeInTheDocument();
+    const pasos = screen.getByRole('list', { name: 'Pasos para conectar' });
+    expect(within(pasos).getAllByRole('listitem')).toHaveLength(3);
+    expect(pasos).toHaveTextContent('Abre ChatGPT.');
+    expect(screen.getByText(/Vale 30 minutos/)).toBeInTheDocument();
+  });
+
+  it('con conexión activa pide confirmación antes de preAutorizar(true)', async () => {
+    mocks.status.mockResolvedValue(conConexion);
+    mocks.confirm.mockResolvedValueOnce(false);
+    renderPage();
+    const conectar = await screen.findByRole('button', { name: 'Conectar' });
+    fireEvent.click(conectar);
+    await waitFor(() => expect(mocks.confirm).toHaveBeenCalledWith(
+      'Ya hay un asistente conectado. Si conectas otro, el anterior se desconectará.',
+      expect.anything(),
+    ));
+    expect(mocks.preAutorizar).not.toHaveBeenCalled();
+
+    fireEvent.click(conectar);
+    await waitFor(() => expect(mocks.preAutorizar).toHaveBeenCalledWith(true));
+    expect(await screen.findByText(MCP, { selector: 'code' })).toBeInTheDocument();
+  });
+
+  it('muestra la conexión aunque no se conozca el usuario', async () => {
+    mocks.status.mockResolvedValue(conConexion);
+    renderPage();
+    expect(await screen.findByText('Conectado')).toBeInTheDocument();
+    expect(screen.getByText('ChatGPT')).toBeInTheDocument();
+    expect(screen.getByText('Leer informes y pendientes')).toBeInTheDocument();
+    expect(screen.getByText('Sin actividad todavía')).toBeInTheDocument();
+    expect(screen.getByText('Usuario no disponible')).toBeInTheDocument();
+  });
+
+  it('si el servidor responde DOT_CONEXION_ACTIVA, confirma y reintenta con reemplazar', async () => {
+    mocks.preAutorizar.mockImplementation((r?: boolean) => (r
+      ? Promise.resolve(pre)
+      : Promise.reject({ response: { status: 409, data: { code: 'DOT_CONEXION_ACTIVA' } } })));
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Conectar' }));
+    await waitFor(() => expect(mocks.preAutorizar).toHaveBeenLastCalledWith(true));
+    expect(mocks.confirm).toHaveBeenCalledTimes(1);
+  });
+
+  it('Revocar confirma y llama revocar', async () => {
+    mocks.status.mockResolvedValue(conConexion);
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Revocar' }));
+    await waitFor(() => expect(mocks.confirm).toHaveBeenCalled());
+    await waitFor(() => expect(mocks.revocar).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(mocks.status).toHaveBeenCalledTimes(2));
+  });
+
+  it('Revocar cancelado no llama revocar', async () => {
+    mocks.status.mockResolvedValue(conConexion);
+    mocks.confirm.mockResolvedValue(false);
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Revocar' }));
+    await waitFor(() => expect(mocks.confirm).toHaveBeenCalled());
+    expect(mocks.revocar).not.toHaveBeenCalled();
+  });
+
+  it('habilitado false oculta Conectar', async () => {
+    mocks.status.mockResolvedValue({ habilitado: false });
+    mocks.user = { id: 1, role: 'SUPERADMIN', roles: ['SUPERADMIN'] };
+    renderPage();
+    expect(await screen.findByText('El asistente IA no está habilitado en este servidor')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Conectar' })).not.toBeInTheDocument();
+    expect(mocks.intentosRechazados).not.toHaveBeenCalled();
+  });
+
+  it('intentos rechazados visibles para SUPERADMIN y ocultos para ADMIN', async () => {
+    const valor = 'https://evil.example/cb?x=<b>hola</b>';
+    mocks.intentosRechazados.mockResolvedValue([
+      { tipo: 'REDIRECT_URI', valor, en: '2026-12-09T12:00:00.000Z', lineaEnv: `DOT_REDIRECT_URI_ALLOWLIST=${valor}` },
+      { tipo: 'CLIENTE', valor: 'cliente-x', en: '2026-12-09T11:00:00.000Z', lineaEnv: null },
+    ]);
+
+    const admin = renderPage();
+    await screen.findByRole('button', { name: 'Conectar' });
+    expect(screen.queryByText('Intentos rechazados')).not.toBeInTheDocument();
+    expect(mocks.intentosRechazados).not.toHaveBeenCalled();
+    admin.unmount();
+
+    mocks.user = { id: 2, role: 'SUPERADMIN', roles: ['SUPERADMIN'] };
+    renderPage();
+    expect(await screen.findByRole('heading', { name: 'Intentos rechazados' })).toBeInTheDocument();
+    const table = await screen.findByRole('table', { name: 'Intentos rechazados' });
+    expect(within(table).getByText(valor)).toBeInTheDocument();
+    expect(table.querySelector('a')).toBeNull();
+    expect(table.querySelector('b')).toBeNull();
+    expect(within(table).getAllByRole('button', { name: 'Copiar línea' })).toHaveLength(1);
+
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    fireEvent.click(within(table).getByRole('button', { name: 'Copiar línea' }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(`DOT_REDIRECT_URI_ALLOWLIST=${valor}`));
+  });
+
+  it('enlaza a la bitácora', async () => {
+    renderPage();
+    const link = await screen.findByRole('link', { name: 'Ver bitácora' });
+    expect(link).toHaveAttribute('href', '/reporteria/audit');
+  });
+});

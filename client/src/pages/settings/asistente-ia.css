@@ -1,0 +1,24 @@
+/* Asistente IA: secciones sin caja, separadas por una línea, como Configuración. */
+.asistente-ia { display: flex; flex-direction: column; gap: var(--ui-space-6); }
+.asistente-ia__section { display: flex; flex-direction: column; gap: var(--ui-space-3); padding-top: var(--ui-space-4); border-top: 1px solid var(--ui-border); min-width: 0; }
+.asistente-ia__head { display: flex; align-items: center; gap: var(--ui-space-3); flex-wrap: wrap; }
+.asistente-ia__title { margin: 0; font-size: var(--ui-text-lg); font-weight: 600; color: var(--ui-text); }
+.asistente-ia__muted { margin: 0; font-size: var(--ui-text-sm); color: var(--ui-text-muted); }
+.asistente-ia__facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--ui-space-2) var(--ui-space-5); margin: 0; font-size: var(--ui-text-md); }
+.asistente-ia__facts dt { color: var(--ui-text-muted); }
+.asistente-ia__facts dd { margin: 0; color: var(--ui-text); overflow-wrap: anywhere; }
+.asistente-ia__permisos { margin: 0; padding-left: var(--ui-space-4); }
+.asistente-ia__actions { display: flex; flex-wrap: wrap; gap: var(--ui-space-2); }
+.asistente-ia__url { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ui-space-2); }
+.asistente-ia__url code { padding: var(--ui-space-1) var(--ui-space-2); border-radius: var(--ui-radius-sm); background: var(--ui-surface-2); color: var(--ui-text); font-size: var(--ui-text-md); overflow-wrap: anywhere; user-select: all; }
+.asistente-ia__pasos { margin: 0; padding-left: var(--ui-space-5); display: flex; flex-direction: column; gap: var(--ui-space-1); font-size: var(--ui-text-md); color: var(--ui-text); }
+/* Texto escrito por terceros: una línea recortada; el valor completo queda en el title y en Copiar. */
+.asistente-ia__raw { display: inline-block; max-width: 28ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
+.asistente-ia__envline { display: inline-flex; align-items: center; gap: var(--ui-space-2); max-width: 100%; }
+.asistente-ia__link { text-decoration: none; }
+@media (max-width: 768px) {
+  .asistente-ia__facts { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .asistente-ia__facts dd { margin-bottom: var(--ui-space-2); }
+  .asistente-ia__raw { max-width: 18ch; }
+}
+

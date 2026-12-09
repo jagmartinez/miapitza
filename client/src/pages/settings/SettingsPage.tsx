@@ -34,6 +34,7 @@ const ADMIN_LINKS = [
   { to: '/roles-permissions', label: 'Roles y permisos' },
   { to: '/rh/asistencia/configuracion', label: 'Dispositivos' },
   { to: '/integraciones/pedidosya', label: 'Integraciones' },
+  { to: '/configuracion/asistente-ia', label: 'Asistente IA' },
 ];
 
 const normalize = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();

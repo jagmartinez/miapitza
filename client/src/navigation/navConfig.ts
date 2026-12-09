@@ -37,6 +37,7 @@ import {
     Clock3,
     Store,
     Settings,
+    Bot,
     type LucideIcon,
 } from 'lucide-react';
 import type { User } from '../types';
@@ -170,6 +171,7 @@ export const NAV_GROUPS: NavGroup[] = [
             { id: 'companies', to: '/companies', icon: Building2, label: 'Empresas', roles: PLATFORM_ADMIN },
             { id: 'integraciones-pedidosya', to: '/integraciones/pedidosya', icon: Zap, label: 'PedidosYa', roles: ADMIN },
             { id: 'settings', to: '/settings', icon: Grid3x3, label: 'Configuración', roles: ADMIN },
+            { id: 'asistente-ia', to: '/configuracion/asistente-ia', icon: Bot, label: 'Asistente IA', roles: ADMIN },
             { id: 'manual', to: '/manual', icon: BookOpen, label: 'Manual', roles: ALL_ROLES },
         ],
     },

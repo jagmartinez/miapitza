@@ -89,6 +89,7 @@ const CashRegisters = lazy(() => import('./pages/CashRegisters'));
 const CashShiftPage = lazy(() => import('./pages/CashShift'));
 const Branches = lazy(() => import('./pages/Branches'));
 const SettingsPage = lazy(() => import('./pages/settings/SettingsPage'));
+const AsistenteIA = lazy(() => import('./pages/settings/AsistenteIA'));
 const RolesPermissions = lazy(() => import('./pages/RolesPermissions'));
 const Reservations = lazy(() => import('./pages/Reservations'));
 const InvoiceHistory = lazy(() => import('./pages/InvoiceHistory'));
@@ -220,6 +221,7 @@ function App() {
                                 <Route path="/branches" element={<RoleGuard roles={ADMIN} permission="view_branches"><Branches /></RoleGuard>} />
                                 <Route path="/integraciones/pedidosya" element={<RoleGuard roles={ADMIN}><PedidosYaIntegration /></RoleGuard>} />
                                 <Route path="/settings" element={<RoleGuard roles={ADMIN}><SettingsPage /></RoleGuard>} />
+                                <Route path="/configuracion/asistente-ia" element={<RoleGuard roles={ADMIN}><AsistenteIA /></RoleGuard>} />
                                 <Route path="/roles-permissions" element={<RoleGuard roles={ADMIN}><RolesPermissions /></RoleGuard>} />
                                 <Route path="/companies" element={<RoleGuard roles={PLATFORM_ADMIN}><Companies /></RoleGuard>} />
                             </Route>

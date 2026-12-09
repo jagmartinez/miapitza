@@ -10,9 +10,10 @@ import LanguageSelector from './LanguageSelector';
 import NetworkStatus from './NetworkStatus';
 import MobileBottomNav from './MobileBottomNav';
 import SyncStatus from './SyncStatus';
+import DotConnectorBanner from './DotConnectorBanner';
 import { AppShell, IconButton, Topbar } from '@/ui';
 import { NAV_GROUPS, activeNavId, visibleNav } from '../navigation/navConfig';
-import { getUserAccentColor } from '../utils/authz';
+import { getUserAccentColor, getUserRoleNames } from '../utils/authz';
 import './Layout.css';
 
 /** Permite a una página ocultar el riel de navegación mientras lo necesite (p. ej. Mesas en vista Plano). */
@@ -66,6 +67,9 @@ export default function Layout() {
     }, [nav, location.pathname]);
     const currentItem = currentGroup?.items.find((i) => i.id === activeNavId(nav, location.pathname));
 
+    // El componente también filtra por rol; aquí se evita montarlo para el resto del personal.
+    const showDotBanner = getUserRoleNames(user).some((r) => r === 'ADMIN' || r === 'SUPERADMIN');
+
     const handleLogout = () => {
         void logout();
         navigate('/login');
@@ -112,6 +116,7 @@ export default function Layout() {
             >
                 {/* A crashing page keeps the shell (menu, sync, toasts) usable; navigating resets it. */}
                 <ErrorBoundary variant="page" resetKey={location.pathname}>
+                    {showDotBanner && <DotConnectorBanner />}
                     <Outlet />
                 </ErrorBoundary>
                 <SyncStatus />

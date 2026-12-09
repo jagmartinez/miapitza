@@ -1,0 +1,246 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { Copy, Link2, Unplug } from 'lucide-react';
+import { Badge, Button, DataTable, EmptyState, LoadErrorState, PageContent, PageHeader, Skeleton, type Column } from '@/ui';
+import {
+  DOT_CONNECTOR_CHANGED, dotConnectorAPI,
+  type DotMotivoRevocacion, type DotPreAutorizacion, type DotRejected, type DotStatus,
+} from '../../services/dotConnector';
+import { useAuth } from '../../hooks/useAuth';
+import { useConfirmDialog } from '../../context/ConfirmContext';
+import { useAppToast } from '../../context/ToastContext';
+import { getUserRoleNames } from '../../utils/authz';
+import { getApiErrorMessage } from '../../utils/apiError';
+import './asistente-ia.css';
+
+const CONFIRMAR_REEMPLAZO = 'Ya hay un asistente conectado. Si conectas otro, el anterior se desconectará.';
+
+const MOTIVOS: Record<DotMotivoRevocacion, string> = {
+  MANUAL: 'revocada desde esta pantalla',
+  SEGURIDAD: 'por seguridad',
+  REUSO: 'por uso indebido del token',
+  REEMPLAZADA: 'reemplazada por otra conexión',
+};
+
+const TIPOS: Record<DotRejected['tipo'], string> = {
+  REDIRECT_URI: 'URI de retorno',
+  CIMD_HOST: 'Host del cliente',
+  CLIENTE: 'Cliente',
+};
+
+const fmtFecha = (iso: string) => new Date(iso).toLocaleString('es-NI', { dateStyle: 'medium', timeStyle: 'short' });
+const fmtHora = (iso: string) => new Date(iso).toLocaleTimeString('es-NI', { hour: '2-digit', minute: '2-digit' });
+
+const esConexionActiva = (err: unknown) => {
+  const res = (err as { response?: { status?: number; data?: { code?: string } } })?.response;
+  return res?.status === 409 && res.data?.code === 'DOT_CONEXION_ACTIVA';
+};
+
+const avisarCambio = () => window.dispatchEvent(new Event(DOT_CONNECTOR_CHANGED));
+
+export default function AsistenteIA() {
+  const { user } = useAuth();
+  const { confirm } = useConfirmDialog();
+  const toast = useAppToast();
+  const esSuperadmin = getUserRoleNames(user).includes('SUPERADMIN');
+
+  const [status, setStatus] = useState<DotStatus | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [instrucciones, setInstrucciones] = useState<DotPreAutorizacion | null>(null);
+  const [conectando, setConectando] = useState(false);
+  const [revocando, setRevocando] = useState(false);
+  const [rechazos, setRechazos] = useState<DotRejected[]>([]);
+  const [rechazosError, setRechazosError] = useState<string | null>(null);
+  const [rechazosLoading, setRechazosLoading] = useState(false);
+
+  const cargarRechazos = useCallback(async () => {
+    setRechazosLoading(true);
+    setRechazosError(null);
+    try {
+      setRechazos(await dotConnectorAPI.intentosRechazados());
+    } catch (err) {
+      setRechazosError(getApiErrorMessage(err, 'No se pudieron cargar los intentos rechazados'));
+    } finally {
+      setRechazosLoading(false);
+    }
+  }, []);
+
+  const cargar = useCallback(async () => {
+    setLoadError(null);
+    try {
+      const s = await dotConnectorAPI.status();
+      setStatus(s);
+      if (s.habilitado && esSuperadmin) void cargarRechazos();
+    } catch (err) {
+      setLoadError(getApiErrorMessage(err, 'No se pudo cargar el estado del asistente IA'));
+    } finally {
+      setLoading(false);
+    }
+  }, [esSuperadmin, cargarRechazos]);
+
+  useEffect(() => { void cargar(); }, [cargar]);
+
+  const copiar = async (texto: string, ok: string) => {
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('sin portapapeles');
+      await navigator.clipboard.writeText(texto);
+      toast.success(ok);
+    } catch {
+      toast.error('No se pudo copiar. Selecciona el texto y cópialo a mano.');
+    }
+  };
+
+  const confirmarReemplazo = () => confirm(CONFIRMAR_REEMPLAZO, {
+    title: 'Conectar otro asistente', confirmText: 'Conectar', variant: 'warning',
+  });
+
+  const conectar = async () => {
+    if (!status?.habilitado) return;
+    let reemplazar = false;
+    if (status.conexion) {
+      if (!(await confirmarReemplazo())) return;
+      reemplazar = true;
+    }
+    setConectando(true);
+    try {
+      let pre: DotPreAutorizacion;
+      try {
+        pre = await dotConnectorAPI.preAutorizar(reemplazar);
+      } catch (err) {
+        // Otra persona conectó entre la carga y el clic: se pide la misma confirmación.
+        if (reemplazar || !esConexionActiva(err) || !(await confirmarReemplazo())) throw err;
+        pre = await dotConnectorAPI.preAutorizar(true);
+      }
+      setInstrucciones(pre);
+    } catch (err) {
+      if (!esConexionActiva(err)) toast.error(getApiErrorMessage(err, 'No se pudo preparar la conexión'));
+    } finally {
+      setConectando(false);
+    }
+  };
+
+  const revocar = async () => {
+    const ok = await confirm('ChatGPT dejará de poder leer los datos de la empresa hasta que lo conectes de nuevo.', {
+      title: 'Revocar el acceso del asistente IA', confirmText: 'Revocar', variant: 'danger',
+    });
+    if (!ok) return;
+    setRevocando(true);
+    try {
+      await dotConnectorAPI.revocar();
+      setInstrucciones(null);
+      toast.success('Se revocó el acceso del asistente IA.');
+      avisarCambio();
+      await cargar();
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, 'No se pudo revocar el acceso'));
+    } finally {
+      setRevocando(false);
+    }
+  };
+
+  const columnas: Column<DotRejected>[] = [
+    { key: 'tipo', header: 'Tipo', render: (r) => TIPOS[r.tipo] ?? r.tipo },
+    { key: 'valor', header: 'Valor', render: (r) => <span className="asistente-ia__raw" title={r.valor}>{r.valor}</span> },
+    { key: 'en', header: 'Fecha', render: (r) => fmtFecha(r.en) },
+    {
+      key: 'lineaEnv',
+      header: 'Línea para la lista blanca',
+      render: (r) => (r.lineaEnv == null ? <span className="asistente-ia__muted">—</span> : (
+        <span className="asistente-ia__envline">
+          <code className="asistente-ia__raw" title={r.lineaEnv}>{r.lineaEnv}</code>
+          <Button size="sm" variant="ghost" icon={Copy} onClick={() => void copiar(r.lineaEnv ?? '', 'Línea copiada.')}>Copiar línea</Button>
+        </span>
+      )),
+    },
+  ];
+
+  const bitacora = <Link to="/reporteria/audit" className="ui-button ui-button--ghost ui-button--md asistente-ia__link">Ver bitácora</Link>;
+
+  return (
+    <PageContent>
+      <PageHeader
+        title="Asistente IA"
+        description="Conecta ChatGPT para consultar informes y pendientes. Solo puede leer; no modifica nada."
+        actions={bitacora}
+      />
+
+      {loading ? <Skeleton height={160} />
+        : loadError ? <LoadErrorState message={loadError} onRetry={() => { setLoading(true); void cargar(); }} />
+          : !status?.habilitado ? <EmptyState title="El asistente IA no está habilitado en este servidor" />
+            : (
+              <div className="asistente-ia">
+                <section className="asistente-ia__section" aria-labelledby="asistente-ia-conexion">
+                  <div className="asistente-ia__head">
+                    <h2 id="asistente-ia-conexion" className="asistente-ia__title">Conexión</h2>
+                    {status.conexion ? <Badge tone="success" dot>Conectado</Badge> : <Badge tone="neutral">Sin conexión</Badge>}
+                  </div>
+                  {status.conexion ? (
+                    <dl className="asistente-ia__facts">
+                      <dt>Cliente</dt><dd>{status.conexion.cliente}</dd>
+                      <dt>Conectado por</dt><dd>{status.conexion.usuario?.nombre ?? 'Usuario no disponible'}</dd>
+                      <dt>Conectado el</dt><dd>{fmtFecha(status.conexion.conectadaEn)}</dd>
+                      <dt>Última actividad</dt>
+                      <dd>{status.conexion.ultimaActividad ? fmtFecha(status.conexion.ultimaActividad) : 'Sin actividad todavía'}</dd>
+                      <dt>Permisos</dt>
+                      <dd>
+                        <ul className="asistente-ia__permisos">
+                          {status.conexion.permisos.map((p) => <li key={p}>{p}</li>)}
+                        </ul>
+                      </dd>
+                    </dl>
+                  ) : (
+                    <p className="asistente-ia__muted">No hay ningún asistente conectado a esta empresa.</p>
+                  )}
+                  {status.ultimaRevocacion && (
+                    <p className="asistente-ia__muted">
+                      {`Última desconexión: ${fmtFecha(status.ultimaRevocacion.en)} (${MOTIVOS[status.ultimaRevocacion.motivo] ?? status.ultimaRevocacion.motivo}).`}
+                    </p>
+                  )}
+                  <div className="asistente-ia__actions">
+                    <Button variant="primary" icon={Link2} loading={conectando} onClick={() => void conectar()}>Conectar</Button>
+                    {status.conexion && (
+                      <Button variant="danger" icon={Unplug} loading={revocando} onClick={() => void revocar()}>Revocar</Button>
+                    )}
+                  </div>
+                </section>
+
+                {instrucciones && (
+                  <section className="asistente-ia__section" aria-labelledby="asistente-ia-pasos">
+                    <h2 id="asistente-ia-pasos" className="asistente-ia__title">Cómo conectar ChatGPT</h2>
+                    <div className="asistente-ia__url">
+                      <code>{instrucciones.mcpUrl}</code>
+                      <Button size="sm" icon={Copy} onClick={() => void copiar(instrucciones.mcpUrl, 'URL copiada.')}>Copiar URL</Button>
+                    </div>
+                    <ol className="asistente-ia__pasos" aria-label="Pasos para conectar">
+                      {instrucciones.pasos.map((p) => <li key={p}>{p}</li>)}
+                    </ol>
+                    <p className="asistente-ia__muted">{`Vale 30 minutos (hasta las ${fmtHora(instrucciones.expiraEn)}).`}</p>
+                  </section>
+                )}
+
+                {esSuperadmin && (
+                  <section className="asistente-ia__section" aria-labelledby="asistente-ia-rechazos">
+                    <h2 id="asistente-ia-rechazos" className="asistente-ia__title">Intentos rechazados</h2>
+                    <p className="asistente-ia__muted">
+                      Conexiones que no estaban en la lista blanca. Los valores los escribió quien intentó conectarse; agrégalos solo si reconoces el origen.
+                    </p>
+                    <DataTable
+                      ariaLabel="Intentos rechazados"
+                      columns={columnas}
+                      rows={rechazos}
+                      rowKey={(r) => `${r.tipo}|${r.valor}|${r.en}`}
+                      loading={rechazosLoading}
+                      error={rechazosError}
+                      onRetry={() => void cargarRechazos()}
+                      empty="No hay intentos rechazados recientes."
+                      hidePaginationIfSinglePage
+                      stackOnMobile
+                    />
+                  </section>
+                )}
+              </div>
+            )}
+    </PageContent>
+  );
+}
