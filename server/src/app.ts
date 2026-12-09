@@ -56,10 +56,20 @@ import adminRoutes from './routes/admin.routes';
 import kitchenNotificationRoutes from './routes/kitchen-notification.routes';
 import { getUploadsDir } from './utils/storage';
 import prisma from './utils/prisma';
+import { isDotConnectorPath } from './dot-connector/paths';
+import type { DotConnectorHandle } from './dot-connector';
 
 dotenv.config();
 
 const app: Express = express();
+
+// Conector dot (ChatGPT): apagado por defecto. Apagado, nada se monta ni se
+// carga su configuración y la app se comporta igual que antes.
+const dotEnabled = process.env.DOT_CONNECTOR_ENABLED?.trim() === 'true';
+/** Encendido el conector, sus rutas saltan `mw`: traen su propio CORS y sus parsers. */
+const bypassForDot = (mw: express.RequestHandler): express.RequestHandler =>
+    dotEnabled ? (req, res, next) => (isDotConnectorPath(req.path) ? next() : mw(req, res, next)) : mw;
+export let dotConnector: DotConnectorHandle | null = null;
 
 // Liveness for load balancers (Railway, etc.) — minimal stack, no DB
 app.get('/health', (_req, res) => {
@@ -79,7 +89,7 @@ const allowedOrigins = (process.env.CLIENT_URL || 'http://localhost:5173')
     .map((origin) => origin.trim())
     .filter(Boolean);
 
-app.use(cors({
+const corsMiddleware = cors({
     origin(origin, callback) {
         if (!origin || allowedOrigins.includes(origin)) {
             callback(null, true);
@@ -89,18 +99,29 @@ app.use(cors({
     },
     credentials: true,
     exposedHeaders: ['X-CSRF-Token'],
-}));
+});
+app.use(bypassForDot(corsMiddleware));
 
 // Generous global per-IP ceiling for the whole API, applied before body
 // parsing. Health checks, websocket upgrades and HMAC webhooks are exempt.
 app.use('/api', createApiRateLimiter());
-app.use(express.json({
+app.use(bypassForDot(express.json({
     limit: '1mb',
     verify: (req, _res, buf) => {
         (req as Request).rawBody = buf.toString('utf8');
     }
-}));
-app.use(express.urlencoded({ extended: true, limit: '1mb' }));
+})));
+app.use(bypassForDot(express.urlencoded({ extended: true, limit: '1mb' })));
+
+// Conector dot: después de `trust proxy` (los limitadores por IP de /authorize
+// usan la IP real) y antes de las rutas /api. Solo atiende sus rutas.
+if (dotEnabled) {
+    // Carga diferida: con el conector apagado no se carga ni su código.
+    const dot = require('./dot-connector') as typeof import('./dot-connector');
+    const { loadDotConfig } = require('./dot-connector/config') as typeof import('./dot-connector/config');
+    dotConnector = dot.createDotConnector(loadDotConfig(process.env));
+    app.use(dotConnector.router);
+}
 
 // CSRF protection (double-submit cookie) — skips API-key requests
 app.use('/api', csrfProtection);
