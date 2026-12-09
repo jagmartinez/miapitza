@@ -8,11 +8,11 @@ import type {
 } from '@modelcontextprotocol/sdk/shared/auth.js';
 import type { DotClientsStore } from './clients';
 import { startAuthorization, type ConsentDeps } from './consent';
+import * as tokens from './tokens';
 
 /**
- * Proveedor OAuth del conector dot para `mcpAuthRouter`. Esta fase solo
- * implementa `authorize`; canje, refresh, verificación y revocación llegan
- * después y, mientras tanto, fallan cerrados.
+ * Proveedor OAuth del conector dot para `mcpAuthRouter`: `authorize` muestra
+ * el consentimiento y el resto delega en `tokens.ts`.
  */
 export class DotOAuthProvider implements OAuthServerProvider {
     readonly clientsStore: DotClientsStore;
@@ -28,34 +28,35 @@ export class DotOAuthProvider implements OAuthServerProvider {
         return startAuthorization(client, params, res, this.consentDeps);
     }
 
-    async challengeForAuthorizationCode(_client: OAuthClientInformationFull, _code: string): Promise<string> {
-        throw new Error('no implementado');
+    challengeForAuthorizationCode(client: OAuthClientInformationFull, code: string): Promise<string> {
+        return tokens.challengeForAuthorizationCode(this.consentDeps, client, code);
     }
 
-    async exchangeAuthorizationCode(
-        _client: OAuthClientInformationFull,
-        _code: string,
+    /** El verifier lo comprueba el SDK antes de llamar aquí (PKCE local). */
+    exchangeAuthorizationCode(
+        client: OAuthClientInformationFull,
+        code: string,
         _codeVerifier?: string,
-        _redirectUri?: string,
-        _resource?: URL,
+        redirectUri?: string,
+        resource?: URL,
     ): Promise<OAuthTokens> {
-        throw new Error('no implementado');
+        return tokens.exchangeAuthorizationCode(this.consentDeps, client, code, redirectUri, resource);
     }
 
-    async exchangeRefreshToken(
-        _client: OAuthClientInformationFull,
-        _refreshToken: string,
-        _scopes?: string[],
-        _resource?: URL,
+    exchangeRefreshToken(
+        client: OAuthClientInformationFull,
+        refreshToken: string,
+        scopes?: string[],
+        resource?: URL,
     ): Promise<OAuthTokens> {
-        throw new Error('no implementado');
+        return tokens.exchangeRefreshToken(this.consentDeps, client, refreshToken, scopes, resource);
     }
 
-    async verifyAccessToken(_token: string): Promise<AuthInfo> {
-        throw new Error('no implementado');
+    verifyAccessToken(token: string): Promise<AuthInfo> {
+        return tokens.verifyAccessToken(this.consentDeps, token);
     }
 
-    async revokeToken(_client: OAuthClientInformationFull, _request: OAuthTokenRevocationRequest): Promise<void> {
-        throw new Error('no implementado');
+    revokeToken(client: OAuthClientInformationFull, request: OAuthTokenRevocationRequest): Promise<void> {
+        return tokens.revokeToken(this.consentDeps, client, request.token);
     }
 }

@@ -1,0 +1,603 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import crypto from 'node:crypto';
+import bcrypt from 'bcryptjs';
+import request from 'supertest';
+import type { Express } from 'express';
+import prisma from '../../../utils/prisma';
+import { loadDotConfig } from '../../../dot-connector/config';
+import { newOpaqueToken, sha256Hex } from '../../../dot-connector/crypto';
+import { createCode, createPreAuth, findToken, purgeExpired, revokeGrantsOfCompany, upsertClient } from '../../../dot-connector/repo';
+import { REDIRECT, makeTestApp, type TestApp } from './test-app';
+
+const RUN = `${Date.now()}_${process.pid}`;
+const CLIENT = `dot-tokens-${RUN}`;
+const OTHER_CLIENT = `dot-tokens-otro-${RUN}`;
+const RESOURCE = 'https://dot.test/mcp';
+const PW = 'Clave-Correcta-123';
+const SEC = 1000;
+
+let pwHash = '';
+let seq = 0;
+const companies: number[] = [];
+
+// Reloj inyectado y mutable.
+let nowMs = Date.now();
+const clock = () => new Date(nowMs);
+const advance = (ms: number) => { nowMs += ms; };
+
+interface Seeded { userId: number; companyId: number; username: string }
+
+async function seedUser(opts: { role?: string } = {}): Promise<Seeded> {
+    seq += 1;
+    const tag = `${RUN}_${seq}`;
+    const company = await prisma.company.create({ data: { name: `DOT_TOKENS_${tag}`, active: true } });
+    companies.push(company.id);
+    const role = await prisma.role.create({ data: { name: opts.role ?? 'ADMIN', companyId: company.id } });
+    const username = `dot_tokens_${tag}`;
+    const user = await prisma.user.create({
+        data: {
+            name: `Dot ${tag}`,
+            email: `${username}@example.test`,
+            username,
+            password: pwHash,
+            roleId: role.id,
+            companyId: company.id,
+            status: 'ACTIVE',
+            mustChangePassword: false,
+            passwordChangedAt: new Date(),
+        },
+    });
+    return { userId: user.id, companyId: company.id, username };
+}
+
+function pkce() {
+    const verifier = crypto.randomBytes(32).toString('base64url');
+    const challenge = crypto.createHash('sha256').update(verifier).digest('base64url');
+    return { verifier, challenge };
+}
+
+async function newCode(s: Seeded, opts: { replaceExisting?: boolean; clientId?: string } = {}) {
+    const code = newOpaqueToken();
+    const { verifier, challenge } = pkce();
+    const row = await createCode({
+        codeHash: sha256Hex(code),
+        clientId: opts.clientId ?? CLIENT,
+        userId: s.userId,
+        companyId: s.companyId,
+        scopes: ['dot:read'],
+        codeChallenge: challenge,
+        redirectUri: REDIRECT,
+        resource: RESOURCE,
+        replaceExisting: opts.replaceExisting ?? false,
+    }, clock());
+    return { code, verifier, familyId: row.familyId };
+}
+
+function exchange(app: Express, code: string, verifier: string, over: Record<string, string | undefined> = {}) {
+    const all: Record<string, string | undefined> = {
+        grant_type: 'authorization_code',
+        client_id: CLIENT,
+        code,
+        code_verifier: verifier,
+        redirect_uri: REDIRECT,
+        resource: RESOURCE,
+        ...over,
+    };
+    const form: Record<string, string> = {};
+    for (const [k, v] of Object.entries(all)) if (v !== undefined) form[k] = v;
+    return request(app).post('/token').type('form').send(form);
+}
+
+function refresh(app: Express, refreshToken: string, over: Record<string, string | undefined> = {}) {
+    const all: Record<string, string | undefined> = {
+        grant_type: 'refresh_token',
+        client_id: CLIENT,
+        refresh_token: refreshToken,
+        resource: RESOURCE,
+        ...over,
+    };
+    const form: Record<string, string> = {};
+    for (const [k, v] of Object.entries(all)) if (v !== undefined) form[k] = v;
+    return request(app).post('/token').type('form').send(form);
+}
+
+interface Connected { access: string; refresh: string; familyId: string; body: Record<string, unknown> }
+
+async function connect(app: Express, s: Seeded, opts: { replaceExisting?: boolean } = {}): Promise<Connected> {
+    const c = await newCode(s, opts);
+    const res = await exchange(app, c.code, c.verifier);
+    expect(res.status).toBe(200);
+    return { access: res.body.access_token, refresh: res.body.refresh_token, familyId: c.familyId, body: res.body };
+}
+
+const grantOf = (familyId: string) => prisma.oAuthGrant.findUnique({ where: { familyId } });
+const auditsOf = (s: Seeded, action: string) =>
+    prisma.auditLog.findMany({ where: { companyId: s.companyId, action }, orderBy: { id: 'asc' } });
+
+let t: TestApp;
+
+beforeAll(async () => {
+    pwHash = await bcrypt.hash(PW, 4);
+    for (const clientId of [CLIENT, OTHER_CLIENT]) {
+        await upsertClient({ clientId, kind: 'DCR', redirectUris: [REDIRECT] }, new Date());
+    }
+});
+
+beforeEach(() => {
+    jest.spyOn(console, 'log').mockImplementation(() => undefined);
+    nowMs = Date.now();
+    t = makeTestApp({ now: clock });
+});
+
+afterAll(async () => {
+    if (companies.length > 0) {
+        await prisma.oAuthToken.deleteMany({ where: { companyId: { in: companies } } });
+        await prisma.oAuthAuthorizationCode.deleteMany({ where: { companyId: { in: companies } } });
+        await prisma.oAuthGrant.deleteMany({ where: { companyId: { in: companies } } });
+        await prisma.oAuthPreAuthorization.deleteMany({ where: { companyId: { in: companies } } });
+        await prisma.loginAttempt.deleteMany({ where: { user: { companyId: { in: companies } } } });
+        await prisma.auditLog.deleteMany({ where: { companyId: { in: companies } } });
+        await prisma.user.deleteMany({ where: { companyId: { in: companies } } });
+        await prisma.role.deleteMany({ where: { companyId: { in: companies } } });
+        await prisma.company.deleteMany({ where: { id: { in: companies } } });
+    }
+    await prisma.oAuthAuthorizationRequest.deleteMany({ where: { clientId: { in: [CLIENT, OTHER_CLIENT] } } });
+    await prisma.oAuthClient.deleteMany({ where: { clientId: { in: [CLIENT, OTHER_CLIENT] } } });
+});
+
+// ------------------------------------------------------------------ Canje
+
+describe('canje de código (authorization_code)', () => {
+    it('verifier PKCE incorrecto → 400 invalid_grant', async () => {
+        const s = await seedUser();
+        const c = await newCode(s);
+        const res = await exchange(t.app, c.code, pkce().verifier);
+        expect(res.status).toBe(400);
+        expect(res.body.error).toBe('invalid_grant');
+        expect(await grantOf(c.familyId)).toBeNull();
+    });
+
+    it('respuesta: Bearer, expires_in 3600, scope dot:read; tokens guardados solo como hash', async () => {
+        const s = await seedUser();
+        const c = await newCode(s);
+        const res = await exchange(t.app, c.code, c.verifier);
+        expect(res.status).toBe(200);
+        expect(res.headers['cache-control']).toBe('no-store');
+        expect(res.body).toEqual({
+            access_token: expect.any(String),
+            refresh_token: expect.any(String),
+            token_type: 'Bearer',
+            expires_in: 3600,
+            scope: 'dot:read',
+        });
+        expect(res.body.access_token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+        const rows = await prisma.oAuthToken.findMany({ where: { familyId: c.familyId } });
+        expect(rows.map(r => r.type).sort()).toEqual(['ACCESS', 'REFRESH']);
+        const hashes = rows.map(r => r.tokenHash);
+        expect(hashes).toContain(sha256Hex(res.body.access_token));
+        expect(hashes).toContain(sha256Hex(res.body.refresh_token));
+        expect(hashes).not.toContain(res.body.access_token);
+        const grant = await grantOf(c.familyId);
+        expect(grant?.clientId).toBe(CLIENT);
+        expect(grant?.resource).toBe(RESOURCE);
+        expect(grant?.revokedAt).toBeNull();
+    });
+
+    it('segundo canje del mismo código → invalid_grant y el access del primero deja de valer', async () => {
+        const s = await seedUser();
+        const c = await newCode(s);
+        const first = await exchange(t.app, c.code, c.verifier);
+        expect(first.status).toBe(200);
+        await expect(t.provider.verifyAccessToken(first.body.access_token)).resolves.toBeDefined();
+        const second = await exchange(t.app, c.code, c.verifier);
+        expect(second.status).toBe(400);
+        expect(second.body.error).toBe('invalid_grant');
+        expect((await grantOf(c.familyId))?.revokedReason).toBe('REUSO');
+        await expect(t.provider.verifyAccessToken(first.body.access_token)).rejects.toThrow();
+    });
+
+    it('dos canjes simultáneos del mismo código → uno ok y la familia termina revocada', async () => {
+        const s = await seedUser();
+        const c = await newCode(s);
+        const results = await Promise.all([
+            exchange(t.app, c.code, c.verifier),
+            exchange(t.app, c.code, c.verifier),
+        ]);
+        const statuses = results.map(r => r.status).sort();
+        expect(statuses).toEqual([200, 400]);
+        expect(results.find(r => r.status === 400)?.body.error).toBe('invalid_grant');
+        const grant = await grantOf(c.familyId);
+        expect(grant?.revokedReason).toBe('REUSO');
+        expect(grant?.revokedAt).not.toBeNull();
+    });
+
+    it('sin redirect_uri u otra → invalid_grant', async () => {
+        const s = await seedUser();
+        const c = await newCode(s);
+        const none = await exchange(t.app, c.code, c.verifier, { redirect_uri: undefined });
+        expect(none.status).toBe(400);
+        expect(none.body.error).toBe('invalid_grant');
+        const other = await exchange(t.app, c.code, c.verifier, { redirect_uri: 'https://chatgpt.com/otro/cb' });
+        expect(other.status).toBe(400);
+        expect(other.body.error).toBe('invalid_grant');
+        expect(await grantOf(c.familyId)).toBeNull();
+    });
+
+    it('resource ajeno → invalid_grant', async () => {
+        const s = await seedUser();
+        const c = await newCode(s);
+        const res = await exchange(t.app, c.code, c.verifier, { resource: 'https://otro.test/mcp' });
+        expect(res.status).toBe(400);
+        expect(res.body.error).toBe('invalid_grant');
+        expect(await grantOf(c.familyId)).toBeNull();
+    });
+
+    it('sin resource usa el del código', async () => {
+        const s = await seedUser();
+        const c = await newCode(s);
+        const res = await exchange(t.app, c.code, c.verifier, { resource: undefined });
+        expect(res.status).toBe(200);
+        const info = await t.provider.verifyAccessToken(res.body.access_token);
+        expect(info.resource?.href).toBe(RESOURCE);
+    });
+
+    it('código de 61 s → invalid_grant', async () => {
+        const s = await seedUser();
+        const c = await newCode(s);
+        advance(61 * SEC);
+        const res = await exchange(t.app, c.code, c.verifier);
+        expect(res.status).toBe(400);
+        expect(res.body.error).toBe('invalid_grant');
+        expect(await grantOf(c.familyId)).toBeNull();
+    });
+
+    it('otro client_id → invalid_grant', async () => {
+        const s = await seedUser();
+        const c = await newCode(s);
+        const res = await exchange(t.app, c.code, c.verifier, { client_id: OTHER_CLIENT });
+        expect(res.status).toBe(400);
+        expect(res.body.error).toBe('invalid_grant');
+        expect(await grantOf(c.familyId)).toBeNull();
+    });
+
+    it('usuario ya no elegible al canjear → invalid_grant sin familia', async () => {
+        const s = await seedUser();
+        const c = await newCode(s);
+        await prisma.user.update({ where: { id: s.userId }, data: { status: 'INACTIVE' } });
+        const res = await exchange(t.app, c.code, c.verifier);
+        expect(res.status).toBe(400);
+        expect(res.body.error).toBe('invalid_grant');
+        expect(await grantOf(c.familyId)).toBeNull();
+    });
+
+    it('canje con replaceExisting revoca la familia anterior (REEMPLAZADA) y audita DOT_CONNECTED', async () => {
+        const s = await seedUser();
+        const first = await connect(t.app, s);
+        const second = await connect(t.app, s, { replaceExisting: true });
+        expect((await grantOf(first.familyId))?.revokedReason).toBe('REEMPLAZADA');
+        expect((await grantOf(second.familyId))?.revokedAt).toBeNull();
+        const audits = await auditsOf(s, 'DOT_CONNECTED');
+        expect(audits).toHaveLength(2);
+        const last = audits[1];
+        expect(last.userId).toBe(s.userId);
+        expect(last.entityType).toBe('OAuthGrant');
+        expect(last.entityId).toBe((await grantOf(second.familyId))?.id);
+        expect(last.details).toEqual({
+            via: 'dot',
+            clientId: CLIENT,
+            familyId: second.familyId,
+            reemplazadas: [first.familyId],
+        });
+    });
+
+    it('sin replaceExisting y con otra familia activa → invalid_grant y el código queda consumido', async () => {
+        const s = await seedUser();
+        const first = await connect(t.app, s);
+        const c = await newCode(s);
+        const res = await exchange(t.app, c.code, c.verifier);
+        expect(res.status).toBe(400);
+        expect(res.body.error).toBe('invalid_grant');
+        expect(await grantOf(c.familyId)).toBeNull();
+        expect((await grantOf(first.familyId))?.revokedAt).toBeNull();
+        const code = await prisma.oAuthAuthorizationCode.findUnique({ where: { codeHash: sha256Hex(c.code) } });
+        expect(code?.usedAt).not.toBeNull();
+    });
+
+    it('código pendiente tras revocar toda la empresa → invalid_grant sin familia', async () => {
+        const s = await seedUser();
+        const c = await newCode(s);
+        await revokeGrantsOfCompany(s.companyId, 'MANUAL', clock());
+        const res = await exchange(t.app, c.code, c.verifier);
+        expect(res.status).toBe(400);
+        expect(res.body.error).toBe('invalid_grant');
+        expect(await grantOf(c.familyId)).toBeNull();
+    });
+
+    it('flujo completo: consentimiento → código → token', async () => {
+        const s = await seedUser();
+        await createPreAuth({ userId: s.userId, companyId: s.companyId }, new Date(nowMs - SEC));
+        const { verifier, challenge } = pkce();
+        const page = await request(t.app).get('/authorize').query({
+            response_type: 'code',
+            client_id: CLIENT,
+            redirect_uri: REDIRECT,
+            code_challenge: challenge,
+            code_challenge_method: 'S256',
+            state: 'st1',
+            resource: RESOURCE,
+        });
+        expect(page.status).toBe(200);
+        const req = /name="req" value="([^"]+)"/.exec(page.text)?.[1] ?? '';
+        const csrf = /name="csrf" value="([^"]+)"/.exec(page.text)?.[1] ?? '';
+        const consent = await request(t.app).post('/authorize/consent').type('form')
+            .set('Origin', 'https://dot.test')
+            .send({ req, csrf, usuario: s.username, password: PW, codigo: '' });
+        expect(consent.status).toBe(302);
+        const code = new URL(consent.headers.location).searchParams.get('code') ?? '';
+        const res = await exchange(t.app, code, verifier);
+        expect(res.status).toBe(200);
+        const info = await t.provider.verifyAccessToken(res.body.access_token);
+        expect(info.clientId).toBe(CLIENT);
+        expect((info.extra as { ctx: { userId: number } }).ctx.userId).toBe(s.userId);
+    });
+});
+
+// ---------------------------------------------------------------- Refresh
+
+describe('refresh', () => {
+    it('refresh rota; reúso inmediato devuelve el mismo par', async () => {
+        const s = await seedUser();
+        const conn = await connect(t.app, s);
+        const r1 = await refresh(t.app, conn.refresh);
+        expect(r1.status).toBe(200);
+        expect(r1.body.token_type).toBe('Bearer');
+        expect(r1.body.scope).toBe('dot:read');
+        expect(r1.body.refresh_token).not.toBe(conn.refresh);
+        expect(r1.body.access_token).not.toBe(conn.access);
+        advance(5 * SEC);
+        const r2 = await refresh(t.app, conn.refresh);
+        expect(r2.status).toBe(200);
+        expect(r2.body.access_token).toBe(r1.body.access_token);
+        expect(r2.body.refresh_token).toBe(r1.body.refresh_token);
+        expect(r2.body.expires_in).toBe(3595);
+        expect((await grantOf(conn.familyId))?.revokedAt).toBeNull();
+        // La gracia se guarda cifrada, nunca en claro.
+        const old = await findToken(sha256Hex(conn.refresh));
+        expect(old?.graceEnc).toMatch(/^v1\./);
+        expect(old?.graceEnc).not.toContain(r1.body.refresh_token);
+        await expect(t.provider.verifyAccessToken(r1.body.access_token)).resolves.toBeDefined();
+    });
+
+    it('refresh con scope= vacío conserva [dot:read]', async () => {
+        const s = await seedUser();
+        const conn = await connect(t.app, s);
+        const res = await refresh(t.app, conn.refresh, { scope: '' });
+        expect(res.status).toBe(200);
+        expect(res.body.scope).toBe('dot:read');
+        const info = await t.provider.verifyAccessToken(res.body.access_token);
+        expect(info.scopes).toEqual(['dot:read']);
+    });
+
+    it('pedir dot:hr.decide → invalid_scope', async () => {
+        const s = await seedUser();
+        const conn = await connect(t.app, s);
+        const res = await refresh(t.app, conn.refresh, { scope: 'dot:read dot:hr.decide' });
+        expect(res.status).toBe(400);
+        expect(res.body.error).toBe('invalid_scope');
+        const old = await findToken(sha256Hex(conn.refresh));
+        expect(old?.usedAt).toBeNull();
+    });
+
+    it('reúso pasada la gracia (61 s con DOT_REFRESH_GRACE_SECONDS=60) revoca la familia con REUSO', async () => {
+        const { refreshGraceMs } = loadDotConfig({
+            PUBLIC_BASE_URL: 'https://dot.test',
+            DOT_CONNECTOR_ENC_KEY: Buffer.alloc(32, 7).toString('base64'),
+            DOT_REFRESH_GRACE_SECONDS: '60',
+        });
+        expect(refreshGraceMs).toBe(60_000);
+        const app = makeTestApp({ now: clock, cfg: { refreshGraceMs } });
+        const s = await seedUser();
+        const conn = await connect(app.app, s);
+        const r1 = await refresh(app.app, conn.refresh);
+        expect(r1.status).toBe(200);
+        advance(61 * SEC);
+        const r2 = await refresh(app.app, conn.refresh);
+        expect(r2.status).toBe(400);
+        expect(r2.body.error).toBe('invalid_grant');
+        expect((await grantOf(conn.familyId))?.revokedReason).toBe('REUSO');
+        await expect(app.provider.verifyAccessToken(r1.body.access_token)).rejects.toThrow();
+        const next = await refresh(app.app, r1.body.refresh_token);
+        expect(next.status).toBe(400);
+    });
+
+    it('la gracia es configurable: 10 s → reúso a los 11 s revoca', async () => {
+        const app = makeTestApp({ now: clock, cfg: { refreshGraceMs: 10_000 } });
+        const s = await seedUser();
+        const conn = await connect(app.app, s);
+        expect((await refresh(app.app, conn.refresh)).status).toBe(200);
+        advance(11 * SEC);
+        const res = await refresh(app.app, conn.refresh);
+        expect(res.body.error).toBe('invalid_grant');
+        expect((await grantOf(conn.familyId))?.revokedReason).toBe('REUSO');
+    });
+
+    it('reúso en gracia por otro cliente revoca', async () => {
+        const s = await seedUser();
+        const conn = await connect(t.app, s);
+        expect((await refresh(t.app, conn.refresh)).status).toBe(200);
+        const res = await refresh(t.app, conn.refresh, { client_id: OTHER_CLIENT });
+        expect(res.status).toBe(400);
+        expect(res.body.error).toBe('invalid_grant');
+        expect((await grantOf(conn.familyId))?.revokedReason).toBe('REUSO');
+    });
+
+    it('refresh sin usar por otro cliente revoca', async () => {
+        const s = await seedUser();
+        const conn = await connect(t.app, s);
+        const res = await refresh(t.app, conn.refresh, { client_id: OTHER_CLIENT });
+        expect(res.body.error).toBe('invalid_grant');
+        expect((await grantOf(conn.familyId))?.revokedReason).toBe('REUSO');
+    });
+
+    it('resource ajeno en refresh → invalid_grant', async () => {
+        const s = await seedUser();
+        const conn = await connect(t.app, s);
+        const res = await refresh(t.app, conn.refresh, { resource: 'https://otro.test/mcp' });
+        expect(res.status).toBe(400);
+        expect(res.body.error).toBe('invalid_grant');
+        expect((await findToken(sha256Hex(conn.refresh)))?.usedAt).toBeNull();
+    });
+
+    it('un access token no sirve como refresh', async () => {
+        const s = await seedUser();
+        const conn = await connect(t.app, s);
+        const res = await refresh(t.app, conn.access);
+        expect(res.body.error).toBe('invalid_grant');
+    });
+
+    it('grant revocado → invalid_grant', async () => {
+        const s = await seedUser();
+        const conn = await connect(t.app, s);
+        await prisma.oAuthGrant.update({ where: { familyId: conn.familyId }, data: { revokedAt: new Date(), revokedReason: 'MANUAL' } });
+        const res = await refresh(t.app, conn.refresh);
+        expect(res.body.error).toBe('invalid_grant');
+    });
+
+    it('refresh tras cambio de contraseña → invalid_grant y grant SEGURIDAD', async () => {
+        const s = await seedUser();
+        const conn = await connect(t.app, s);
+        await prisma.user.update({ where: { id: s.userId }, data: { password: await bcrypt.hash('Otra-Clave-456', 4) } });
+        const res = await refresh(t.app, conn.refresh);
+        expect(res.status).toBe(400);
+        expect(res.body.error).toBe('invalid_grant');
+        expect((await grantOf(conn.familyId))?.revokedReason).toBe('SEGURIDAD');
+        const revoked = await auditsOf(s, 'DOT_REVOKED');
+        expect(revoked).toHaveLength(1);
+        expect(revoked[0].userId).toBe(s.userId);
+        expect(revoked[0].details).toMatchObject({ via: 'dot', motivo: 'SEGURIDAD', familyId: conn.familyId });
+    });
+
+    it('graceEnc queda en NULL después de purgeExpired pasada la gracia', async () => {
+        const s = await seedUser();
+        const conn = await connect(t.app, s);
+        expect((await refresh(t.app, conn.refresh)).status).toBe(200);
+        const hash = sha256Hex(conn.refresh);
+        await purgeExpired(new Date(nowMs + 30 * SEC), t.cfg.refreshGraceMs);
+        expect((await findToken(hash))?.graceEnc).not.toBeNull();
+        await purgeExpired(new Date(nowMs + 61 * SEC), t.cfg.refreshGraceMs);
+        expect((await findToken(hash))?.graceEnc).toBeNull();
+    });
+
+    it('dos refresh simultáneos reciben el mismo par y la familia sigue viva', async () => {
+        const s = await seedUser();
+        const conn = await connect(t.app, s);
+        const [a, b] = await Promise.all([refresh(t.app, conn.refresh), refresh(t.app, conn.refresh)]);
+        expect(a.status).toBe(200);
+        expect(b.status).toBe(200);
+        expect(a.body.access_token).toBe(b.body.access_token);
+        expect(a.body.refresh_token).toBe(b.body.refresh_token);
+        expect((await grantOf(conn.familyId))?.revokedAt).toBeNull();
+        const rows = await prisma.oAuthToken.findMany({ where: { familyId: conn.familyId } });
+        expect(rows).toHaveLength(4);
+    });
+});
+
+// ------------------------------------------------------- verifyAccessToken
+
+describe('verifyAccessToken', () => {
+    it('vencido o grant revocado → lanza', async () => {
+        const s = await seedUser();
+        const conn = await connect(t.app, s);
+        advance(3601 * SEC);
+        await expect(t.provider.verifyAccessToken(conn.access)).rejects.toThrow();
+        nowMs -= 3601 * SEC;
+        await expect(t.provider.verifyAccessToken(conn.access)).resolves.toBeDefined();
+        await prisma.oAuthGrant.update({ where: { familyId: conn.familyId }, data: { revokedAt: new Date(), revokedReason: 'MANUAL' } });
+        await expect(t.provider.verifyAccessToken(conn.access)).rejects.toThrow();
+        await expect(t.provider.verifyAccessToken(conn.refresh)).rejects.toThrow();
+        await expect(t.provider.verifyAccessToken('no-existe')).rejects.toThrow();
+    });
+
+    it('usuario INACTIVE → lanza y SEGURIDAD', async () => {
+        const s = await seedUser();
+        const conn = await connect(t.app, s);
+        await prisma.user.update({ where: { id: s.userId }, data: { status: 'INACTIVE' } });
+        await expect(t.provider.verifyAccessToken(conn.access)).rejects.toThrow('Token revocado');
+        expect((await grantOf(conn.familyId))?.revokedReason).toBe('SEGURIDAD');
+        expect(await auditsOf(s, 'DOT_REVOKED')).toHaveLength(1);
+    });
+
+    it('authStamp distinto → SEGURIDAD', async () => {
+        const s = await seedUser();
+        const conn = await connect(t.app, s);
+        await prisma.oAuthGrant.update({ where: { familyId: conn.familyId }, data: { authStamp: 'f'.repeat(64) } });
+        await expect(t.provider.verifyAccessToken(conn.access)).rejects.toThrow('Token revocado');
+        expect((await grantOf(conn.familyId))?.revokedReason).toBe('SEGURIDAD');
+    });
+
+    it('ya no company-wide → SEGURIDAD', async () => {
+        const s = await seedUser();
+        const conn = await connect(t.app, s);
+        const cajero = await prisma.role.create({ data: { name: 'CAJERO', companyId: s.companyId } });
+        await prisma.user.update({ where: { id: s.userId }, data: { roleId: cajero.id } });
+        await expect(t.provider.verifyAccessToken(conn.access)).rejects.toThrow('Token revocado');
+        expect((await grantOf(conn.familyId))?.revokedReason).toBe('SEGURIDAD');
+    });
+
+    it('correcto → expiresAt numérico en segundos, resource.href === RESOURCE, extra.familyId', async () => {
+        const s = await seedUser();
+        const issuedAt = nowMs;
+        const conn = await connect(t.app, s);
+        const info = await t.provider.verifyAccessToken(conn.access);
+        expect(info.token).toBe(conn.access);
+        expect(info.clientId).toBe(CLIENT);
+        expect(info.scopes).toEqual(['dot:read']);
+        expect(info.expiresAt).toBe(Math.floor((issuedAt + 3600 * SEC) / 1000));
+        expect(info.resource?.href).toBe(RESOURCE);
+        const extra = info.extra as { familyId: string; clientId: string; scopes: string[]; ctx: { companyId: number } };
+        expect(extra.familyId).toBe(conn.familyId);
+        expect(extra.clientId).toBe(CLIENT);
+        expect(extra.scopes).toEqual(['dot:read']);
+        expect(extra.ctx.companyId).toBe(s.companyId);
+        expect((await grantOf(conn.familyId))?.lastUsedAt?.getTime()).toBe(issuedAt);
+    });
+});
+
+// ---------------------------------------------------------------- Revocar
+
+describe('revokeToken', () => {
+    it('revokeToken de otro cliente no revoca; del mismo revoca (MANUAL)', async () => {
+        const s = await seedUser();
+        const conn = await connect(t.app, s);
+        const foreign = await request(t.app).post('/revoke').type('form').send({ client_id: OTHER_CLIENT, token: conn.refresh });
+        expect(foreign.status).toBe(200);
+        expect((await grantOf(conn.familyId))?.revokedAt).toBeNull();
+        const own = await request(t.app).post('/revoke').type('form').send({ client_id: CLIENT, token: conn.access });
+        expect(own.status).toBe(200);
+        expect((await grantOf(conn.familyId))?.revokedReason).toBe('MANUAL');
+        await expect(t.provider.verifyAccessToken(conn.access)).rejects.toThrow();
+        expect((await refresh(t.app, conn.refresh)).body.error).toBe('invalid_grant');
+    });
+
+    it('token desconocido → éxito', async () => {
+        const res = await request(t.app).post('/revoke').type('form').send({ client_id: CLIENT, token: 'no-existe' });
+        expect(res.status).toBe(200);
+    });
+});
+
+// ----------------------------------------------------------------- Logs
+
+describe('logs', () => {
+    it('ningún log contiene códigos, verifiers ni tokens', async () => {
+        const s = await seedUser();
+        const c = await newCode(s);
+        const ex = await exchange(t.app, c.code, c.verifier);
+        const r1 = await refresh(t.app, ex.body.refresh_token);
+        await refresh(t.app, ex.body.refresh_token);
+        await exchange(t.app, c.code, c.verifier);
+        const secrets = [c.code, c.verifier, ex.body.access_token, ex.body.refresh_token, r1.body.access_token, r1.body.refresh_token];
+        const logged = (console.log as jest.Mock).mock.calls.map(args => args.map(String).join(' ')).join('\n');
+        expect(logged.length).toBeGreaterThan(0);
+        for (const secret of secrets) expect(logged).not.toContain(secret);
+    });
+});
