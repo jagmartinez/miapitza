@@ -19,3 +19,10 @@ Resultados (completar en la prueba real):
 - Puerto persiste tras recargar: __
 - Puerto persiste tras reiniciar Chrome: __
 - Impresora apagada: __ (error: __ , tiempo: __ s)
+
+## Fase 0 — autotest de la impresora (2026-12-09)
+- Nombre Bluetooth: DP80UBT-02 (PIN 0000), Bluetooth 5.0 Dual Mode (SPP clásico disponible).
+- Modo de comandos EPSON ESC/POS, firmware 2.60N35, cortador sí, beeper sí.
+- 48 caracteres por línea (48/64), ancho de impresión 72 mm, densidad 5/8.
+- Página de códigos por defecto: Page2 (= PC850 en tabla Epson) → coincide con el valor por defecto CP850 de la app/web.
+- Pendiente: prueba desde la app (tildes/ñ, corte, impresora apagada, persistencia del emparejamiento).
