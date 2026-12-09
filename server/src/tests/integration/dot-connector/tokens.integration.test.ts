@@ -9,6 +9,7 @@ import { loadDotConfig } from '../../../dot-connector/config';
 import { newOpaqueToken, sha256Hex } from '../../../dot-connector/crypto';
 import { createCode, createPreAuth, findToken, purgeExpired, revokeGrantsOfCompany, rotateRefresh, upsertClient } from '../../../dot-connector/repo';
 import { revokeDotGrantsForUser } from '../../../dot-connector/revocation';
+import { AuditLogService } from '../../../services/audit-log.service';
 import { REDIRECT, makeTestApp, type TestApp } from './test-app';
 
 const RUN = `${Date.now()}_${process.pid}`;
@@ -290,6 +291,20 @@ describe('canje de código (authorization_code)', () => {
             familyId: second.familyId,
             reemplazadas: [first.familyId],
         });
+    });
+
+    it('la auditoría DOT_CONNECTED falla tras confirmar el canje → igual 200 con tokens válidos y queda en el log', async () => {
+        const s = await seedUser();
+        const logs: string[] = [];
+        jest.spyOn(console, 'log').mockImplementation((line: unknown) => { logs.push(String(line)); });
+        jest.spyOn(AuditLogService, 'log').mockRejectedValue(new Error('auditoria caida'));
+        const c = await newCode(s);
+        const res = await exchange(t.app, c.code, c.verifier);
+        expect(res.status).toBe(200);
+        expect(typeof res.body.access_token).toBe('string');
+        expect((await grantOf(c.familyId))?.revokedAt).toBeNull();
+        await expect(t.provider.verifyAccessToken(res.body.access_token)).resolves.toBeTruthy();
+        expect(logs.some(l => l.includes('auditoria_no_guardada') && l.includes('DOT_CONNECTED'))).toBe(true);
     });
 
     it('sin replaceExisting y con otra familia activa → invalid_grant y el código queda consumido', async () => {

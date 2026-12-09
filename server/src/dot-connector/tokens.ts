@@ -206,16 +206,22 @@ export async function exchangeAuthorizationCode(
             throw rejectGrant(grantType, 'codigo_invalido', clientId, INVALID_CODE);
     }
 
-    const grant = await findGrant(row.familyId);
-    if (grant) {
-        await AuditLogService.log({
-            companyId: grant.companyId,
-            userId: grant.userId,
-            entityType: 'OAuthGrant',
-            entityId: grant.id,
-            action: 'DOT_CONNECTED',
-            details: { via: 'dot', clientId, familyId: grant.familyId, reemplazadas: result.revokedFamilyIds },
-        });
+    // La familia ya está confirmada: si la auditoría falla, se registra en el log
+    // y la respuesta de tokens no cambia (un 500 aquí dejaría una familia sin tokens entregados).
+    try {
+        const grant = await findGrant(row.familyId);
+        if (grant) {
+            await AuditLogService.log({
+                companyId: grant.companyId,
+                userId: grant.userId,
+                entityType: 'OAuthGrant',
+                entityId: grant.id,
+                action: 'DOT_CONNECTED',
+                details: { via: 'dot', clientId, familyId: grant.familyId, reemplazadas: result.revokedFamilyIds },
+            });
+        }
+    } catch (error) {
+        logDot('auditoria_no_guardada', { accion: 'DOT_CONNECTED', familyId: row.familyId, error: errorText(error) });
     }
     logDot('token_ok', {
         grant_type: grantType,
