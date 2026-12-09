@@ -85,16 +85,7 @@ export class CashArqueoService {
     }
 
     private static classifyDifference(difference: number, tolerance: number) {
-        const absoluteDifference = Math.abs(difference);
-        return {
-            difference,
-            absoluteDifference,
-            status: difference === 0 ? 'CUADRADO' : (difference > 0 ? 'SOBRANTE' : 'FALTANTE'),
-            withinTolerance: absoluteDifference <= tolerance,
-            requiresNote: absoluteDifference > 0 && absoluteDifference <= tolerance,
-            exceedsTolerance: absoluteDifference > tolerance,
-            tolerance
-        };
+        return classifyCashDifference(difference, tolerance);
     }
 
     /**
@@ -533,4 +524,18 @@ export class CashArqueoService {
             }
         };
     }
+}
+
+/** Clasifica la diferencia de un arqueo contra la tolerancia de la sucursal. */
+export function classifyCashDifference(difference: number, tolerance: number) {
+    const absoluteDifference = Math.abs(difference);
+    return {
+        difference,
+        absoluteDifference,
+        status: difference === 0 ? 'CUADRADO' : (difference > 0 ? 'SOBRANTE' : 'FALTANTE'),
+        withinTolerance: absoluteDifference <= tolerance,
+        requiresNote: absoluteDifference > 0 && absoluteDifference <= tolerance,
+        exceedsTolerance: absoluteDifference > tolerance,
+        tolerance
+    };
 }

@@ -1409,6 +1409,11 @@ async function overtimeById(id: number, companyId: number) {
 }
 
 export class OvertimeService {
+    /** Una solicitud de horas extra de la empresa, o `null` si no existe en ella. */
+    static async getById(id: number, companyId: number) {
+        return overtimeById(id, companyId);
+    }
+
     static async list(companyId: number, filters: { date?: string; dateFrom?: string; dateTo?: string; userId?: number; status?: string; page?: number; limit?: number }) {
         const current = page(filters);
         const where: Prisma.OvertimeRequestWhereInput = {
@@ -1802,6 +1807,12 @@ export class LeaveTypeService {
 }
 
 export class LeaveRequestService {
+    /** Una solicitud de permiso de la empresa (con su sucursal), o `null` si no existe en ella. */
+    static async getById(id: number, companyId: number) {
+        const request = await prisma.leaveRequest.findFirst({ where: { id, companyId }, include: leaveRequestInclude });
+        return request ? { ...leaveRequestApi(request), branchId: request.branchId } : null;
+    }
+
     static async list(companyId: number, filters: { dateFrom?: string; dateTo?: string; branchId?: number; userId?: number; status?: string; page?: number; limit?: number }) {
         const current = page(filters);
         const where: Prisma.LeaveRequestWhereInput = {
