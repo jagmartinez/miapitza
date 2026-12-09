@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { dotConfigErrors } from '../dot-connector/config';
 
 const WEAK_JWT_SECRETS = new Set([
     'change-me-in-production',
@@ -161,6 +162,14 @@ export function collectEnvironmentErrors(env: NodeJS.ProcessEnv): string[] {
                 }
             }
         }
+    }
+
+    const dotEnabled = env.DOT_CONNECTOR_ENABLED?.trim();
+    if (dotEnabled && !['true', 'false'].includes(dotEnabled)) {
+        errors.push('DOT_CONNECTOR_ENABLED must be either true or false.');
+    }
+    if (dotEnabled === 'true') {
+        errors.push(...dotConfigErrors(env));
     }
 
     return errors;

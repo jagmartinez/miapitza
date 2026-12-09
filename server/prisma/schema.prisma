@@ -160,6 +160,10 @@ model Company {
   operationalDevices              OperationalDevice[]
   surveyResponses                 SurveyResponse[]
   inventoryCountSheets            InventoryCountSheet[]
+  dotPreAuthorizations            OAuthPreAuthorization[]
+  dotAuthorizationCodes           OAuthAuthorizationCode[]
+  dotGrants                       OAuthGrant[]
+  dotTokens                       OAuthToken[]
 }
 
 enum CostingMethod {
@@ -628,6 +632,10 @@ model User {
   benefitPoliciesActivated          HrBenefitPolicyVersion[]           @relation("HrBenefitPolicyActivator")
   employmentSettlementsCreated      HrEmploymentSettlement[]           @relation("HrEmploymentSettlementCreator")
   employmentSettlements             HrEmploymentSettlement[]           @relation("HrEmploymentSettlementSubject")
+  dotPreAuthorizations              OAuthPreAuthorization[]
+  dotAuthorizationCodes             OAuthAuthorizationCode[]
+  dotGrants                         OAuthGrant[]
+  dotTokens                         OAuthToken[]
 
   // DEFERRED (require data migration / backfill - NOT done in this additive pass):
   //  - email/username are globally @unique; making them tenant-scoped composite
@@ -5507,4 +5515,164 @@ model InventoryCountLine {
   @@index([categoryId])
   @@index([countedById])
   @@index([movementId])
+}
+
+// ---------------------------------------------------------------------------
+// Conector dot (ChatGPT) - servidor OAuth 2.1 propio. Tokens, codigos y
+// solicitudes se guardan solo como SHA-256 (hex); nunca en claro.
+// ---------------------------------------------------------------------------
+
+enum OAuthClientKind {
+  DCR
+  CIMD
+}
+
+enum OAuthTokenType {
+  ACCESS
+  REFRESH
+}
+
+enum DotRevocationReason {
+  SEGURIDAD
+  REUSO
+  REEMPLAZADA
+  MANUAL
+}
+
+enum DotRejectionKind {
+  REDIRECT_URI
+  CLIENTE
+  CIMD_HOST
+}
+
+model OAuthClient {
+  id                Int             @id @default(autoincrement())
+  clientId          String          @unique @db.VarChar(191)
+  kind              OAuthClientKind
+  redirectUris      Json
+  /// Solo para logs; nunca se muestra al usuario.
+  clientName        String?         @db.VarChar(191)
+  metadataFetchedAt DateTime?
+  createdAt         DateTime        @default(now())
+  lastUsedAt        DateTime?
+}
+
+/// Pre-autorizacion de un solo uso creada desde la web de MiaPitza.
+model OAuthPreAuthorization {
+  id        Int       @id @default(autoincrement())
+  userId    Int
+  companyId Int
+  createdAt DateTime  @default(now())
+  expiresAt DateTime
+  usedAt    DateTime?
+
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt])
+  @@index([companyId])
+}
+
+model OAuthAuthorizationRequest {
+  id            Int       @id @default(autoincrement())
+  idHash        String    @unique @db.Char(64)
+  clientId      String    @db.VarChar(191)
+  redirectUri   String    @db.Text
+  scopes        Json
+  codeChallenge String    @db.VarChar(128)
+  resource      String    @db.VarChar(512)
+  state         String?   @db.Text
+  csrfHash      String    @db.Char(64)
+  attempts      Int       @default(0)
+  preAuthId     Int?
+  createdAt     DateTime  @default(now())
+  expiresAt     DateTime
+  usedAt        DateTime?
+
+  @@index([expiresAt])
+}
+
+model OAuthAuthorizationCode {
+  id              Int       @id @default(autoincrement())
+  codeHash        String    @unique @db.Char(64)
+  clientId        String    @db.VarChar(191)
+  userId          Int
+  companyId       Int
+  familyId        String    @db.Char(36)
+  scopes          Json
+  codeChallenge   String    @db.VarChar(128)
+  redirectUri     String    @db.Text
+  resource        String    @db.VarChar(512)
+  replaceExisting Boolean   @default(false)
+  expiresAt       DateTime
+  usedAt          DateTime?
+  createdAt       DateTime  @default(now())
+
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@index([familyId])
+  @@index([userId])
+  @@index([companyId])
+  @@index([expiresAt])
+}
+
+/// Una fila por familia de tokens (una conexion). El estado de la familia vive aqui.
+model OAuthGrant {
+  id            Int                  @id @default(autoincrement())
+  familyId      String               @unique @db.Char(36)
+  clientId      String               @db.VarChar(191)
+  userId        Int
+  companyId     Int
+  scopes        Json
+  resource      String               @db.VarChar(512)
+  authStamp     String               @db.Char(64)
+  revokedAt     DateTime?
+  revokedReason DotRevocationReason?
+  lastUsedAt    DateTime?
+  createdAt     DateTime             @default(now())
+
+  user    User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  company Company      @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  tokens  OAuthToken[]
+
+  @@index([companyId, revokedAt])
+  @@index([userId, revokedAt])
+  @@index([clientId])
+}
+
+model OAuthToken {
+  id        Int            @id @default(autoincrement())
+  tokenHash String         @unique @db.Char(64)
+  type      OAuthTokenType
+  familyId  String         @db.Char(36)
+  clientId  String         @db.VarChar(191)
+  userId    Int
+  companyId Int
+  scopes    Json
+  resource  String         @db.VarChar(512)
+  expiresAt DateTime
+  usedAt    DateTime?
+  /// Par sucesor cifrado (AES-256-GCM) durante la gracia de reuso del refresh; se anula al vencer.
+  graceEnc  String?        @db.Text
+  createdAt DateTime       @default(now())
+
+  grant   OAuthGrant @relation(fields: [familyId], references: [familyId], onDelete: Cascade)
+  user    User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  company Company    @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@index([familyId])
+  @@index([expiresAt])
+  @@index([userId])
+  @@index([companyId])
+}
+
+model DotRejectedAttempt {
+  id        Int              @id @default(autoincrement())
+  kind      DotRejectionKind
+  value     String           @db.VarChar(512)
+  createdAt DateTime         @default(now())
+
+  @@index([createdAt])
+  @@index([kind, value(length: 191), createdAt])
 }
