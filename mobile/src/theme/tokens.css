@@ -1,4 +1,6 @@
 :root {
+    /* Native controls (select pickers, scrollbars) render dark on Android WebView. */
+    color-scheme: dark;
     --bg: #0E0F10;
     --surface: #151618;
     --surface-2: #1C1D20;
@@ -34,4 +36,17 @@ html, body, #root {
     background: var(--bg);
     color: var(--text);
     font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+}
+
+/* Selects: the closed control and the native option list stay dark everywhere. */
+select {
+    color-scheme: dark;
+    background-color: var(--surface);
+    color: var(--text);
+}
+
+select option,
+select optgroup {
+    background-color: var(--surface);
+    color: var(--text);
 }

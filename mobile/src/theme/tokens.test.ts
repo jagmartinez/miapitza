@@ -8,4 +8,8 @@ describe('dark tokens', () => {
         expect(css).toContain('--ready: #D4A84B');
         expect(css).toContain('--alert: #C96B66');
     });
+    it('keeps native selects and their option lists dark', () => {
+        expect(css).toMatch(/:root\s*{[^}]*color-scheme: dark/);
+        expect(css).toMatch(/select option,\s*select optgroup\s*{[^}]*background-color: var\(--surface\)/);
+    });
 });
