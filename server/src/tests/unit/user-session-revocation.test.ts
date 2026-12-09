@@ -12,8 +12,18 @@ describe('UserService security transitions', () => {
             userRoles: []
         } as never);
         const tx = {
-            user: { update: jest.fn().mockResolvedValue({ id: 7, status: 'INACTIVE' } as never) },
-            userSession: { updateMany: jest.fn().mockResolvedValue({ count: 2 } as never) }
+            user: {
+                update: jest.fn().mockResolvedValue({ id: 7, status: 'INACTIVE' } as never),
+                findUnique: jest.fn().mockResolvedValue({ companyId: 1 } as never),
+            },
+            userSession: { updateMany: jest.fn().mockResolvedValue({ count: 2 } as never) },
+            // Deactivation also revokes dot connector grants (dot-connector/revocation.ts).
+            $queryRaw: jest.fn().mockResolvedValue([] as never),
+            oAuthAuthorizationCode: { updateMany: jest.fn().mockResolvedValue({ count: 0 } as never) },
+            oAuthGrant: {
+                findMany: jest.fn().mockResolvedValue([] as never),
+                updateMany: jest.fn().mockResolvedValue({ count: 0 } as never),
+            },
         };
         jest.spyOn(prisma, '$transaction').mockImplementation((async (callback: (client: typeof tx) => Promise<unknown>) => callback(tx)) as never);
 

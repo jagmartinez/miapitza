@@ -5,6 +5,7 @@ import { assertStrongPassword, BCRYPT_ROUNDS } from '../utils/password-policy';
 import { ROLES } from '../constants/roles';
 import { invalidatePermissionCache } from '../middlewares/auth';
 import { AuditLogService } from './audit-log.service';
+import { revokeDotGrantsForUser, type DotRevocationDetalle } from '../dot-connector/revocation';
 
 type UserAccountTypeValue = 'INTERNAL' | 'EXTERNAL';
 
@@ -366,7 +367,25 @@ export class UserService {
             updateData.passwordChangedAt = null;
         }
 
+        // dot: a deactivation, a password reset or a different effective role set
+        // revokes the user's connector grants (one call, fixed precedence).
+        const effectiveRoleIds = (primary: number | undefined, extra: number[]) =>
+            Array.from(new Set([...(primary !== undefined ? [primary] : []), ...extra])).sort((a, b) => a - b).join(',');
+        const currentExtraRoleIds = existingUser.userRoles.map((entry) => entry.role.id);
+        const rolesChanged = effectiveRoleIds(existingUser.roleId, currentExtraRoleIds) !== effectiveRoleIds(
+            rest.roleId ?? existingUser.roleId,
+            roleIds && roleIds.length > 0 ? roleIds : currentExtraRoleIds,
+        );
+        const dotRevocation: DotRevocationDetalle | null = rest.status === 'INACTIVE'
+            ? 'USUARIO_DESACTIVADO'
+            : rest.password !== undefined
+                ? 'CAMBIO_CONTRASENA'
+                : rolesChanged ? 'CAMBIO_ROL' : null;
+
         const result = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+            if (dotRevocation) {
+                await revokeDotGrantsForUser(id, dotRevocation, tx);
+            }
             const user = await tx.user.update({
                 where: { id },
                 data: updateData,
@@ -553,6 +572,7 @@ export class UserService {
         }
 
         return prisma.$transaction(async (tx) => {
+            await revokeDotGrantsForUser(id, 'USUARIO_DESACTIVADO', tx);
             const user = await tx.user.update({ where: { id }, data: { status: 'INACTIVE' } });
             await tx.userSession.updateMany({
                 where: { userId: id, revoked: false },

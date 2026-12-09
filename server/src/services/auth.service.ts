@@ -15,6 +15,7 @@ import { AuditLogService } from './audit-log.service';
 import { loginAttemptService } from './login-attempt.service';
 import { OperationalDeviceService, deviceSessionTag, isKitchenDeviceUser } from './operational-device.service';
 import { PinService } from './pin.service';
+import { revokeDotGrantsForUser } from '../dot-connector/revocation';
 import type { AuditAction } from './audit-log.service';
 
 export { BCRYPT_ROUNDS, PASSWORD_REGEX } from '../utils/password-policy';
@@ -609,6 +610,7 @@ export class AuthService {
         const hashed = await bcrypt.hash(newPassword, BCRYPT_ROUNDS);
         if (!user.companyId) throw new Error('El usuario no está asociado a una empresa');
         await prisma.$transaction(async (tx) => {
+            await revokeDotGrantsForUser(userId, 'CAMBIO_CONTRASENA', tx);
             await tx.user.update({
                 where: { id: userId },
                 data: { password: hashed, mustChangePassword: false, passwordChangedAt: new Date() }

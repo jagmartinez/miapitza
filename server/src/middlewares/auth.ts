@@ -324,26 +324,35 @@ export const invalidatePermissionCache = (userId?: number) => {
  * only for a legacy database where that permission is not in the catalog yet;
  * once the migration defines it, revoking the grant must actually revoke access.
  */
+export async function hasPermission(
+    user: { userId: number; role: string; roles?: string[] },
+    permission: string,
+    fallbackRoles: string[],
+): Promise<boolean> {
+    try {
+        const [permissions, defined] = await Promise.all([
+            getUserPermissions(user.userId),
+            permissionIsDefined(permission),
+        ]);
+        if (permissions.has(permission)) {
+            return true;
+        }
+        const userRoles = user.roles || [user.role];
+        return !defined && fallbackRoles.length > 0 && userRoles.some((r) => fallbackRoles.includes(r));
+    } catch {
+        // Authorization lookup failures must fail closed.
+        return false;
+    }
+}
+
 export const requirePermission = (permission: string, ...fallbackRoles: string[]) => {
     return async (req: Request, res: Response, next: NextFunction) => {
         if (!req.user) {
             return res.status(401).json({ success: false, message: 'No autenticado' });
         }
 
-        try {
-            const [permissions, defined] = await Promise.all([
-                getUserPermissions(req.user.userId),
-                permissionIsDefined(permission),
-            ]);
-            if (permissions.has(permission)) {
-                return next();
-            }
-            const userRoles = req.user.roles || [req.user.role];
-            if (!defined && fallbackRoles.length > 0 && userRoles.some((r) => fallbackRoles.includes(r))) {
-                return next();
-            }
-        } catch {
-            // Authorization lookup failures must fail closed.
+        if (await hasPermission(req.user, permission, fallbackRoles)) {
+            return next();
         }
 
         return res.status(403).json({ success: false, code: 'FORBIDDEN', message: 'No tienes permiso para realizar esta acción' });
