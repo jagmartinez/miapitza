@@ -667,6 +667,7 @@ export const updateRole: ValidationSchema = {
             max: 500,
             items: { type: 'number', min: 1, integer: true }
         },
+        maxDiscountPercent: { type: 'number', min: 0, max: 100, integer: true },
     },
 };
 

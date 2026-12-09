@@ -257,6 +257,7 @@ describe('persistent KDS batches', () => {
         };
         jest.spyOn(prisma, '$transaction')
             .mockImplementation((async (callback: (db: typeof tx) => unknown) => callback(tx)) as never);
+        jest.spyOn(prisma.orderItem, 'findFirst').mockImplementation((() => tx.orderItem.findFirst()) as never);
 
         await expect(OrderService.removeItem(13, 1)).resolves.toEqual({ success: true, orderId: 41 });
 

@@ -283,7 +283,6 @@ describe('KitchenPrintService.claim', () => {
     it('a second claim returns the same frozen snapshot, even if the batch changed', async () => {
         const tx = fakeTx({
             jobs: [job({ ticketSnapshot: snapshotTicket, printClaimToken: 'old', printClaimedAt: new Date(Date.now() - 600_000) })],
-            orderStatus: 'CANCELLED',
             batchItems: []
         });
         useTx(tx);
@@ -292,6 +291,55 @@ describe('KitchenPrintService.claim', () => {
         const update = tx.kitchenPrintJob.update.mock.calls[0][0] as { data: Row };
         expect(update.data).not.toHaveProperty('ticketSnapshot');
         expect(tx.kitchenBatch.findUnique).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ['the order is CANCELLED', { orderStatus: 'CANCELLED' }],
+        ['the order is DELIVERED', { orderStatus: 'DELIVERED' }],
+        ['the batch is RELEASED', { batchStatus: 'RELEASED' }]
+    ])('re-claiming a frozen COMANDA after a printer outage skips it when %s', async (_label, options) => {
+        const tx = fakeTx({
+            jobs: [job({ ticketSnapshot: snapshotTicket, printClaimToken: 'old', printClaimedAt: new Date(Date.now() - 600_000) })],
+            ...options
+        });
+        useTx(tx);
+        await expect(KitchenPrintService.claim(1, 3, 50)).resolves.toEqual({ claimed: false });
+        expect(tx.kitchenPrintJob.update).toHaveBeenCalledTimes(1);
+        expect(tx.kitchenPrintJob.update).toHaveBeenCalledWith({ where: { id: 50 }, data: { status: 'SKIPPED' } });
+    });
+
+    it('skips a frozen COMANDA whose batch no longer belongs to the order', async () => {
+        const tx = fakeTx({ jobs: [job({ ticketSnapshot: snapshotTicket, printClaimedAt: new Date(Date.now() - 600_000) })] });
+        tx.kitchenBatch.findFirst.mockResolvedValue(null as never);
+        useTx(tx);
+        await expect(KitchenPrintService.claim(1, 3, 50)).resolves.toEqual({ claimed: false });
+        expect(tx.kitchenPrintJob.update).toHaveBeenCalledWith({ where: { id: 50 }, data: { status: 'SKIPPED' } });
+    });
+
+    it.each(['PENDING', 'IN_PREPARATION', 'READY'])('re-claims a frozen COMANDA whose batch is %s (food still to be served)', async (batchStatus) => {
+        const tx = fakeTx({
+            jobs: [job({ ticketSnapshot: snapshotTicket, printClaimToken: 'old', printClaimedAt: new Date(Date.now() - 600_000) })],
+            orderStatus: 'READY',
+            batchStatus
+        });
+        useTx(tx);
+        const result = await KitchenPrintService.claim(1, 3, 50);
+        expect(result).toEqual({ claimed: true, token: expect.any(String), payload: { kind: 'COMANDA', ticket: snapshotTicket } });
+        expect(tx.kitchenPrintJob.update).not.toHaveBeenCalledWith(expect.objectContaining({ data: { status: 'SKIPPED' } }));
+    });
+
+    it('a notice is still claimed after a printer outage even when the order is CANCELLED', async () => {
+        const notice: KitchenNotice = {
+            kind: 'ANULACION', orderNumber: '000041', table: '5', at: '2026-12-08T12:00:00.000Z', actor: 'Luis', reason: null, lines: []
+        };
+        const tx = fakeTx({
+            jobs: [job({ kind: 'ANULACION', kitchenBatchId: null, payload: notice, printClaimToken: 'old', printClaimedAt: new Date(Date.now() - 600_000) })],
+            orderStatus: 'CANCELLED',
+            batchStatus: 'RELEASED'
+        });
+        useTx(tx);
+        const result = await KitchenPrintService.claim(1, 3, 50);
+        expect(result).toEqual({ claimed: true, token: expect.any(String), payload: { kind: 'ANULACION', notice } });
     });
 
     it('claims a notice with its stored payload', async () => {

@@ -111,16 +111,19 @@ describe('kitchen ready controller guard', () => {
     it('ready replay after a failed first notification still creates the notification', async () => {
         const { notify } = stubReady(true);
         notify.mockRejectedValueOnce(new Error('transient'));
+        jest.spyOn(console, 'error').mockImplementation(() => undefined);
         const next = jest.fn();
         const res = { json: jest.fn() } as unknown as Response;
+        // The ready state already committed: a failed notification is logged,
+        // the cook still gets success.
         await OrderController.markKitchenReady(readyRequest(), res, next as unknown as NextFunction);
-        expect(next).toHaveBeenCalledTimes(1);
+        expect(next).not.toHaveBeenCalled();
         jest.spyOn(OrderService, 'markKitchenBatchReady').mockResolvedValue({
             changed: false, branchId: 3, kitchenBatchId: 7, order: { id: 41, branchId: 3 },
         } as never);
         await OrderController.markKitchenReady(readyRequest(), res, next as unknown as NextFunction);
         expect(notify).toHaveBeenCalledTimes(2);
-        expect(res.json).toHaveBeenCalledTimes(1);
+        expect(res.json).toHaveBeenCalledTimes(2);
     });
 
     it('first ready emits ORDER_READY and creates the notification', async () => {

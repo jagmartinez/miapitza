@@ -8,6 +8,8 @@ export interface CurrencySettings {
     currency_code?: string;
     currency_name?: string;
     currency_locale?: string;
+    /** Córdobas por US$ (ajuste exchange_rate_usd). */
+    exchange_rate_usd?: number;
 }
 
 /**
@@ -18,6 +20,12 @@ export const DEFAULT_CURRENCY_CODE = 'NIO';
 export const DEFAULT_CURRENCY_LOCALE = 'es-NI';
 /** Fallback NIO per USD exchange rate when no setting is provided. */
 export const DEFAULT_EXCHANGE_RATE = 36.5;
+
+/** Tipo de cambio configurado, o el valor por defecto si falta o no es válido. */
+export function resolveExchangeRate(value: unknown): number {
+    const rate = typeof value === 'number' ? value : parseFloat(String(value ?? ''));
+    return Number.isFinite(rate) && rate > 0 ? rate : DEFAULT_EXCHANGE_RATE;
+}
 
 export interface CurrencyFormatOptions {
     /** ISO 4217 currency code, e.g. 'NIO', 'MXN', 'USD'. */

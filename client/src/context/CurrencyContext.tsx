@@ -4,6 +4,7 @@ import { useAuth } from '../hooks/useAuth';
 import {
   formatCurrencyGrouped,
   getCurrencySymbol,
+  resolveExchangeRate,
   type CurrencySettings,
 } from '../utils/currency';
 import { CurrencyContext } from './currency-context';
@@ -28,6 +29,7 @@ export const CurrencyProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         currency_code: data.currency_code || data.currency,
         currency_name: data.currency_name,
         currency_locale: data.currency_locale || data.locale,
+        exchange_rate_usd: data.exchange_rate_usd != null ? resolveExchangeRate(data.exchange_rate_usd) : undefined,
       });
     } catch {
       setSettings({});

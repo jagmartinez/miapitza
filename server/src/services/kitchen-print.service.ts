@@ -244,6 +244,12 @@ export class KitchenPrintService {
             let freshSnapshot: KitchenTicket | null = null;
             if (job.kind === 'COMANDA') {
                 if (this.hasPaperOut(job)) {
+                    // Re-claim after a failed/hung print: same snapshot, but never for
+                    // food already served or cancelled (first-claim rules, minus content).
+                    if (!(await this.comandaStillLive(tx, job, order.status))) {
+                        await tx.kitchenPrintJob.update({ where: { id: job.id }, data: { status: 'SKIPPED' } });
+                        return NOT_CLAIMED;
+                    }
                     payload = { kind: 'COMANDA', ticket: job.ticketSnapshot as unknown as KitchenTicket };
                 } else {
                     const ticket = await this.comandaTicketOrNull(tx, job, order.status);
@@ -514,14 +520,23 @@ export class KitchenPrintService {
         job: KitchenPrintJob,
         orderStatus: OrderStatus
     ): Promise<KitchenTicket | null> {
-        if (SKIPPED_ORDER_STATUSES.includes(orderStatus) || job.kitchenBatchId == null) return null;
+        if (job.kitchenBatchId == null || !(await this.comandaStillLive(tx, job, orderStatus))) return null;
+        const ticket = await this.kitchenTicketForBatch(tx, job.kitchenBatchId);
+        return ticket.items.length > 0 ? ticket : null;
+    }
+
+    /** A COMANDA may still print: order not CANCELLED/DELIVERED and its batch exists and is not RELEASED. */
+    private static async comandaStillLive(
+        tx: Prisma.TransactionClient,
+        job: KitchenPrintJob,
+        orderStatus: OrderStatus
+    ): Promise<boolean> {
+        if (SKIPPED_ORDER_STATUSES.includes(orderStatus) || job.kitchenBatchId == null) return false;
         const batch = await tx.kitchenBatch.findFirst({
             where: { id: job.kitchenBatchId, orderId: job.orderId },
             select: { status: true }
         });
-        if (!batch || batch.status === 'RELEASED') return null;
-        const ticket = await this.kitchenTicketForBatch(tx, job.kitchenBatchId);
-        return ticket.items.length > 0 ? ticket : null;
+        return batch != null && batch.status !== 'RELEASED';
     }
 
     private static async readAutoPrintSince(db: SettingReader, companyId: number, branchId: number): Promise<Date | null> {

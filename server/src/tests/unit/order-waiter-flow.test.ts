@@ -115,7 +115,7 @@ function updateTx(over: { item?: Row | null; order?: Row; subtotals?: number[]; 
         id: 10, orderId: 41, menuItemId: 3, quantity: 1, price: 12.5, subtotal: 12.5, notes: null,
         sentAt: null, voidedAt: null, order,
     } : over.item && { ...over.item, order };
-    return {
+    const tx = {
         $queryRaw: jest.fn(async () => []),
         orderItem: {
             findFirst: jest.fn(async (_a: unknown) => (item ? { orderId: 41 } : null)),
@@ -129,6 +129,9 @@ function updateTx(over: { item?: Row | null; order?: Row; subtotals?: number[]; 
         promotion: { findFirst: jest.fn(async () => null) },
         menuItem: { findFirst: jest.fn(async (_a: unknown) => over.menuItem === undefined ? { id: 3, name: 'Plato', type: 'DIRECT', _count: { recipes: 0 } } : over.menuItem) },
     };
+    // The scoped orderId lookup runs outside the transaction (before the Order lock).
+    jest.spyOn(prisma.orderItem, 'findFirst').mockImplementation(((a: unknown) => tx.orderItem.findFirst(a)) as never);
+    return tx;
 }
 
 describe('OrderService.updateItem', () => {

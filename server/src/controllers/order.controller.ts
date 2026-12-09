@@ -380,6 +380,7 @@ export class OrderController {
                 message: 'Artículo eliminado exitosamente'
             });
         } catch (error) {
+            if (error instanceof BranchScopeError) return next(error);
             next({ statusCode: 400, message: error instanceof Error ? error.message : 'Error desconocido' });
         }
     }
@@ -965,24 +966,38 @@ export class OrderController {
                 req.user!.userId,
                 kitchenBatchId,
             );
-            // Deduplicated by dedupKey: a replay repairs a notification lost to a
-            // failed first attempt without re-pushing an existing one.
-            await KitchenNotificationService.notifyReady({
-                companyId,
-                orderId: id,
-                kitchenBatchId: result.kitchenBatchId,
-                complete: true,
-            });
-            if (result.changed) {
-                WebSocketService.broadcastOrderReady(id, result.order.table?.number, {
+            // The ready state is committed: notification and broadcasts are best
+            // effort and must not turn the cook's request into an error.
+            // A lost ready notification is repaired by reconcileReadyForUser when
+            // the waiter lists notifications (dedupKey avoids double pushes).
+            try {
+                await KitchenNotificationService.notifyReady({
+                    companyId,
+                    orderId: id,
+                    kitchenBatchId: result.kitchenBatchId,
+                    complete: true,
+                });
+            } catch (notifyError) {
+                console.error(`[OrderController] notifyReady failed for order ${id}:`, notifyError);
+            }
+            try {
+                if (result.changed) {
+                    WebSocketService.broadcastOrderReady(id, result.order.table?.number, {
+                        companyId,
+                        branchId: result.order.branchId,
+                    });
+                }
+            } catch (broadcastError) {
+                console.error(`[OrderController] ready broadcast failed for order ${id}:`, broadcastError);
+            }
+            try {
+                WebSocketService.broadcastOrderUpdate(id, 'KITCHEN_READY', result.order, {
                     companyId,
                     branchId: result.order.branchId,
                 });
+            } catch (broadcastError) {
+                console.error(`[OrderController] ready broadcast failed for order ${id}:`, broadcastError);
             }
-            WebSocketService.broadcastOrderUpdate(id, 'KITCHEN_READY', result.order, {
-                companyId,
-                branchId: result.order.branchId,
-            });
             res.json({ success: true, message: 'Tanda marcada como lista', data: result.order });
         } catch (error) {
             if (error instanceof BranchScopeError || error instanceof KitchenError) return next(error);
@@ -1004,27 +1019,41 @@ export class OrderController {
                 req.user!.userId,
                 kitchenBatchId,
             );
+            // The release is committed: notification and broadcasts are best
+            // effort and must not turn the response into an error.
             if (result.changed) {
-                await KitchenNotificationService.notifyReleased(
-                    companyId,
-                    id,
-                    result.kitchenBatchId,
-                );
+                try {
+                    await KitchenNotificationService.notifyReleased(
+                        companyId,
+                        id,
+                        result.kitchenBatchId,
+                    );
+                } catch (notifyError) {
+                    console.error(`[OrderController] notifyReleased failed for order ${id}:`, notifyError);
+                }
             }
-            WebSocketService.broadcastOrderUpdate(id, 'KITCHEN_RELEASED', result.order, {
-                companyId,
-                branchId: result.branchId
-            });
-            if (result.autoDelivered) {
-                // Paid order handed over on release: let POS/Tables drop the
-                // READY card instead of offering a now-invalid "Entregar".
-                // The release already committed: a failed reload must not turn
-                // the response into an error, clients refetch on any update.
-                const delivered = await OrderService.getById(id, companyId).catch(() => undefined);
-                WebSocketService.broadcastOrderUpdate(id, 'COMPLETED', delivered, {
+            try {
+                WebSocketService.broadcastOrderUpdate(id, 'KITCHEN_RELEASED', result.order, {
                     companyId,
                     branchId: result.branchId
                 });
+            } catch (broadcastError) {
+                console.error(`[OrderController] release broadcast failed for order ${id}:`, broadcastError);
+            }
+            try {
+                if (result.autoDelivered) {
+                    // Paid order handed over on release: let POS/Tables drop the
+                    // READY card instead of offering a now-invalid "Entregar".
+                    // A failed reload must not turn the response into an error,
+                    // clients refetch on any update.
+                    const delivered = await OrderService.getById(id, companyId).catch(() => undefined);
+                    WebSocketService.broadcastOrderUpdate(id, 'COMPLETED', delivered, {
+                        companyId,
+                        branchId: result.branchId
+                    });
+                }
+            } catch (broadcastError) {
+                console.error(`[OrderController] release broadcast failed for order ${id}:`, broadcastError);
             }
             res.json({ success: true, message: result.changed ? 'Orden liberada del KDS' : 'La orden ya estaba liberada', data: result.order });
         } catch (error) {

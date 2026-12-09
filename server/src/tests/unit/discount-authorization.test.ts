@@ -1004,7 +1004,7 @@ describe('removing or shrinking unsent lines re-caps the manual discount', () =>
                 payments: [], discount: o.discount, discountCode: null, tipAmount: 0,
             },
         };
-        return {
+        const tx = {
             $queryRaw: jest.fn(async () => []),
             orderItem: {
                 findFirst: jest.fn(async (_a: unknown) => ({ orderId: 41 })),
@@ -1038,6 +1038,9 @@ describe('removing or shrinking unsent lines re-caps the manual discount', () =>
                 create: jest.fn(async (_args: unknown) => ({})),
             },
         };
+        // The scoped orderId lookup runs outside the transaction (before the Order lock).
+        jest.spyOn(prisma.orderItem, 'findFirst').mockImplementation(((a: unknown) => tx.orderItem.findFirst(a)) as never);
+        return tx;
     }
     const orderUpdate = (tx: ReturnType<typeof lineTx>) =>
         (tx.order.update.mock.calls[0][0] as { data: Record<string, number> }).data;

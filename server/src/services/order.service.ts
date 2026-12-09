@@ -932,7 +932,10 @@ export class OrderService {
                                 total: newTotal,
                                 discount: repricedDiscount,
                                 tax: repricedTax,
-                                ...fiscalCustomer,
+                                // Merging only overwrites the fiscal fields this
+                                // request sent; omitted ones keep the stored data.
+                                ...Object.fromEntries(Object.entries(fiscalCustomer)
+                                    .filter(([key]) => data[key as keyof typeof fiscalCustomer] !== undefined)),
                                 ...(existingOrder.status === 'READY' && existingOrder.kitchenReleasedAt ? {
                                     status: 'OPEN' as const
                                 } : {})
@@ -1210,14 +1213,19 @@ export class OrderService {
     }
 
     static async removeItem(itemId: number, companyId: number, branchId?: number, actorUserId?: number) {
-        return await prisma.$transaction(async (tx) => {
-            const target = await tx.orderItem.findFirst({
-                where: { id: itemId, order: { companyId, ...(branchId !== undefined ? { branchId } : {}) } },
-                select: { orderId: true }
-            });
-            if (!target) throw new Error('Línea de la orden no encontrada');
+        // Resolve the owning order OUTSIDE the transaction: under REPEATABLE READ
+        // the first plain read inside the tx fixes its snapshot, so reading the
+        // line before the Order lock would let a concurrent send-to-kitchen or
+        // payment stay invisible after the lock is granted.
+        const target = await prisma.orderItem.findFirst({
+            where: { id: itemId, order: { companyId, ...(branchId !== undefined ? { branchId } : {}) } },
+            select: { orderId: true }
+        });
+        if (!target) throw new Error('Línea de la orden no encontrada');
 
+        return await prisma.$transaction(async (tx) => {
             // Serialize item removal with payments, cancellation and pricing changes.
+            // First statement of the tx: every read below sees the latest commit.
             await tx.$queryRaw`SELECT id FROM \`Order\` WHERE id = ${target.orderId} AND companyId = ${companyId} FOR UPDATE`;
             const item = await tx.orderItem.findUnique({
                 where: { id: itemId },
@@ -1228,7 +1236,8 @@ export class OrderService {
                 }
             });
 
-            if (!item || item.order.companyId !== companyId) {
+            // A line moved to another account meanwhile is not covered by our lock.
+            if (!item || item.orderId !== target.orderId || item.order.companyId !== companyId) {
                 throw new Error('Línea de la orden no encontrada');
             }
             if (branchId !== undefined && item.order.branchId !== branchId) {
@@ -1394,13 +1403,16 @@ export class OrderService {
             throw new Error('Las notas no pueden superar 200 caracteres');
         }
 
-        return await prisma.$transaction(async (tx) => {
-            const target = await tx.orderItem.findFirst({
-                where: { id: itemId, order: { companyId, ...(branchId !== undefined ? { branchId } : {}) } },
-                select: { orderId: true }
-            });
-            if (!target) throw new Error('Línea de la orden no encontrada');
+        // Resolved outside the tx so the Order lock below is the tx's first
+        // statement (see removeItem): the sentAt/payment checks must not read a
+        // snapshot taken before a concurrent send-to-kitchen committed.
+        const target = await prisma.orderItem.findFirst({
+            where: { id: itemId, order: { companyId, ...(branchId !== undefined ? { branchId } : {}) } },
+            select: { orderId: true }
+        });
+        if (!target) throw new Error('Línea de la orden no encontrada');
 
+        return await prisma.$transaction(async (tx) => {
             // Serialize with payments, cancellation, pricing and kitchen sends.
             await tx.$queryRaw`SELECT id FROM \`Order\` WHERE id = ${target.orderId} AND companyId = ${companyId} FOR UPDATE`;
             const item = await tx.orderItem.findUnique({
@@ -1411,7 +1423,8 @@ export class OrderService {
                     }
                 }
             });
-            if (!item || item.order.companyId !== companyId) {
+            // A line moved to another account meanwhile is not covered by our lock.
+            if (!item || item.orderId !== target.orderId || item.order.companyId !== companyId) {
                 throw new Error('Línea de la orden no encontrada');
             }
             if (branchId !== undefined && item.order.branchId !== branchId) {

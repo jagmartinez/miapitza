@@ -17,7 +17,7 @@ import { ArrowLeft, Lock, Minus, Plus, Printer } from 'lucide-react';
 import type { CashMovement, CashShift, Supplier } from '../types';
 import { hasAnyRole } from '../utils/authz';
 import { useAppToast } from '../context/ToastContext';
-import { DEFAULT_EXCHANGE_RATE } from '../utils/currency';
+import { resolveExchangeRate } from '../utils/currency';
 import { useCurrency } from '../hooks/useCurrency';
 import { formatLocalDateInput } from '../utils/dateInput';
 import styles from './CashShift.module.css';
@@ -95,7 +95,7 @@ const formatDuration = (startDate: string, endDate?: string): string => {
 };
 
 export default function CashShiftPage() {
-    const { symbol } = useCurrency();
+    const { symbol, settings: currencySettings } = useCurrency();
     const formatMoney = useCallback((value: unknown) => formatMoneyUi(value, symbol), [symbol]);
     const { id } = useParams();
     const navigate = useNavigate();
@@ -144,7 +144,14 @@ export default function CashShiftPage() {
     const [billsCount, setBillsCount] = useState<Record<number, number>>({});
     const [coinsCount, setCoinsCount] = useState<Record<number, number>>({});
     const [usdBillsCount, setUsdBillsCount] = useState<Record<number, number>>({});
-    const [exchangeRate, setExchangeRate] = useState(DEFAULT_EXCHANGE_RATE);
+    // Tipo de cambio: arranca en el ajuste exchange_rate_usd y el cajero puede editarlo.
+    // null = sin tocar (sigue al ajuste aunque cargue después).
+    const configuredExchangeRate = resolveExchangeRate(currencySettings.exchange_rate_usd);
+    const [exchangeRateInput, setExchangeRateInput] = useState<string | null>(null);
+    const typedExchangeRate = exchangeRateInput === null ? NaN : parseFloat(exchangeRateInput);
+    const exchangeRate = Number.isFinite(typedExchangeRate) && typedExchangeRate > 0
+        ? typedExchangeRate
+        : configuredExchangeRate;
     const [closeNotes, setCloseNotes] = useState('');
     const [closePreview, setClosePreview] = useState<ClosePreviewState | null>(null);
     const [previewLoading, setPreviewLoading] = useState(false);
@@ -191,7 +198,8 @@ export default function CashShiftPage() {
     const closeTolerance = Number(closePreview?.tolerance ?? 1);
 
     const buildClosePayload = () => ({
-        endAmount: totalCounted,
+        // Céntimos: una tasa de 4 decimales no debe inventar diferencias de fracción de centavo.
+        endAmount: Math.round(totalCounted * 100) / 100,
         notes: closeNotes,
         bills: Object.entries(billsCount).map(([den, count]) => ({ denomination: Number(den), count })),
         coins: Object.entries(coinsCount).map(([den, count]) => ({ denomination: Number(den), count })),
@@ -714,9 +722,12 @@ export default function CashShiftPage() {
                                             id="arqueo-exchange-rate"
                                             type="number"
                                             inputMode="decimal"
-                                            value={exchangeRate}
-                                            onChange={(e) => setExchangeRate(parseFloat(e.target.value) || DEFAULT_EXCHANGE_RATE)}
-                                            step="0.01"
+                                            value={exchangeRateInput ?? String(configuredExchangeRate)}
+                                            onChange={(e) => setExchangeRateInput(e.target.value)}
+                                            onBlur={() => {
+                                                if (!(Number.isFinite(typedExchangeRate) && typedExchangeRate > 0)) setExchangeRateInput(null);
+                                            }}
+                                            step="any"
                                             min="1"
                                         />
                                     </Field>

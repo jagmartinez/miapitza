@@ -55,6 +55,32 @@ interface OfflineResponse {
     [key: string]: unknown;
 }
 
+/**
+ * Some lines of a batch added to an existing order were saved before a line was
+ * definitively rejected. The saved lines are already out of the cart, so a resend
+ * never duplicates them; `reason` is the rejection of the failed line.
+ */
+class PartialCartPersistError extends Error {
+    constructor(
+        readonly orderId: number,
+        readonly savedCount: number,
+        readonly totalCount: number,
+        readonly failedLineName: string,
+        readonly reason: unknown,
+        readonly offlineQueued: boolean,
+        readonly dependencyKey: string | null,
+    ) {
+        super('Partial cart persist');
+        this.name = 'PartialCartPersistError';
+    }
+}
+
+function partialCartPersistMessage(error: PartialCartPersistError): string {
+    return `Se guardaron ${error.savedCount} de ${error.totalCount} productos en la orden #${error.orderId}; `
+        + `"${error.failedLineName}" no se pudo agregar: ${getApiErrorMessage(error.reason)} `
+        + 'Lo que no se guardó sigue en el carrito.';
+}
+
 interface SelectedModifier {
     id: number;
     name: string;
@@ -276,6 +302,8 @@ export default function POS({ initialTableId, initialOrderType, branchId: branch
     // Per user action (create order / add cart batch): kept across retries of the
     // same payload after an ambiguous failure so the server can deduplicate.
     const persistCartAttemptRef = useRef<IdempotentAttempt | null>(null);
+    // Synchronous guard: state flags lag a render behind fast double taps and key repeats.
+    const cartSubmitInFlightRef = useRef(false);
     const tablesRefreshRequestRef = useRef(0);
     const tipInitializedRef = useRef(false);
     const settingsRef = useRef<POSSettings>({});
@@ -767,11 +795,35 @@ export default function POS({ initialTableId, initialOrderType, branchId: branch
                 ? crypto.randomUUID()
                 : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`}`;
 
+            const savedLineIds = new Set<string>();
             for (const [index, item] of cart.entries()) {
-                const response = await ordersAPI.addItem(currentOrderId, toAddItemPayload({ ...item, seat: cartSeatFor(item.seat, seatMode, seatCount) }), {
-                    operationType: 'ADD_ORDER_ITEM',
-                    entityTempId: operationGroupKey,
-                }, `${actionKey}:item-${index}`);
+                let response;
+                try {
+                    response = await ordersAPI.addItem(currentOrderId, toAddItemPayload({ ...item, seat: cartSeatFor(item.seat, seatMode, seatCount) }), {
+                        operationType: 'ADD_ORDER_ITEM',
+                        entityTempId: operationGroupKey,
+                    }, `${actionKey}:item-${index}`);
+                } catch (error) {
+                    // An ambiguous failure keeps the cart and its key so a retry deduplicates.
+                    // A definitive one drops the saved lines so a resend never repeats them.
+                    if (savedLineIds.size === 0 || isAmbiguousMutationFailure(error)) throw error;
+                    setCart(prev => prev.filter(line => !savedLineIds.has(line.lineId)));
+                    try {
+                        await syncOrderContext(currentOrderId);
+                    } catch (refreshError) {
+                        console.error('POS could not refresh the order after a partial add:', refreshError);
+                    }
+                    throw new PartialCartPersistError(
+                        currentOrderId,
+                        savedLineIds.size,
+                        cart.length,
+                        item.menuItem.name,
+                        error,
+                        offlineQueued,
+                        offlineQueued ? operationGroupKey : null,
+                    );
+                }
+                savedLineIds.add(item.lineId);
 
                 if ((response.data as OfflineResponse)._offline) {
                     offlineQueued = true;
@@ -798,6 +850,12 @@ export default function POS({ initialTableId, initialOrderType, branchId: branch
         }, actionKey);
 
         if ((createResponse.data as OfflineResponse)._offline) {
+            // The create is queued: empty the cart so another tap cannot queue a twin order.
+            // The queued payload carries no discount/promotion: say so instead of dropping it silently.
+            if (discount > 0 || discountAmountOverride != null || appliedPromotionCode) {
+                warning('La orden en cola no lleva el descuento ni la promoción: aplícalos al cobrar.');
+            }
+            clearDraftCart(customerName);
             return {
                 orderId: null,
                 offlineQueued: true,
@@ -815,7 +873,7 @@ export default function POS({ initialTableId, initialOrderType, branchId: branch
             offlineQueued: false,
             dependencyKey: null,
         };
-    }, [activeTableOrder?.customerName, cart, clearDraftCart, currentOrderId, seatCount, seatMode, syncOrderContext]);
+    }, [activeTableOrder?.customerName, appliedPromotionCode, cart, clearDraftCart, currentOrderId, customerName, discount, discountAmountOverride, seatCount, seatMode, syncOrderContext, warning]);
 
     const persistCartToOrder = useCallback(async () => {
         if (cart.length === 0) {
@@ -837,7 +895,7 @@ export default function POS({ initialTableId, initialOrderType, branchId: branch
             persistCartAttemptRef.current = null;
             return result;
         } catch (error) {
-            if (!isAmbiguousMutationFailure(error)) persistCartAttemptRef.current = null;
+            if (error instanceof PartialCartPersistError || !isAmbiguousMutationFailure(error)) persistCartAttemptRef.current = null;
             throw error;
         }
     }, [buildOrderPayload, cart.length, currentOrderId, persistCartWithKey]);
@@ -859,18 +917,32 @@ export default function POS({ initialTableId, initialOrderType, branchId: branch
             return;
         }
 
+        // Shared with the payment flow (buttons and Ctrl+K/Ctrl+P): one cart save at a time.
+        if (cartSubmitInFlightRef.current) return;
+        cartSubmitInFlightRef.current = true;
         setSendingToKitchen(true);
         let persistedOrderId: number | null = null;
+        let partialFailure: PartialCartPersistError | null = null;
         try {
             const requestedDiscountPercent = discount;
             const requestedDiscountOverride = discountAmountOverride;
             const requestedPromotionCode = appliedPromotionCode;
             const requestedTipApplied = tipApplied;
-            const { orderId, offlineQueued, dependencyKey } = await persistCartToOrder();
+            let persisted: Awaited<ReturnType<typeof persistCartToOrder>>;
+            try {
+                persisted = await persistCartToOrder();
+            } catch (error) {
+                if (!(error instanceof PartialCartPersistError)) throw error;
+                // The saved lines still go to the kitchen; the rejected ones stay in the cart.
+                partialFailure = error;
+                warning(partialCartPersistMessage(error));
+                persisted = { orderId: error.orderId, offlineQueued: error.offlineQueued, dependencyKey: error.dependencyKey };
+            }
+            const { orderId, offlineQueued, dependencyKey } = persisted;
             persistedOrderId = orderId;
 
             if (!orderId) {
-                warning('La orden quedó pendiente, pero no puede enviarse a cocina hasta existir en el servidor.');
+                info('Sin conexión: la orden quedó en cola y se creará al volver la conexión. Después envíala a cocina desde Pedidos.');
                 return;
             }
 
@@ -923,7 +995,7 @@ export default function POS({ initialTableId, initialOrderType, branchId: branch
             if (queuedOffline) {
                 info('La orden quedó pendiente de sincronización para enviarse a cocina.');
             } else {
-                success('Orden enviada a cocina exitosamente');
+                success(partialFailure ? 'Los productos guardados se enviaron a cocina.' : 'Orden enviada a cocina exitosamente');
             }
 
             if (!queuedOffline) {
@@ -944,6 +1016,7 @@ export default function POS({ initialTableId, initialOrderType, branchId: branch
                 showError(getApiErrorMessage(error, 'No se pudo enviar la nueva tanda a cocina'));
             }
         } finally {
+            cartSubmitInFlightRef.current = false;
             setSendingToKitchen(false);
         }
     };
@@ -1040,6 +1113,8 @@ export default function POS({ initialTableId, initialOrderType, branchId: branch
             return;
         }
 
+        if (cartSubmitInFlightRef.current) return;
+        cartSubmitInFlightRef.current = true;
         setProcessingPayment(true);
         try {
             const requestedDiscountPercent = discount;
@@ -1048,7 +1123,7 @@ export default function POS({ initialTableId, initialOrderType, branchId: branch
             const { orderId, offlineQueued } = await persistCartToOrder();
 
             if (!orderId) {
-                warning('La orden quedó pendiente, pero el cobro está bloqueado hasta que exista en el servidor.');
+                info('Sin conexión: la orden quedó en cola y se creará al volver la conexión. El cobro se habilita cuando exista en el servidor.');
                 return;
             }
 
@@ -1129,9 +1204,12 @@ export default function POS({ initialTableId, initialOrderType, branchId: branch
                 warning('La prefactura fue emitida y la mesa sigue ocupada hasta el pago total, pero el mapa operativo no pudo actualizarse. Recarga la página.');
             }
         } catch (error: unknown) {
-            showError(getApiErrorMessage(error, 'No se pudo preparar la orden para cobrarla'));
+            showError(error instanceof PartialCartPersistError
+                ? `${partialCartPersistMessage(error)} Revisa el carrito y vuelve a cobrar.`
+                : getApiErrorMessage(error, 'No se pudo preparar la orden para cobrarla'));
             return;
         } finally {
+            cartSubmitInFlightRef.current = false;
             setProcessingPayment(false);
         }
     };
@@ -1334,6 +1412,9 @@ export default function POS({ initialTableId, initialOrderType, branchId: branch
     const total = subtotal - discountAmount + taxAmount + tipAmount;
     const activeOrderTotal = Number(activeTableOrder?.total || 0);
     const displayTotal = cart.length > 0 ? total : activeOrderTotal;
+    // With saved lines plus an unsent cart the server reprices the whole order, so no amount is promised.
+    const hasSavedOrderItems = Boolean(currentOrderId) && (activeTableOrder?.items?.length ?? 0) > 0;
+    const chargeLabel = cart.length > 0 && hasSavedOrderItems ? 'Cobrar' : `Cobrar ${formatMoney(displayTotal)}`;
     const branchHasNoWarehouse = hasWarehouse === false;
     const canProcessPayment = canPay && canIssueInvoice && (cart.length > 0 || Boolean(currentOrderId));
     const hasOrderTarget = Boolean(selectedTable) || orderType === 'TAKEOUT' || Boolean(currentOrderId);
@@ -1378,7 +1459,7 @@ export default function POS({ initialTableId, initialOrderType, branchId: branch
                 disabled={!canProcessPayment || processingPayment}
                 title={!canPay || !canIssueInvoice ? 'Tu rol necesita permisos de cobro y facturación' : 'Pagar (Ctrl+P)'}
             >
-                {processingPayment ? 'Preparando...' : `Cobrar ${formatMoney(displayTotal)}`}
+                {processingPayment ? 'Preparando...' : chargeLabel}
             </Button>
         </div>
     );
