@@ -1,0 +1,6 @@
+/* Impresora (Web Serial): mismo patrón que las páginas de Configuración (PageHeader con acciones + FormSection). */
+.printer-settings__status { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--ui-space-2); }
+.printer-settings__note { margin: 0 0 var(--ui-space-4); font-size: var(--ui-text-sm); }
+.printer-settings__note.is-ok { color: var(--ui-success); }
+.printer-settings__note.is-error { color: var(--ui-danger); }
+.printer-settings__muted { margin: 0; color: var(--ui-text-muted); font-size: var(--ui-text-sm); }

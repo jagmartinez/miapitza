@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Printer, Link2 } from 'lucide-react';
-import { AppSelect, Button, Field, FormGrid, PageContent, PageHeader } from '@/ui';
+import { AppSelect, Badge, Button, Field, FormGrid, FormSection, PageContent, PageHeader } from '@/ui';
+import './PrinterSettings.css';
 import { useAuth } from '../hooks/useAuth';
 import { canManagePrinters } from '../utils/authz';
 import { usePrintService } from '../printing/usePrintService';
@@ -34,7 +35,7 @@ export default function PrinterSettings() {
         return (
             <PageContent>
                 <PageHeader title="Impresora" description="Impresión por Bluetooth desde el navegador" />
-                <p role="alert">Esta función necesita Chrome o Edge abierto sobre HTTPS. Abre el sistema desde ese navegador o usa la app de Android.</p>
+                <p className="printer-settings__note is-error" role="alert">Esta función necesita Chrome o Edge abierto sobre HTTPS. Abre el sistema desde ese navegador o usa la app de Android.</p>
             </PageContent>
         );
     }
@@ -112,31 +113,44 @@ export default function PrinterSettings() {
 
     return (
         <PageContent>
-            <PageHeader title="Impresora" description="Impresión por Bluetooth desde el navegador" />
-            <p>
-                {paired ? 'Impresora emparejada' : 'Sin impresora emparejada'}
-                {config ? ` · ${roleLabel(config.role)} · ${config.codePage}` : ' · Sin configurar'}
-            </p>
-            {note && <p role={note.kind === 'error' ? 'alert' : 'status'}>{note.text}</p>}
+            <PageHeader
+                title="Impresora"
+                description={
+                    <span className="printer-settings__status">
+                        <Badge tone={paired ? 'success' : 'neutral'} dot>{paired ? 'Impresora emparejada' : 'Sin impresora emparejada'}</Badge>
+                        <span>{config ? `${roleLabel(config.role)} · ${config.codePage}` : 'Sin configurar'}</span>
+                    </span>
+                }
+                actions={
+                    <>
+                        {canManage && <Button variant="secondary" icon={Link2} onClick={() => void handlePair()}>{paired ? 'Cambiar impresora' : 'Emparejar impresora'}</Button>}
+                        <Button icon={Printer} loading={busy} disabled={!paired || !config} onClick={() => void handleTest()}>Imprimir prueba</Button>
+                        {canManage && <Button variant="primary" onClick={() => void handleSave()} disabled={!paired || busy}>Guardar</Button>}
+                    </>
+                }
+            />
+            {note && <p className={`printer-settings__note is-${note.kind}`} role={note.kind === 'error' ? 'alert' : 'status'}>{note.text}</p>}
 
-            {canManage && (
-                <FormGrid>
-                    <Field label="Rol" htmlFor="printer-role">
-                        <AppSelect inputId="printer-role" options={ROLE_OPTIONS} value={role} onChange={(v) => v && setRole(v)} isSearchable={false} />
-                    </Field>
-                    <Field label="Página de códigos" htmlFor="printer-codepage">
-                        <AppSelect inputId="printer-codepage" options={PAGE_OPTIONS} value={codePage} onChange={(v) => v && setCodePage(v)} isSearchable={false} />
-                    </Field>
-                </FormGrid>
+            {canManage ? (
+                <FormSection
+                    title="Uso de esta impresora"
+                    description="Salón imprime cuentas, facturas y cierres; Cocina imprime comandas y avisos automáticamente."
+                    actions={config?.role === 'COCINA'
+                        ? <Button variant="secondary" onClick={() => void handleRestartAuto()} disabled={busy}>Reiniciar impresión automática</Button>
+                        : undefined}
+                >
+                    <FormGrid>
+                        <Field label="Rol" htmlFor="printer-role">
+                            <AppSelect inputId="printer-role" options={ROLE_OPTIONS} value={role} onChange={(v) => v && setRole(v)} isSearchable={false} />
+                        </Field>
+                        <Field label="Página de códigos" htmlFor="printer-codepage">
+                            <AppSelect inputId="printer-codepage" options={PAGE_OPTIONS} value={codePage} onChange={(v) => v && setCodePage(v)} isSearchable={false} />
+                        </Field>
+                    </FormGrid>
+                </FormSection>
+            ) : (
+                <p className="printer-settings__muted">Solo un administrador puede cambiar la impresora.</p>
             )}
-
-            <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', marginTop: 16 }}>
-                {canManage && <Button variant="secondary" icon={Link2} onClick={() => void handlePair()}>{paired ? 'Cambiar impresora' : 'Emparejar impresora'}</Button>}
-                {canManage && <Button variant="primary" onClick={() => void handleSave()} disabled={!paired || busy}>Guardar</Button>}
-                {canManage && config?.role === 'COCINA' && <Button variant="secondary" onClick={() => void handleRestartAuto()} disabled={busy}>Reiniciar impresión automática</Button>}
-                <Button icon={Printer} loading={busy} disabled={!paired || !config} onClick={() => void handleTest()}>Imprimir prueba</Button>
-            </div>
-            {!canManage && <p>Solo un administrador puede cambiar la impresora.</p>}
         </PageContent>
     );
 }

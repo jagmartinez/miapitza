@@ -714,13 +714,19 @@ export default function Kitchen({ displayMode = false }: { displayMode?: boolean
                 </div>
 
                 <div className="kds-ticket__foot">
+                    <span className="kds-ticket__who">
+                        {order.user && (
+                            <span className="kitchen-waiter-dot" style={{ backgroundColor: getUserAccentColor(order.user) }} aria-hidden="true" />
+                        )}
+                        {order.user?.name || 'Sin mesero'} · {formatClock(getKitchenReceivedAt(order))}
+                    </span>
                     {hasKitchenPrinter && order.printJobId != null && order.printedAt === null && (
                         <span className="kds-ticket__unprinted">Sin imprimir</span>
                     )}
                     {hasKitchenPrinter && !showHistory && order.kitchenBatchId != null && (
                         <Button
                             variant="secondary"
-                            className="kds-ticket__btn"
+                            size="lg"
                             icon={Printer}
                             loading={reprinting.has(order.kitchenBatchId)}
                             disabled={reprinting.has(order.kitchenBatchId)}
@@ -730,12 +736,6 @@ export default function Kitchen({ displayMode = false }: { displayMode?: boolean
                             Reimprimir
                         </Button>
                     )}
-                    <span className="kds-ticket__who">
-                        {order.user && (
-                            <span className="kitchen-waiter-dot" style={{ backgroundColor: getUserAccentColor(order.user) }} aria-hidden="true" />
-                        )}
-                        {order.user?.name || 'Sin mesero'} · {formatClock(getKitchenReceivedAt(order))}
-                    </span>
                     {order.kitchenReleasedAt ? (
                         <span className="kds-ticket__done"><CheckCircle size={16} aria-hidden="true" /> En historial</span>
                     ) : isReady ? (

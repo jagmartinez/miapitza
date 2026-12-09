@@ -7,14 +7,14 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 12px;
+    gap: var(--ui-space-3);
     max-width: min(640px, calc(100vw - 24px));
-    padding: 12px 16px;
+    padding: var(--ui-space-3) var(--ui-space-4);
     background: var(--ui-surface);
     color: var(--ui-text);
     border: 1px solid var(--ui-warning);
-    border-radius: 8px;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.2);
+    border-radius: var(--ui-radius-md);
+    box-shadow: var(--ui-shadow-overlay);
 }
 
 .print-notice__text {
@@ -24,7 +24,7 @@
 .print-notice__actions {
     display: flex;
     flex-wrap: wrap;
-    gap: 8px;
+    gap: var(--ui-space-2);
 }
 
 @media (max-width: 1024px) {

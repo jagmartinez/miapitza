@@ -23,12 +23,15 @@ vi.mock('@/ui', async () => {
   const React = await import('react');
   return {
     AppSelect: () => null,
+    Badge: ({ children }: { children: React.ReactNode }) => React.createElement('span', null, children),
     Button: ({ children, onClick, disabled }: { children: React.ReactNode; onClick?: () => void; disabled?: boolean }) =>
       React.createElement('button', { onClick, disabled }, children),
     Field: ({ children }: { children: React.ReactNode }) => React.createElement('div', null, children),
     FormGrid: ({ children }: { children: React.ReactNode }) => React.createElement('div', null, children),
+    FormSection: ({ children, actions }: { children: React.ReactNode; actions?: React.ReactNode }) => React.createElement('section', null, actions, children),
     PageContent: ({ children }: { children: React.ReactNode }) => React.createElement('div', null, children),
-    PageHeader: ({ title }: { title: string }) => React.createElement('h1', null, title),
+    PageHeader: ({ title, actions }: { title: string; actions?: React.ReactNode }) =>
+      React.createElement('header', null, React.createElement('h1', null, title), actions),
   };
 });
 
