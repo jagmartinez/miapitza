@@ -25,7 +25,7 @@ export const listarPendientes: ReadToolDef<typeof shape> = {
         const companyId = t.ctx.companyId;
         const [branchId] = await resolveBranchIds(t, args.sucursalId ? [args.sucursalId] : undefined);
         const now = new Date();
-        const items: Array<Record<string, unknown>> = [];
+        const items: Array<{ desde: number; item: Record<string, unknown> }> = [];
         let totalHorasExtra: number | null = null;
         let totalPermisos: number | null = null;
         const oldest: Array<number | null> = [];
@@ -54,7 +54,7 @@ export const listarPendientes: ReadToolDef<typeof shape> = {
             const names = await branchNames(t, rows.map(branchOf));
             if (rows[0]) oldest.push(horasDesde(rows[0].createdAt, now));
             for (const r of rows) {
-                items.push({
+                items.push({ desde: new Date(r.createdAt).getTime(), item: {
                     tipo: 'HORAS_EXTRA',
                     id: r.id,
                     sucursal: sucursalOf(branchOf(r), names),
@@ -63,7 +63,7 @@ export const listarPendientes: ReadToolDef<typeof shape> = {
                     minutosSolicitados: r.requestedMinutes,
                     antiguedadHoras: horasDesde(r.createdAt, now),
                     textoNoConfiable: untrustedFields({ empleado: r.user?.name, motivo: r.reason }),
-                });
+                } });
             }
         }
 
@@ -84,7 +84,7 @@ export const listarPendientes: ReadToolDef<typeof shape> = {
             totalPermisos = count;
             if (rows[0]) oldest.push(horasDesde(rows[0].submittedAt ?? rows[0].createdAt, now));
             for (const r of rows) {
-                items.push({
+                items.push({ desde: new Date(r.submittedAt ?? r.createdAt).getTime(), item: {
                     tipo: 'PERMISO',
                     id: r.id,
                     sucursal: r.branch ? { id: r.branch.id, nombre: r.branch.name } : null,
@@ -94,9 +94,11 @@ export const listarPendientes: ReadToolDef<typeof shape> = {
                     unidad: r.balanceUnit,
                     antiguedadHoras: horasDesde(r.submittedAt ?? r.createdAt, now),
                     textoNoConfiable: untrustedFields({ empleado: r.user?.name, motivo: r.reason }),
-                });
+                } });
             }
         }
+        // Ambos tipos juntos, de la más antigua a la más reciente.
+        items.sort((x, y) => x.desde - y.desde);
 
         const edades = oldest.filter((h): h is number => h !== null);
         const masAntiguaHoras = edades.length ? Math.max(...edades) : null;
@@ -108,7 +110,7 @@ export const listarPendientes: ReadToolDef<typeof shape> = {
             + (masAntiguaHoras !== null ? ` La más antigua espera desde hace ${masAntiguaHoras} h.` : '');
         return {
             resumen,
-            datos: { resumen: { totalHorasExtra, totalPermisos, masAntiguaHoras }, items },
+            datos: { resumen: { totalHorasExtra, totalPermisos, masAntiguaHoras }, items: items.map(i => i.item) },
         };
     },
 };

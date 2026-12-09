@@ -142,6 +142,16 @@ describe('casos de las tools de lectura', () => {
         expect(d.items[1]).toMatchObject({ id: 12, sucursal: { id: 3, nombre: 'Centro' }, fecha: { desde: '2026-12-10', hasta: '2026-12-11' }, cantidad: 2, unidad: 'DAYS' });
     });
 
+    it('listar_pendientes TODOS mezcla ambos tipos de la más antigua a la más reciente', async () => {
+        const fixture = (await w.leaveFindMany.getMockImplementation()?.({} as never)) as unknown as Array<Record<string, unknown>>;
+        w.leaveFindMany.mockResolvedValue([{ ...fixture[0], submittedAt: new Date(Date.now() - 50 * 3_600_000) }] as never);
+        const r = await call('listar_pendientes', {});
+        const d = r.structuredContent as { resumen: Record<string, number>; items: Array<Record<string, unknown>> };
+        expect(d.items.map(i => i.tipo)).toEqual(['PERMISO', 'HORAS_EXTRA']);
+        expect(d.items.map(i => i.antiguedadHoras)).toEqual([50, 30]);
+        expect(d.resumen.masAntiguaHoras).toBe(50);
+    });
+
     it('listar_pendientes tipo=PERMISO no consulta horas extra', async () => {
         await call('listar_pendientes', { tipo: 'PERMISO' });
         expect(w.overtimeFindMany).not.toHaveBeenCalled();
