@@ -2,6 +2,7 @@ import { AxiosError } from 'axios';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { TablesScreen } from './TablesScreen';
 import { activeOrders, makeApi, makeRealtime, result, userSession, type FakeTablesApi } from './testkit';
+import { PrinterError } from '@web/printing/transport';
 import { TableHasLocalOrderError } from '../../../data/waiterApi';
 
 const ALL = ['orders.view', 'orders.create', 'payments.process', 'invoices.issue', 'tables.transfer', 'tables.group.manage'];
@@ -375,5 +376,72 @@ describe('Factura tile', () => {
         fireEvent.click(within(sheet).getByRole('button', { name: 'Factura' })); // tapping again retries
         await waitFor(() => expect(sharePdf).toHaveBeenCalledTimes(1));
         expect(within(sheet).queryByRole('alert')).toBeNull();
+    });
+});
+
+describe('Bluetooth printing from the sheet', () => {
+    const SNAP = { invoiceNumber: 'PRE-9' };
+    function setupBt(permissions: string[], over: { printInvoice?: ReturnType<typeof vi.fn>; configured?: boolean } = {}) {
+        const sharePdf = vi.fn().mockResolvedValue(undefined);
+        const printInvoice = over.printInvoice ?? vi.fn().mockResolvedValue(undefined);
+        const preinvoice = vi.fn().mockResolvedValue(SNAP);
+        const invoiceData = vi.fn().mockResolvedValue({ invoiceNumber: 'F-7' });
+        const invoicePdf = vi.fn().mockResolvedValue(new Blob(['%PDF']));
+        const api = makeApi({ activeOrders: vi.fn().mockResolvedValue(result(activeOrders.map((o) => (o.id === 104 ? { ...o, invoiceNumber: 'F-7' } : o)))), preinvoice, invoiceData, invoicePdf } as never);
+        const printer = { sharePdf, printInvoice, configured: vi.fn().mockResolvedValue(over.configured ?? true) };
+        render(<TablesScreen session={userSession(permissions)} api={api} realtime={makeRealtime()} queue={null} invalidate={vi.fn().mockResolvedValue(undefined)} onOpenOrder={vi.fn()} onSwitchUser={vi.fn()} printer={printer as never} />);
+        return { sharePdf, printInvoice, preinvoice, invoiceData, invoicePdf, printer };
+    }
+    const sheetOf = async (id: number) => {
+        await screen.findByTestId(`tile-${id}`);
+        await longPress(tile(id));
+        return screen.findByRole('dialog');
+    };
+
+    it('Imprimir cuenta issues the pre-invoice and prints it as a cuenta', async () => {
+        const { printInvoice, preinvoice } = setupBt(ALL);
+        const sheet = await sheetOf(2);
+        fireEvent.click(await within(sheet).findByRole('button', { name: 'Imprimir cuenta' }));
+        await waitFor(() => expect(printInvoice).toHaveBeenCalledTimes(1));
+        expect(preinvoice).toHaveBeenCalledWith(102);
+        expect(printInvoice.mock.calls[0][1]).toBe('cuenta');
+        await expect(printInvoice.mock.calls[0][0]()).resolves.toBe(SNAP);
+    });
+
+    it('a printer failure explains why and the tile retries', async () => {
+        const printInvoice = vi.fn().mockRejectedValueOnce(new PrinterError('permission')).mockResolvedValue(undefined);
+        setupBt(ALL, { printInvoice });
+        const sheet = await sheetOf(2);
+        fireEvent.click(await within(sheet).findByRole('button', { name: 'Imprimir cuenta' }));
+        expect(await within(sheet).findByRole('alert')).toHaveTextContent('Sin permiso de Bluetooth');
+        fireEvent.click(within(sheet).getByRole('button', { name: 'Imprimir cuenta' }));
+        await waitFor(() => expect(printInvoice).toHaveBeenCalledTimes(2));
+        await waitFor(() => expect(within(sheet).queryByRole('alert')).toBeNull());
+    });
+
+    it('with a printer, Factura prints it and Compartir PDF shares the PDF', async () => {
+        const { printInvoice, invoiceData, sharePdf, invoicePdf } = setupBt([...ALL, 'invoices.view']);
+        const sheet = await sheetOf(4);
+        expect(within(sheet).queryByRole('button', { name: 'Imprimir cuenta' })).toBeNull(); // already invoiced
+        fireEvent.click(await within(sheet).findByRole('button', { name: 'Factura' }));
+        await waitFor(() => expect(printInvoice).toHaveBeenCalledTimes(1));
+        expect(printInvoice.mock.calls[0][1]).toBe('factura');
+        await printInvoice.mock.calls[0][0]();
+        expect(invoiceData).toHaveBeenCalledWith(104);
+        expect(sharePdf).not.toHaveBeenCalled();
+        await waitFor(() => expect(within(sheet).getByRole('button', { name: 'Compartir PDF' })).toBeEnabled());
+        fireEvent.click(within(sheet).getByRole('button', { name: 'Compartir PDF' }));
+        await waitFor(() => expect(sharePdf).toHaveBeenCalledTimes(1));
+        expect(invoicePdf).toHaveBeenCalledWith(104);
+    });
+
+    it('without a printer there is no Imprimir cuenta and Factura shares the PDF as always', async () => {
+        const { sharePdf, printInvoice } = setupBt([...ALL, 'invoices.view'], { configured: false });
+        const sheet = await sheetOf(4);
+        await within(sheet).findByRole('button', { name: 'Factura' });
+        expect(within(sheet).queryByRole('button', { name: /Imprimir cuenta|Compartir PDF/ })).toBeNull();
+        fireEvent.click(within(sheet).getByRole('button', { name: 'Factura' }));
+        await waitFor(() => expect(sharePdf).toHaveBeenCalledTimes(1));
+        expect(printInvoice).not.toHaveBeenCalled();
     });
 });

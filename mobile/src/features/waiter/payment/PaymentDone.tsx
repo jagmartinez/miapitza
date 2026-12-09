@@ -1,9 +1,11 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { PrinterError, printerErrorMessage } from '@web/printing/transport';
+import type { PrintableInvoiceSnapshot } from '@web/utils/invoicePrint';
 import { getApiErrorMessage } from '@web/utils/apiError';
 import { isAmbiguousMutationFailure } from '@web/utils/idempotency';
 import { useOnline } from '../../../data/useOnline';
 import type { DinerInvoice } from '../../../data/waiterApi';
-import { printOut, type PrintOut } from '../../print/printOut';
+import { printOut, PrinterUnavailable, type PrintOut } from '../../print/printOut';
 import { money } from '../order/orderModel';
 
 export interface DoneData {
@@ -21,6 +23,8 @@ export interface DoneData {
 export interface InvoiceSource {
     load: () => Promise<Blob>;
     fileName: string;
+    /** The printable snapshot, for the Bluetooth printer. Without it only the PDF is offered. */
+    loadSnapshot?: () => Promise<PrintableInvoiceSnapshot>;
 }
 
 /** How to get the PDF of one diner invoice (present only for a user who may view invoices). */
@@ -28,10 +32,13 @@ export interface DinerInvoiceSource {
     load: (splitInvoiceId: number) => Promise<Blob>;
 }
 
+/** No printer on this tablet: the PDF flow of always applies, silently. */
+const noPrinter = (cause: unknown) => cause instanceof PrinterUnavailable || (cause instanceof PrinterError && cause.kind === 'not-configured');
+
 type Share = 'print' | 'send' | { diner: DinerInvoice };
 const shareKey = (kind: Share) => (typeof kind === 'string' ? kind : `diner-${kind.diner.splitInvoiceId}`);
 
-export function PaymentDone({ data, onFinish, onSurvey, invoice, dinerInvoice, printer = printOut }: { data: DoneData; onFinish: () => void; /** Hands the tablet to the customer for the locked survey. */ onSurvey?: () => void; invoice?: InvoiceSource; dinerInvoice?: DinerInvoiceSource; printer?: Pick<PrintOut, 'sharePdf'> }) {
+export function PaymentDone({ data, onFinish, onSurvey, invoice, dinerInvoice, printer = printOut }: { data: DoneData; onFinish: () => void; /** Hands the tablet to the customer for the locked survey. */ onSurvey?: () => void; invoice?: InvoiceSource; dinerInvoice?: DinerInvoiceSource; printer?: Pick<PrintOut, 'sharePdf'> & Partial<Pick<PrintOut, 'printInvoice'>> }) {
     const online = useOnline();
     const [busy, setBusy] = useState<string | null>(null);
     const [failure, setFailure] = useState<{ text: string; retry: Share | null } | null>(null);
@@ -39,6 +46,74 @@ export function PaymentDone({ data, onFinish, onSurvey, invoice, dinerInvoice, p
     const canShare = !!invoice && !!data.invoiceNumber && !data.invoiceError;
     const diners = data.invoiceError ? [] : (data.dinerInvoices ?? []);
     const canShareDiners = !!dinerInvoice && !data.invoiceNumber;
+    const [printWarning, setPrintWarning] = useState<string | null>(null);
+    const [printed, setPrinted] = useState(false);
+    const autoRef = useRef(false);
+    const canPrint = canShare && !!invoice?.loadSnapshot && !!printer.printInvoice;
+
+    /** Bluetooth print of the factura. Resolves 'no-printer' when there is none; a failure becomes a warning, never an error of the payment. */
+    const printBluetooth = async (): Promise<'printed' | 'no-printer' | 'failed'> => {
+        if (!canPrint || !invoice?.loadSnapshot || !printer.printInvoice) return 'no-printer';
+        try {
+            await printer.printInvoice(invoice.loadSnapshot, 'factura');
+            setPrinted(true);
+            setPrintWarning(null);
+            return 'printed';
+        } catch (cause) {
+            if (noPrinter(cause)) return 'no-printer';
+            setPrintWarning(cause instanceof PrinterError ? `No se pudo imprimir la factura: ${printerErrorMessage(cause.kind)}.` : 'No se pudo imprimir la factura. Revisa la conexión e inténtalo de nuevo.');
+            return 'failed';
+        }
+    };
+
+    /** The payment is already done: print once on arrival, without blocking anything. */
+    useEffect(() => {
+        if (!canPrint || autoRef.current) return;
+        autoRef.current = true;
+        busyRef.current = true;
+        setBusy('print');
+        void printBluetooth().finally(() => {
+            busyRef.current = false;
+            setBusy(null);
+        });
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [canPrint]);
+
+    const retryPrint = async () => {
+        if (busyRef.current) return;
+        busyRef.current = true;
+        setBusy('print');
+        setPrintWarning(null);
+        try {
+            await printBluetooth();
+        } finally {
+            busyRef.current = false;
+            setBusy(null);
+        }
+    };
+
+    const printNow = async () => {
+        if (busyRef.current) return;
+        if (canPrint) {
+            busyRef.current = true;
+            setBusy('print');
+            setFailure(null);
+            let result: Awaited<ReturnType<typeof printBluetooth>>;
+            try {
+                result = await printBluetooth();
+            } finally {
+                busyRef.current = false;
+                setBusy(null);
+            }
+            if (result !== 'no-printer') return;
+        }
+        await share('print');
+    };
+
+    const sharePrevious = () => {
+        setPrintWarning(null);
+        void share('send');
+    };
 
     /** One action at a time: a double tap shares once. Download and share failures are told apart so the cashier knows what to retry. */
     const share = async (kind: Share) => {
@@ -104,7 +179,7 @@ export function PaymentDone({ data, onFinish, onSurvey, invoice, dinerInvoice, p
             )}
             {canShare && (
                 <div className="pay-done-share">
-                    <button type="button" className="btn" disabled={busy !== null || !online} onClick={() => void share('print')}>
+                    <button type="button" className="btn" disabled={busy !== null || !online} onClick={() => void printNow()}>
                         Imprimir
                     </button>
                     <button type="button" className="btn" disabled={busy !== null || !online} onClick={() => void share('send')}>
@@ -112,6 +187,22 @@ export function PaymentDone({ data, onFinish, onSurvey, invoice, dinerInvoice, p
                     </button>
                     {!online && <span className="muted">Requiere conexión</span>}
                 </div>
+            )}
+            {printed && !printWarning && (
+                <p className="muted" role="status">
+                    Factura impresa
+                </p>
+            )}
+            {printWarning && (
+                <p className="error pay-done-notice" role="alert">
+                    {printWarning}{' '}
+                    <button type="button" className="btn" disabled={busy !== null || !online} onClick={() => void retryPrint()}>
+                        Reintentar
+                    </button>{' '}
+                    <button type="button" className="btn" disabled={busy !== null || !online} onClick={sharePrevious}>
+                        Usar método anterior
+                    </button>
+                </p>
             )}
             {failure && (
                 <p className="error" role="alert">

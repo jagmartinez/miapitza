@@ -10,7 +10,8 @@
  * The Capacitor plugins are imported lazily, so they stay out of the initial bundle.
  */
 import { PrinterError } from '@web/printing/transport';
-import { textDocument } from '@web/printing/escpos/templates';
+import { invoiceTicket, textDocument } from '@web/printing/escpos/templates';
+import type { PrintableInvoiceSnapshot } from '@web/utils/invoicePrint';
 import type { PrintService } from './printService';
 
 let printService: PrintService | null = null;
@@ -26,8 +27,17 @@ export class PrinterUnavailable extends Error {
     }
 }
 
+export type InvoiceKind = 'cuenta' | 'factura';
+
 export interface PrintOut {
     print(text: string): Promise<void>;
+    /** Whether this tablet has a Bluetooth printer configured (false when unknown). */
+    configured(): Promise<boolean>;
+    /**
+     * Prints the cuenta (pre-invoice) or the factura of an order. `load` is only called once a printer is configured, so a tablet
+     * without printer does no work and fails with `PrinterError('not-configured')`.
+     */
+    printInvoice(load: () => Promise<PrintableInvoiceSnapshot>, kind: InvoiceKind): Promise<void>;
     shareText(text: string): Promise<void>;
     sharePdf(blob: Blob, name: string): Promise<void>;
 }
@@ -65,6 +75,19 @@ export const printOut: PrintOut = {
     async print(text) {
         if (!printService) throw new PrinterUnavailable();
         await printService.printBytes((cfg) => textDocument(text, cfg));
+    },
+    async configured() {
+        try {
+            return !!printService && !!(await printService.config());
+        } catch {
+            return false;
+        }
+    },
+    async printInvoice(load, kind) {
+        if (!printService) throw new PrinterUnavailable();
+        if (!(await printService.config())) throw new PrinterError('not-configured');
+        const snapshot = await load();
+        await printService.printBytes((cfg) => invoiceTicket(snapshot, kind, cfg));
     },
     async shareText(text) {
         const { Share } = await import('@capacitor/share');

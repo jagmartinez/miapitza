@@ -4,7 +4,8 @@ import { isAmbiguousMutationFailure } from '@web/utils/idempotency';
 import { can } from '../../../core/permissions';
 import type { LoginUser } from '../../../core/session';
 import { plural } from '../../../core/text';
-import { IconArrowRight, IconFileInvoice, IconLink } from '../../../ui/Icon';
+import { PrinterError, printerErrorMessage } from '@web/printing/transport';
+import { IconArrowRight, IconFileInvoice, IconLink, IconPrinter } from '../../../ui/Icon';
 import { money } from '../order/orderModel';
 import { Sheet } from './Sheet';
 import { elapsedMinutes, formatElapsed, type ActiveOrder, type PlanTable } from './tableState';
@@ -34,9 +35,13 @@ export interface TableActionsSheetProps {
     onAction: (action: SheetAction) => void;
     /** Downloads and shares the invoice PDF of the order. Rejects when the download or the share fails. */
     onInvoicePdf?: (order: ActiveOrder) => Promise<void>;
+    /** Prints the cuenta (pre-invoice) on the Bluetooth printer. Only given when this tablet has a printer. */
+    onPrintBill?: (order: ActiveOrder) => Promise<void>;
+    /** Prints the fiscal invoice on the Bluetooth printer. When given, "Factura" prints and the PDF moves to "Compartir PDF". */
+    onPrintInvoice?: (order: ActiveOrder) => Promise<void>;
 }
 
-export function TableActionsSheet({ table, areaName, order, user, online, now, loadDetail, onClose, onAction, onInvoicePdf }: TableActionsSheetProps) {
+export function TableActionsSheet({ table, areaName, order, user, online, now, loadDetail, onClose, onAction, onInvoicePdf, onPrintBill, onPrintInvoice }: TableActionsSheetProps) {
     const [paid, setPaid] = useState<number | null>(null);
     const [invoiceBusy, setInvoiceBusy] = useState(false);
     const [invoiceError, setInvoiceError] = useState<string | null>(null);
@@ -71,6 +76,27 @@ export function TableActionsSheet({ table, areaName, order, user, online, now, l
     const canGroup = can(user, 'tables.group.manage');
     // The PDF route needs invoices.view (server invoice.routes); the tile is for whoever issues invoices, and only once the order has one.
     const canInvoice = !!onInvoicePdf && can(user, 'invoices.issue') && can(user, 'invoices.view') && !!order.invoiceNumber && !order.pendingSync;
+
+    const canBill = !!onPrintBill && can(user, 'invoices.issue') && !order.invoiceNumber && !order.pendingSync;
+
+    const [printBusy, setPrintBusy] = useState(false);
+    const [printError, setPrintError] = useState<string | null>(null);
+    const printRef = useRef(false);
+    /** One print at a time; a printer failure says why in Spanish and the tile is the retry. */
+    const printWith = async (action: ((order: ActiveOrder) => Promise<void>) | undefined, what: string) => {
+        if (!action || printRef.current) return;
+        printRef.current = true;
+        setPrintBusy(true);
+        setPrintError(null);
+        try {
+            await action(order);
+        } catch (cause) {
+            setPrintError(cause instanceof PrinterError ? `No se pudo imprimir ${what}: ${printerErrorMessage(cause.kind)}.` : isAmbiguousMutationFailure(cause) ? `No se pudo imprimir ${what}. Revisa la conexión e inténtalo de nuevo.` : `No se pudo imprimir ${what}. ${getApiErrorMessage(cause)}`);
+        } finally {
+            printRef.current = false;
+            setPrintBusy(false);
+        }
+    };
 
     const openInvoice = async () => {
         if (!onInvoicePdf || invoiceRef.current) return; // a double tap shares once
@@ -122,7 +148,7 @@ export function TableActionsSheet({ table, areaName, order, user, online, now, l
                     )}
                 </div>
             )}
-            {(canTransfer || canGroup || canInvoice) && (
+            {(canTransfer || canGroup || canInvoice || canBill) && (
                 <div className="actions-grid">
                     {canTransfer && (
                         <button type="button" className="btn-ghost action-tile" disabled={!online} onClick={() => onAction('transfer')}>
@@ -138,14 +164,33 @@ export function TableActionsSheet({ table, areaName, order, user, online, now, l
                             {!online && <small className="muted">requiere conexión</small>}
                         </button>
                     )}
-                    {canInvoice && (
-                        <button type="button" className="btn-ghost action-tile" disabled={!online || invoiceBusy} onClick={() => void openInvoice()}>
+                    {canBill && (
+                        <button type="button" className="btn-ghost action-tile" disabled={!online || printBusy} onClick={() => void printWith(onPrintBill, 'la cuenta')}>
+                            <IconPrinter size={20} stroke={1.5} aria-hidden />
+                            <span>{printBusy ? 'Imprimiendo…' : 'Imprimir cuenta'}</span>
+                            {!online && <small className="muted">requiere conexión</small>}
+                        </button>
+                    )}
+                    {canInvoice && onPrintInvoice && (
+                        <button type="button" className="btn-ghost action-tile" disabled={!online || printBusy || invoiceBusy} onClick={() => void printWith(onPrintInvoice, 'la factura')}>
                             <IconFileInvoice size={20} stroke={1.5} aria-hidden />
-                            <span>{invoiceBusy ? 'Abriendo…' : 'Factura'}</span>
+                            <span>{printBusy ? 'Imprimiendo…' : 'Factura'}</span>
+                            {!online && <small className="muted">requiere conexión</small>}
+                        </button>
+                    )}
+                    {canInvoice && (
+                        <button type="button" className="btn-ghost action-tile" disabled={!online || invoiceBusy || printBusy} onClick={() => void openInvoice()}>
+                            <IconFileInvoice size={20} stroke={1.5} aria-hidden />
+                            <span>{invoiceBusy ? 'Abriendo…' : onPrintInvoice ? 'Compartir PDF' : 'Factura'}</span>
                             {!online && <small className="muted">requiere conexión</small>}
                         </button>
                     )}
                 </div>
+            )}
+            {printError && (
+                <p className="error" role="alert">
+                    {printError}
+                </p>
             )}
             {invoiceError && (
                 <p className="error" role="alert">

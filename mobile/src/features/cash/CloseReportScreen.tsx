@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
+import { PrinterError, printerErrorMessage } from '@web/printing/transport';
 import { IconArrowLeft } from '../../ui/Icon';
 import type { CashApi } from '../../data/cashApi';
 import type { ShiftReport } from '../../data/cashTypes';
 import type { Session } from '../../core/session';
 import { closeTicket } from '../print/closeTicket';
-import { printOrShare, printOut as defaultPrintOut, type PrintOut } from '../print/printOut';
+import { printOut as defaultPrintOut, PrinterUnavailable, type PrintOut } from '../print/printOut';
 import { money } from '../waiter/order/orderModel';
 import { cashErrorText, isRetryable } from './cashErrors';
 import { reportView, type ReportView } from './reportModel';
@@ -90,8 +91,15 @@ export function CloseReportScreen({ api, session, shiftId, onDone, onBack, print
             if (kind === 'share') {
                 await printer.shareText(text);
             } else {
-                const how = await printOrShare(printer, text);
-                if (how === 'shared') setNotice({ text: 'No hay impresora conectada: se abrió el menú para compartir.', error: false });
+                // Printing never blocks the close: any printer failure opens the share sheet instead and says why.
+                try {
+                    await printer.print(text);
+                } catch (cause) {
+                    if (!(cause instanceof PrinterUnavailable) && !(cause instanceof PrinterError)) throw cause;
+                    const why = cause instanceof PrinterError && cause.kind !== 'not-configured' ? `${printerErrorMessage(cause.kind)}: ` : 'No hay impresora conectada: ';
+                    await printer.shareText(text);
+                    setNotice({ text: `${why}se abrió el menú para compartir.`, error: false });
+                }
             }
         } catch (cause) {
             setNotice({ text: cashErrorText(cause, 'No se pudo imprimir el ticket.'), error: true });

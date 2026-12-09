@@ -23,7 +23,7 @@ import './payment.css';
 const OpenShiftFlow = lazy(() => import('../../cash/OpenShiftFlow'));
 
 export type PaymentApi = FlowApi & Pick<WaiterApi, 'orderDetail' | 'paymentMethods' | 'cashShiftStatus' | 'settings' | 'splitEvenly' | 'splitByItems' | 'splitByAmount' | 'invoicePdf' | 'splitInvoices' | 'splitInvoicePdf' | 'getSplitPlan'> &
-    Partial<Pick<WaiterApi, 'floorPlan' | 'resolvedSettings'>>;
+    Partial<Pick<WaiterApi, 'floorPlan' | 'resolvedSettings' | 'invoiceData'>>;
 export type PaymentMode = 'single' | 'mixed' | 'split';
 
 export interface PaymentScreenProps {
@@ -387,7 +387,7 @@ export default function PaymentScreen({ api, user, orderId, initialMode = 'singl
     }
     if (done) {
         // The PDF route needs invoices.view (server invoice.routes); without it, or without a fiscal invoice, there is nothing to share.
-        const invoice = done.invoiceNumber && !done.invoiceError && can(user, 'invoices.view') ? { load: () => api.invoicePdf(id), fileName: `factura-${done.invoiceNumber}.pdf` } : undefined;
+        const invoice = done.invoiceNumber && !done.invoiceError && can(user, 'invoices.view') ? { load: () => api.invoicePdf(id), fileName: `factura-${done.invoiceNumber}.pdf`, loadSnapshot: api.invoiceData ? () => api.invoiceData!(id) : undefined } : undefined;
         // Diner invoices (order settled per diner): one PDF each, same permission.
         const dinerInvoice = !done.invoiceNumber && !done.invoiceError && (done.dinerInvoices?.length ?? 0) > 0 && can(user, 'invoices.view') ? { load: (splitInvoiceId: number) => api.splitInvoicePdf(splitInvoiceId) } : undefined;
         return <PaymentDone data={done} onFinish={onFinished} onSurvey={onSurvey ? () => onSurvey({ orderId: id, waiterName: typeof loaded.order.user?.name === 'string' ? loaded.order.user.name : '' }) : undefined} invoice={invoice} dinerInvoice={dinerInvoice} />;

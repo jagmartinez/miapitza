@@ -22,7 +22,7 @@ import { initialsOf, normalizeOrders, normalizePlan, ordersByTable, tableState, 
 import './tables.css';
 import './sheets.css';
 
-export type TablesApi = Pick<WaiterApi, 'floorPlan' | 'activeOrders' | 'orderDetail' | 'createOrder' | 'transfer' | 'groupTables' | 'invoicePdf'>;
+export type TablesApi = Pick<WaiterApi, 'floorPlan' | 'activeOrders' | 'orderDetail' | 'createOrder' | 'transfer' | 'groupTables' | 'invoicePdf'> & Partial<Pick<WaiterApi, 'preinvoice' | 'invoiceData'>>;
 /** Where the order screen should land. */
 export type OrderIntent = 'view' | 'pay' | 'invoice';
 
@@ -44,7 +44,7 @@ export interface TablesScreenProps {
     ready?: ReadyNotice[];
     onDismissReady?: (orderId: number) => void;
     /** Where the invoice PDF goes (the share sheet by default). */
-    printer?: Pick<PrintOut, 'sharePdf'>;
+    printer?: Pick<PrintOut, 'sharePdf'> & Partial<Pick<PrintOut, 'configured' | 'printInvoice'>>;
 }
 
 const LIVE_EVENTS = ['ORDER_UPDATE', 'TABLE_STATUS_CHANGED', 'ORDER_READY', 'KITCHEN_NOTIFICATION'] as const;
@@ -71,6 +71,32 @@ export function TablesScreen({ session, api, realtime, queue, invalidate, onOpen
 
     const alive = useRef(true);
     const seq = useRef(0);
+
+    // Printing buttons only exist when this tablet has a Bluetooth printer: without one the sheet is what it always was.
+    const [hasPrinter, setHasPrinter] = useState(false);
+    useEffect(() => {
+        let live = true;
+        void printer.configured?.().then(
+            (ok) => live && setHasPrinter(ok),
+            () => undefined,
+        );
+        return () => {
+            live = false;
+        };
+    }, [printer]);
+
+    /** Issues the pre-invoice (as the web does) and prints the cuenta. A print failure leaves the pre-invoice issued. */
+    const printBill = async (order: ActiveOrder) => {
+        if (!api.preinvoice || !printer.printInvoice) return;
+        const snapshot = await api.preinvoice(Number(order.id));
+        if (!snapshot || typeof snapshot !== 'object' || !('invoiceNumber' in snapshot) || !snapshot.invoiceNumber) throw new Error('El documento no devolvió una referencia imprimible.');
+        await printer.printInvoice(async () => snapshot, 'cuenta');
+    };
+    const printInvoice = async (order: ActiveOrder) => {
+        const loadSnapshot = api.invoiceData;
+        if (!loadSnapshot || !printer.printInvoice) return;
+        await printer.printInvoice(() => loadSnapshot(Number(order.id)), 'factura');
+    };
 
     const load = useCallback(
         async (fresh: boolean): Promise<boolean> => {
@@ -398,6 +424,8 @@ export function TablesScreen({ session, api, realtime, queue, invalidate, onOpen
                     onClose={() => setSheet(null)}
                     onAction={(action) => runAction(action, sheet.table, sheet.order)}
                     onInvoicePdf={async (order) => printer.sharePdf(await api.invoicePdf(Number(order.id)), `factura-${order.invoiceNumber}.pdf`)}
+                    onPrintBill={hasPrinter ? printBill : undefined}
+                    onPrintInvoice={hasPrinter ? printInvoice : undefined}
                 />
             )}
         </main>
