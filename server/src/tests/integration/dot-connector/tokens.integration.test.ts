@@ -383,6 +383,42 @@ describe('refresh', () => {
         expect((await grantOf(conn.familyId))?.revokedAt).toBeNull();
     });
 
+    it('reúso fuera de la gracia con resource o scope inválidos igual revoca con REUSO', async () => {
+        const s = await seedUser();
+        const conn = await connect(t.app, s);
+        expect((await refresh(t.app, conn.refresh)).status).toBe(200);
+        advance(61 * SEC);
+        const res = await refresh(t.app, conn.refresh, { resource: 'https://otro.test/mcp', scope: 'dot:hr.decide' });
+        expect(res.status).toBe(400);
+        expect(res.body.error).toBe('invalid_grant');
+        expect((await grantOf(conn.familyId))?.revokedReason).toBe('REUSO');
+    });
+
+    it('rotación ganada por otra petición entre la lectura y rotateRefresh → already_used, relectura y mismo par', async () => {
+        const s = await seedUser();
+        const conn = await connect(t.app, s);
+        const deps = t.provider.consentDeps;
+        const real = deps.buildAuthContext;
+        let winner: Record<string, unknown> | null = null;
+        // La petición B ya leyó el refresh sin usar; antes de que rote, A rota.
+        deps.buildAuthContext = async (userId: number) => {
+            deps.buildAuthContext = real;
+            const a = await refresh(t.app, conn.refresh);
+            expect(a.status).toBe(200);
+            winner = a.body;
+            return real(userId);
+        };
+        const b = await refresh(t.app, conn.refresh);
+        expect(b.status).toBe(200);
+        expect(winner).not.toBeNull();
+        expect(b.body.access_token).toBe(winner!.access_token);
+        expect(b.body.refresh_token).toBe(winner!.refresh_token);
+        expect((await grantOf(conn.familyId))?.revokedAt).toBeNull();
+        expect(await prisma.oAuthToken.count({ where: { familyId: conn.familyId } })).toBe(4);
+        const logged = (console.log as jest.Mock).mock.calls.map(args => String(args[0])).join(' ');
+        expect(logged).toContain('dot_refresh_gracia');
+    });
+
     it('refresh con scope= vacío conserva [dot:read]', async () => {
         const s = await seedUser();
         const conn = await connect(t.app, s);

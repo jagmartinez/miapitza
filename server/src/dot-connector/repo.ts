@@ -457,6 +457,13 @@ export function findToken(tokenHash: string, db: Db = prisma): Promise<TokenWith
  * En una sola transacción marca el refresh como usado (guardando `graceEnc`,
  * el par sucesor cifrado, en el mismo UPDATE) y crea los tokens sucesores en
  * la misma familia. La validez del grant y del cliente la comprueba el llamador.
+ *
+ * Las rotaciones de una familia se serializan con `SELECT ... FOR UPDATE` sobre
+ * su `OAuthGrant`, tomado antes de tocar `OAuthToken`: sin él, dos refresh
+ * simultáneos chocaban en InnoDB (el UPDATE en espera del segundo retenía un
+ * candado de hueco que bloqueaba el INSERT de los sucesores del primero) y uno
+ * moría por deadlock. La familia se ubica fuera de la transacción para que la
+ * lectura posterior al UPDATE vea lo último confirmado.
  */
 export async function rotateRefresh(
     oldHash: string,
@@ -464,7 +471,10 @@ export async function rotateRefresh(
     successor: { tokens: NewToken[]; graceEnc: string | null },
     db: Db = prisma,
 ): Promise<'rotated' | 'already_used' | 'not_found'> {
+    const located = await db.oAuthToken.findUnique({ where: { tokenHash: oldHash }, select: { familyId: true } });
+    if (!located) return 'not_found';
     return inTransaction(db, async tx => {
+        await tx.$queryRaw`SELECT id FROM \`OAuthGrant\` WHERE familyId = ${located.familyId} FOR UPDATE`;
         const consumed = await tx.oAuthToken.updateMany({
             where: { tokenHash: oldHash, type: 'REFRESH', usedAt: null, expiresAt: { gt: now } },
             data: { usedAt: now, graceEnc: successor.graceEnc },

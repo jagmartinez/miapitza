@@ -230,6 +230,16 @@ export async function exchangeAuthorizationCode(
 // ---------------------------------------------------------------- Refresh
 
 /**
+ * Ventana de gracia, por tiempo. Simétrica: `usedAt` lo escribe solo el
+ * servidor, y una petición que tomó `now` antes que la que rotó ve un delta
+ * negativo (orden o desfase de reloj).
+ */
+function withinGrace(deps: TokenDeps, usedAt: Date | null, now: Date): boolean {
+    const graceMs = deps.cfg.refreshGraceMs;
+    return usedAt !== null && graceMs > 0 && Math.abs(now.getTime() - usedAt.getTime()) <= graceMs;
+}
+
+/**
  * Refresh ya usado: dentro de la gracia (por tiempo, nunca por `graceEnc`)
  * devuelve el mismo par sucesor; fuera de ella, o sin par legible, revoca la
  * familia (REUSO).
@@ -238,10 +248,7 @@ async function replayOrRevoke(deps: TokenDeps, row: TokenWithGrant, clientId: st
     const grantType = 'refresh_token';
     const usedAt = row.usedAt?.getTime();
     const deltaMs = usedAt === undefined ? Number.POSITIVE_INFINITY : now.getTime() - usedAt;
-    const graceMs = deps.cfg.refreshGraceMs;
-    // Simétrica: `usedAt` lo escribe solo el servidor, y una petición que tomó
-    // `now` antes que la que rotó ve un delta negativo (orden o desfase de reloj).
-    const inGrace = graceMs > 0 && Math.abs(deltaMs) <= graceMs;
+    const inGrace = withinGrace(deps, row.usedAt, now);
     if (inGrace && row.clientId === clientId && !row.grant.revokedAt && row.graceEnc) {
         let pair: GracePair | null = null;
         try {
@@ -284,6 +291,8 @@ export async function exchangeRefreshToken(
         throw rejectGrant(grantType, 'refresh_otro_cliente', clientId, INVALID_REFRESH);
     }
     if (row.grant.revokedAt) throw rejectGrant(grantType, 'familia_revocada', clientId, INVALID_REFRESH);
+    // Reúso fuera de la gracia: revoca (REUSO) antes de mirar resource o scopes.
+    if (row.usedAt && !withinGrace(deps, row.usedAt, now)) return replayOrRevoke(deps, row, clientId, now);
     if (!row.usedAt && row.expiresAt.getTime() <= now.getTime()) {
         throw rejectGrant(grantType, 'refresh_vencido', clientId, INVALID_REFRESH);
     }
