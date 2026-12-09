@@ -90,6 +90,7 @@ export function KitchenBoard({ api, printer, realtime, canManage, onOpenPrinter,
     const [serverRecent, setServerRecent] = useState<KitchenBatch[]>([]);
     const [showRecent, setShowRecent] = useState(false);
     const [reprintError, setReprintError] = useState<string | undefined>();
+    const [reprinting, setReprinting] = useState<ReadonlySet<string>>(new Set());
     const soundRef = useRef(sound);
     soundRef.current = sound;
 
@@ -121,15 +122,23 @@ export function KitchenBoard({ api, printer, realtime, canManage, onOpenPrinter,
         if (printedCount > 0) void reloadQueue();
     }, [printedCount, reloadQueue]);
     const printing = printer !== undefined && printer.status !== 'off';
+    const reprintingRef = useRef(new Set<string>());
     const reprint = printer?.reprint;
     const reprintBatch = useCallback(
         async (b: KitchenBatch) => {
+            const key = batchKey(b);
+            if (reprintingRef.current.has(key)) return; // double tap: one copy only
+            reprintingRef.current.add(key);
+            setReprinting(new Set(reprintingRef.current));
             setReprintError(undefined);
             try {
                 await reprint?.(b.kitchenBatchId);
                 await reloadQueue();
             } catch (cause) {
                 setReprintError(cause instanceof Error && cause.message ? cause.message : 'No se pudo reimprimir');
+            } finally {
+                reprintingRef.current.delete(key);
+                setReprinting(new Set(reprintingRef.current));
             }
         },
         [reprint, reloadQueue],
@@ -267,6 +276,7 @@ export function KitchenBoard({ api, printer, realtime, canManage, onOpenPrinter,
                             starting={starting.has(batchKey(b))}
                             onStart={() => void start(b)}
                             onReady={() => commit.markReady(b)}
+                            reprinting={reprinting.has(batchKey(b))}
                             onReprint={printer && printer.status !== 'off' ? () => void reprintBatch(b) : undefined}
                         />
                     ))}

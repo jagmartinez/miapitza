@@ -213,4 +213,68 @@ describe('useKitchenPrinter', () => {
         expect(s.pending.mock.calls.length).toBe(n);
         expect(app.listeners.every((l) => (l.remove as ReturnType<typeof vi.fn>).mock.calls.length === 1)).toBe(true);
     });
+
+    it('keeps the error while the only pending job is still leased (claim claimed:false); clears when nothing is pending', async () => {
+        let fail = true;
+        let jobs = [{ id: 1, createdAt: '2026-11-21T10:00:00.000Z' }];
+        const s = setup({
+            pending: async () => jobs,
+            print: async () => {
+                if (fail) throw new PrinterError('unavailable');
+            },
+        });
+        const h = mount(s);
+        await flush();
+        expect(h.result.current.status).toBe('error');
+        (s.api.claim as ReturnType<typeof vi.fn>).mockResolvedValue({ claimed: false });
+        await tick(30_000);
+        expect(h.result.current.status).toBe('error');
+        expect(h.result.current.lastError).toBe('Impresora apagada o fuera de alcance');
+        jobs = [];
+        await tick(30_000);
+        expect(h.result.current.status).toBe('ok');
+    });
+
+    it('shows the server Spanish message for API failures in cycles and reprint, never raw axios text', async () => {
+        const axiosLike = Object.assign(new Error('Request failed with status code 409'), {
+            isAxiosError: true,
+            response: { status: 409, data: { message: 'La tanda no tiene líneas para imprimir' } },
+        });
+        const s = setup({ pending: async () => Promise.reject(axiosLike) });
+        (s.api.reprintBatch as ReturnType<typeof vi.fn>).mockRejectedValue(axiosLike);
+        const h = mount(s);
+        await flush();
+        expect(h.result.current.status).toBe('error');
+        expect(h.result.current.lastError).toContain('La tanda no tiene líneas para imprimir');
+        let msg = '';
+        await act(async () => {
+            await h.result.current.reprint(7).catch((e: Error) => {
+                msg = e.message;
+            });
+        });
+        expect(msg).toContain('La tanda no tiene líneas para imprimir');
+        expect(msg).not.toContain('status code');
+    });
+
+    it('a queued follow-up does not run after enabled turns false', async () => {
+        let release!: () => void;
+        let calls = 0;
+        const s = setup({
+            pending: () => {
+                calls++;
+                return calls === 1 ? new Promise((r) => { release = () => r([]); }) : Promise.resolve([]);
+            },
+        });
+        const h = renderHook((p: { enabled: boolean }) =>
+            useKitchenPrinter({ api: s.api, service: s.service, store: s.store, realtime: s.rt, branchId: 3, enabled: p.enabled }),
+            { initialProps: { enabled: true } },
+        );
+        await flush();
+        s.rt.emit('KITCHEN_PRINT_JOB'); // queues the follow-up
+        h.rerender({ enabled: false });
+        release();
+        await flush();
+        await tick(60_000);
+        expect(calls).toBe(1);
+    });
 });

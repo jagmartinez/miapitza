@@ -3,6 +3,7 @@ import { App } from '@capacitor/app';
 import { kitchenPayload } from '@web/printing/escpos/templates';
 import { reprintKitchenBatch, runKitchenPrintCycle, type KitchenPrintApi, type PendingConfirmStore } from '@web/printing/kitchenCycle';
 import { PrinterError } from '@web/printing/transport';
+import { getApiErrorMessage } from '@web/utils/apiError';
 import type { PrintService } from '../print/printService';
 import type { KitchenRealtime } from './useKitchenQueue';
 
@@ -33,7 +34,7 @@ const TRIGGERS = ['KITCHEN_PRINT_JOB', 'ORDER_SENT_TO_KITCHEN', 'ORDER_UPDATE', 
 
 function errorText(cause: unknown): string {
     if (cause instanceof PrinterError) return cause.message;
-    return 'Sin conexión con el servidor';
+    return getApiErrorMessage(cause, 'No se pudo imprimir');
 }
 
 export function useKitchenPrinter(o: UseKitchenPrinterOptions): KitchenPrinter {
@@ -67,10 +68,23 @@ export function useKitchenPrinter(o: UseKitchenPrinterOptions): KitchenPrinter {
             try {
                 const d = await deps(id);
                 if (!d) return;
-                const r = await runKitchenPrintCycle(d);
+                let pendingJobs: number | undefined;
+                const api: KitchenPrintApi = {
+                    ...d.api,
+                    pending: async (b) => {
+                        const jobs = await d.api.pending(b);
+                        pendingJobs = jobs.length;
+                        return jobs;
+                    },
+                };
+                const r = await runKitchenPrintCycle({ ...d, api });
                 if (!alive.current) return;
                 if (r.printed > 0) setPrintedCount((n) => n + r.printed);
-                setFailure(r.lastError ? errorText(r.lastError) : r.apiError !== undefined ? errorText(r.apiError) : undefined);
+                if (r.lastError) setFailure(errorText(r.lastError));
+                else if (r.apiError !== undefined) setFailure(errorText(r.apiError));
+                // A job skipped because its claim is still leased (our own failed attempt) proves nothing:
+                // only a print, or nothing pending, clears a standing error.
+                else if (r.printed > 0 || pendingJobs === 0) setFailure(undefined);
             } catch (cause) {
                 if (alive.current) setFailure(errorText(cause));
             }
@@ -79,8 +93,7 @@ export function useKitchenPrinter(o: UseKitchenPrinterOptions): KitchenPrinter {
     );
 
     const trigger = useCallback(() => {
-        const id = optsRef.current.branchId;
-        if (!optsRef.current.enabled || id === null) return;
+        if (!optsRef.current.enabled || optsRef.current.branchId === null) return;
         if (running.current) {
             again.current = true; // one follow-up run after the current cycle, never a parallel one
             return;
@@ -88,10 +101,14 @@ export function useKitchenPrinter(o: UseKitchenPrinterOptions): KitchenPrinter {
         running.current = true;
         void (async () => {
             try {
-                do {
+                for (;;) {
+                    // Latest options each pass: a queued follow-up must not outlive a disable or a branch change.
+                    const { enabled: on, branchId: id } = optsRef.current;
+                    if (!on || id === null || !alive.current) break;
                     again.current = false;
                     await runOnce(id);
-                } while (again.current && alive.current);
+                    if (!again.current) break;
+                }
             } finally {
                 running.current = false;
             }
@@ -132,7 +149,11 @@ export function useKitchenPrinter(o: UseKitchenPrinterOptions): KitchenPrinter {
             if (id === null) throw new PrinterError('not-configured');
             const d = await deps(id);
             if (!d) throw new PrinterError('not-configured');
-            await reprintKitchenBatch({ ...d, batchId });
+            try {
+                await reprintKitchenBatch({ ...d, batchId });
+            } catch (cause) {
+                throw new Error(errorText(cause));
+            }
         },
         [deps],
     );
