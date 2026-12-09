@@ -5,7 +5,7 @@ import { createOAuthMetadata, mcpAuthRouter } from '@modelcontextprotocol/sdk/se
 import type { OAuthMetadata } from '@modelcontextprotocol/sdk/shared/auth.js';
 import type { DotConfig } from './config';
 import { consentCsp, handleConsentCancel, handleConsentPost, renderRedirectRejected } from './consent';
-import { READ_SCOPE } from './constants';
+import { GRANTABLE_SCOPES } from './constants';
 import { logDot } from './log';
 import { esc, sendMessagePage, setAuthorizeHeaders } from './pages';
 import type { DotOAuthProvider } from './provider';
@@ -57,7 +57,7 @@ export function buildOAuthRouter(provider: DotOAuthProvider, cfg: DotConfig, opt
     const router = express.Router();
     const csp = consentCsp(cfg);
     const issuerUrl = new URL(cfg.publicBaseUrl);
-    const scopesSupported = [READ_SCOPE];
+    const scopesSupported = [...GRANTABLE_SCOPES];
 
     // Metadatos propios (se sirven en el paso 1); su `issuer` es el `iss` de RFC 9207.
     const metadata: OAuthMetadata & {

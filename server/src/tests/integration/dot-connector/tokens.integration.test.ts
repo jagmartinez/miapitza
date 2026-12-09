@@ -7,7 +7,7 @@ import type { Express } from 'express';
 import prisma from '../../../utils/prisma';
 import { loadDotConfig } from '../../../dot-connector/config';
 import { newOpaqueToken, sha256Hex } from '../../../dot-connector/crypto';
-import { createCode, createPreAuth, findToken, purgeExpired, revokeGrantsOfCompany, rotateRefresh, upsertClient } from '../../../dot-connector/repo';
+import { createCode, createPreAuth, findActiveGrantOfCompany, findToken, purgeExpired, revokeGrantsOfCompany, rotateRefresh, upsertClient } from '../../../dot-connector/repo';
 import { revokeDotGrantsForUser } from '../../../dot-connector/revocation';
 import { AuditLogService } from '../../../services/audit-log.service';
 import { REDIRECT, makeTestApp, type TestApp } from './test-app';
@@ -59,7 +59,7 @@ function pkce() {
     return { verifier, challenge };
 }
 
-async function newCode(s: Seeded, opts: { replaceExisting?: boolean; clientId?: string } = {}) {
+async function newCode(s: Seeded, opts: { replaceExisting?: boolean; clientId?: string; scopes?: string[] } = {}) {
     const code = newOpaqueToken();
     const { verifier, challenge } = pkce();
     const row = await createCode({
@@ -67,7 +67,7 @@ async function newCode(s: Seeded, opts: { replaceExisting?: boolean; clientId?: 
         clientId: opts.clientId ?? CLIENT,
         userId: s.userId,
         companyId: s.companyId,
-        scopes: ['dot:read'],
+        scopes: opts.scopes ?? ['dot:read'],
         codeChallenge: challenge,
         redirectUri: REDIRECT,
         resource: RESOURCE,
@@ -106,7 +106,7 @@ function refresh(app: Express, refreshToken: string, over: Record<string, string
 
 interface Connected { access: string; refresh: string; familyId: string; body: Record<string, unknown> }
 
-async function connect(app: Express, s: Seeded, opts: { replaceExisting?: boolean } = {}): Promise<Connected> {
+async function connect(app: Express, s: Seeded, opts: { replaceExisting?: boolean; scopes?: string[] } = {}): Promise<Connected> {
     const c = await newCode(s, opts);
     const res = await exchange(app, c.code, c.verifier);
     expect(res.status).toBe(200);
@@ -718,12 +718,161 @@ describe('verifyAccessToken', () => {
         expect(info.scopes).toEqual(['dot:read']);
         expect(info.expiresAt).toBe(Math.floor((issuedAt + 3600 * SEC) / 1000));
         expect(info.resource?.href).toBe(RESOURCE);
-        const extra = info.extra as { familyId: string; clientId: string; scopes: string[]; ctx: { companyId: number } };
+        const extra = info.extra as { familyId: string; clientId: string; scopes: string[]; familyScopes: string[]; ctx: { companyId: number } };
         expect(extra.familyId).toBe(conn.familyId);
         expect(extra.clientId).toBe(CLIENT);
         expect(extra.scopes).toEqual(['dot:read']);
+        expect(extra.familyScopes).toEqual(['dot:read']);
         expect(extra.ctx.companyId).toBe(s.companyId);
         expect((await grantOf(conn.familyId))?.lastUsedAt?.getTime()).toBe(issuedAt);
+    });
+});
+
+// ------------------------------------------------- dot:hr.decide en la familia
+
+const DECIDE = ['dot:read', 'dot:hr.decide'];
+const DAY_MS = 24 * 3600 * SEC;
+const DECIDE_GRACE_MS = 10 * SEC;
+
+describe('autoridad dot:hr.decide en la familia', () => {
+    it('canje con decisión: scope concedido en la respuesta; familyExpiresAt = +30 d; sin decisión null', async () => {
+        const s = await seedUser();
+        const issuedAt = nowMs;
+        const conn = await connect(t.app, s, { scopes: DECIDE });
+        // Desviación consciente de RFC 6749 §3.3: el canje devuelve lo concedido.
+        expect(conn.body.scope).toBe('dot:read dot:hr.decide');
+        const grant = await grantOf(conn.familyId);
+        expect(grant?.scopes).toEqual(DECIDE);
+        expect(grant?.familyExpiresAt?.getTime()).toBe(issuedAt + 30 * DAY_MS);
+        const refreshRow = await findToken(sha256Hex(conn.refresh));
+        expect(refreshRow?.expiresAt.getTime()).toBe(issuedAt + 30 * DAY_MS);
+
+        const s2 = await seedUser();
+        const plain = await connect(t.app, s2);
+        expect(plain.body.scope).toBe('dot:read');
+        expect((await grantOf(plain.familyId))?.familyExpiresAt).toBeNull();
+    });
+
+    it("refresh con scope=dot:read en familia de decisión: token 'dot:read', grant.scopes intacto y familyScopes con decisión", async () => {
+        const s = await seedUser();
+        const conn = await connect(t.app, s, { scopes: DECIDE });
+        const res = await refresh(t.app, conn.refresh, { scope: 'dot:read' });
+        expect(res.status).toBe(200);
+        expect(res.body.scope).toBe('dot:read');
+        expect((await grantOf(conn.familyId))?.scopes).toEqual(DECIDE);
+        const info = await t.provider.verifyAccessToken(res.body.access_token);
+        expect(info.scopes).toEqual(['dot:read']);
+        const extra = info.extra as { scopes: string[]; familyScopes: string[] };
+        expect(extra.scopes).toEqual(['dot:read']);
+        expect(extra.familyScopes).toEqual(DECIDE);
+        // Un refresh sin scope tras la reducción no amplía el token.
+        const next = await refresh(t.app, res.body.refresh_token);
+        expect(next.body.scope).toBe('dot:read');
+        expect(((await t.provider.verifyAccessToken(next.body.access_token)).extra as { familyScopes: string[] }).familyScopes).toEqual(DECIDE);
+    });
+
+    it('el refresh sucesor nunca vence después de familyExpiresAt', async () => {
+        const s = await seedUser();
+        const conn = await connect(t.app, s, { scopes: DECIDE });
+        const grant = await grantOf(conn.familyId);
+        advance(5 * DAY_MS);
+        const res = await refresh(t.app, conn.refresh);
+        expect(res.status).toBe(200);
+        const successor = await findToken(sha256Hex(res.body.refresh_token));
+        expect(successor?.expiresAt.getTime()).toBe(grant!.familyExpiresAt!.getTime());
+    });
+
+    it('refresh pasado familyExpiresAt → invalid_grant y grant VENCIDA con DOT_REVOKED VENCIDA_30_DIAS', async () => {
+        const s = await seedUser();
+        const conn = await connect(t.app, s, { scopes: DECIDE });
+        advance(30 * DAY_MS + SEC);
+        const res = await refresh(t.app, conn.refresh);
+        expect(res.status).toBe(400);
+        expect(res.body.error).toBe('invalid_grant');
+        const grant = await grantOf(conn.familyId);
+        expect(grant?.revokedReason).toBe('VENCIDA');
+        const audits = await auditsOf(s, 'DOT_REVOKED');
+        expect(audits).toHaveLength(1);
+        expect(audits[0].details).toMatchObject({ detalle: 'VENCIDA_30_DIAS', motivo: 'VENCIDA', familyId: conn.familyId });
+    });
+
+    it('verifyAccessToken pasado familyExpiresAt (access aún vigente) → lanza y grant VENCIDA', async () => {
+        const s = await seedUser();
+        const conn = await connect(t.app, s, { scopes: DECIDE });
+        await prisma.oAuthGrant.update({ where: { familyId: conn.familyId }, data: { familyExpiresAt: new Date(nowMs - 1) } });
+        await expect(t.provider.verifyAccessToken(conn.access)).rejects.toThrow();
+        expect((await grantOf(conn.familyId))?.revokedReason).toBe('VENCIDA');
+        expect(await auditsOf(s, 'DOT_REVOKED')).toHaveLength(1);
+        // Segunda verificación: ya revocada, sin otra auditoría.
+        await expect(t.provider.verifyAccessToken(conn.access)).rejects.toThrow();
+        expect(await auditsOf(s, 'DOT_REVOKED')).toHaveLength(1);
+    });
+
+    it('familyExpiresAt justo en now ya cuenta como vencida', async () => {
+        const s = await seedUser();
+        const conn = await connect(t.app, s, { scopes: DECIDE });
+        await prisma.oAuthGrant.update({ where: { familyId: conn.familyId }, data: { familyExpiresAt: new Date(nowMs) } });
+        await expect(t.provider.verifyAccessToken(conn.access)).rejects.toThrow();
+        expect((await grantOf(conn.familyId))?.revokedReason).toBe('VENCIDA');
+    });
+
+    it('gracia de 10 s en familia de decisión aunque DOT_REFRESH_GRACE_SECONDS=60: a los 9 s mismo par; a los 11 s REUSO', async () => {
+        const s = await seedUser();
+        const conn = await connect(t.app, s, { scopes: DECIDE });
+        const r1 = await refresh(t.app, conn.refresh);
+        expect(r1.status).toBe(200);
+        advance(9 * SEC);
+        const replay = await refresh(t.app, conn.refresh);
+        expect(replay.status).toBe(200);
+        expect(replay.body.refresh_token).toBe(r1.body.refresh_token);
+        expect(replay.body.access_token).toBe(r1.body.access_token);
+
+        const s2 = await seedUser();
+        const c2 = await connect(t.app, s2, { scopes: DECIDE });
+        expect((await refresh(t.app, c2.refresh)).status).toBe(200);
+        advance(DECIDE_GRACE_MS + SEC);
+        const late = await refresh(t.app, c2.refresh);
+        expect(late.status).toBe(400);
+        expect(late.body.error).toBe('invalid_grant');
+        expect((await grantOf(c2.familyId))?.revokedReason).toBe('REUSO');
+    });
+
+    it('la gracia nunca crece: con DOT_REFRESH_GRACE_SECONDS=5 una familia de decisión conserva 5 s', async () => {
+        const app = makeTestApp({ now: clock, cfg: { refreshGraceMs: 5_000 } });
+        const s = await seedUser();
+        const conn = await connect(app.app, s, { scopes: DECIDE });
+        expect((await refresh(app.app, conn.refresh)).status).toBe(200);
+        advance(7 * SEC);
+        expect((await refresh(app.app, conn.refresh)).status).toBe(400);
+        expect((await grantOf(conn.familyId))?.revokedReason).toBe('REUSO');
+    });
+
+    it('canje con replaceExisting=false y otra familia vencida: la vencida queda VENCIDA y el canje procede', async () => {
+        const s = await seedUser();
+        const old = await connect(t.app, s, { scopes: DECIDE });
+        advance(30 * DAY_MS + SEC);
+        // Vencida pero aún sin revocar: no cuenta como conexión activa.
+        expect(await findActiveGrantOfCompany(s.companyId, clock())).toBeNull();
+        expect((await grantOf(old.familyId))?.revokedAt).toBeNull();
+        const next = await newCode(s, { replaceExisting: false });
+        const res = await exchange(t.app, next.code, next.verifier);
+        expect(res.status).toBe(200);
+        expect((await grantOf(old.familyId))?.revokedReason).toBe('VENCIDA');
+        expect((await grantOf(next.familyId))?.revokedAt).toBeNull();
+        expect((await findActiveGrantOfCompany(s.companyId, clock()))?.familyId).toBe(next.familyId);
+        // La auditoría de la vencida queda a nombre de su dueño.
+        const audits = await auditsOf(s, 'DOT_REVOKED');
+        expect(audits.map(a => (a.details as { familyId?: string }).familyId)).toContain(old.familyId);
+    });
+
+    it('canje con otra familia vigente de decisión y sin reemplazo → sigue siendo conflicto', async () => {
+        const s = await seedUser();
+        const old = await connect(t.app, s, { scopes: DECIDE });
+        advance(DAY_MS);
+        const next = await newCode(s, { replaceExisting: false });
+        const res = await exchange(t.app, next.code, next.verifier);
+        expect(res.status).toBe(400);
+        expect((await grantOf(old.familyId))?.revokedAt).toBeNull();
     });
 });
 

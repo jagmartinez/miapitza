@@ -45,6 +45,17 @@ export function sendMessagePage(res: Response, status: number, csp: string, titl
     sendPage(res, status, csp, title, `<h1>${esc(title)}</h1><p>${html}</p>`);
 }
 
+/** Casilla «Proponer decisiones» (`dot:hr.decide`); siempre visible. */
+export interface DecidirView {
+    checked: boolean;
+    /** Solo cuando el usuario ya está identificado y no tiene 2FA. */
+    disabled: boolean;
+    /** Texto plano que se muestra bajo la casilla. */
+    aviso?: string;
+}
+
+export const DECIDIR_TEXTO = 'Proponer decisiones de horas extra y permisos (tú las confirmas en MiaPitza con tu código de verificación)';
+
 export interface ConsentFormView {
     displayName: string;
     req: string;
@@ -56,6 +67,7 @@ export interface ConsentFormView {
     info?: string;
     /** Si hay una conexión activa: fecha ya formateada para la casilla de reemplazo. */
     replaceSince?: string;
+    decidir: DecidirView;
 }
 
 export function sendConsentForm(res: Response, status: number, csp: string, view: ConsentFormView): void {
@@ -64,6 +76,12 @@ export function sendConsentForm(res: Response, status: number, csp: string, view
             + '<label class="check"><input type="checkbox" name="reemplazar" value="1" required>'
             + `<span>Desconectar el asistente actual (conectado el ${esc(view.replaceSince)})</span></label>`
         : '';
+    const d = view.decidir;
+    // Una casilla deshabilitada no se envía: se muestra sin marcar para no aparentar una elección.
+    const decidir = '<label class="check"><input type="checkbox" name="decidir" value="1"'
+        + (d.checked && !d.disabled ? ' checked' : '') + (d.disabled ? ' disabled' : '') + '>'
+        + `<span>${esc(DECIDIR_TEXTO)}</span></label>`
+        + (d.aviso ? `<p class="aviso" role="note">${esc(d.aviso)}</p>` : '');
     const body = '<h1>Conectar con MiaPitza</h1>'
         + `<p><strong>${esc(view.displayName)}</strong> quiere acceso a tu empresa para:</p>`
         + '<ul><li>Leer informes y pendientes</li></ul>'
@@ -79,6 +97,7 @@ export function sendConsentForm(res: Response, status: number, csp: string, view
         + '<input type="password" id="password" name="password" autocomplete="current-password" maxlength="200" required>'
         + '<label for="codigo">Código de verificación (si tienes 2FA)</label>'
         + '<input type="text" id="codigo" name="codigo" autocomplete="one-time-code" inputmode="numeric" maxlength="32">'
+        + decidir
         + replace
         + '<button type="submit">Autorizar</button></form>'
         // Formulario aparte: sin campos obligatorios, solo la solicitud y su csrf.

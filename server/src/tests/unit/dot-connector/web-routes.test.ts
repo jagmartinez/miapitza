@@ -144,6 +144,8 @@ describe('GET /api/dot-connector/status', () => {
             permisos: ['Leer informes y pendientes'],
             usuario: { id: 11, nombre: 'Ana Admin' },
             cliente: 'ChatGPT (chatgpt.com)',
+            venceEn: null,
+            requiere2fa: false,
         });
         expect(Object.keys(r.body).sort()).toEqual(['avisos', 'conexion', 'habilitado', 'mcpUrl', 'puedeVerRechazos', 'ultimaRevocacion']);
         const raw = JSON.stringify(r.body);
@@ -190,6 +192,72 @@ describe('GET /api/dot-connector/status', () => {
         r = await request(makeApp()).get('/api/dot-connector/status');
         expect(r.body.avisos).toEqual([]);
         expect((db.grantCount.mock.calls[0][0] as any).where).toEqual({ companyId: COMPANY, createdAt: { gt: ago(DAY) } });
+    });
+
+    it('permisos con \'Proponer decisiones…\' solo con el scope en la familia; venceEn de la familia', async () => {
+        const vence = new Date(NOW.getTime() + 20 * DAY);
+        mockDb({ active: grant({ scopes: ['dot:read', 'dot:hr.decide'], familyExpiresAt: vence }) });
+        let r = await request(makeApp()).get('/api/dot-connector/status');
+        expect(r.body.conexion.permisos).toEqual([
+            'Leer informes y pendientes',
+            'Proponer decisiones de horas extra y permisos',
+        ]);
+        expect(r.body.conexion.venceEn).toBe(vence.toISOString());
+
+        mockDb({ active: grant({ scopes: ['dot:read'], familyExpiresAt: null }) });
+        r = await request(makeApp()).get('/api/dot-connector/status');
+        expect(r.body.conexion.permisos).toEqual(['Leer informes y pendientes']);
+        expect(r.body.conexion.venceEn).toBeNull();
+    });
+
+    it('aviso CONEXION_VENCIDA tras VENCIDA, antes de CONECTADO; solo dentro de 7 días y sin familia más nueva', async () => {
+        const revokedAt = ago(2 * HOUR);
+        mockDb({
+            active: grant({ createdAt: ago(HOUR) }),
+            lastRevoked: grant({ revokedAt, revokedReason: 'VENCIDA' }),
+            newerAfterRevoke: 0,
+        });
+        let r = await request(makeApp()).get('/api/dot-connector/status');
+        // El mock permite las dos a la vez para fijar el orden (CONEXION_VENCIDA antes que CONECTADO).
+        expect(r.body.avisos.map((a: any) => a.tipo)).toEqual(['CONEXION_VENCIDA', 'CONECTADO']);
+        expect(r.body.avisos[0]).toEqual({
+            tipo: 'CONEXION_VENCIDA',
+            mensaje: 'La conexión del asistente con permiso para proponer decisiones venció a los 30 días. Conéctala de nuevo si quieres seguir usándola.',
+            en: revokedAt.toISOString(),
+        });
+
+        // Con una familia más nueva, ya no avisa y CONECTADO va después de cualquier aviso previo.
+        mockDb({ active: grant({ createdAt: ago(HOUR) }), lastRevoked: grant({ revokedAt, revokedReason: 'VENCIDA' }), newerAfterRevoke: 1 });
+        r = await request(makeApp()).get('/api/dot-connector/status');
+        expect(r.body.avisos.map((a: any) => a.tipo)).toEqual(['CONECTADO']);
+
+        mockDb({ lastRevoked: grant({ revokedAt: ago(8 * DAY), revokedReason: 'VENCIDA' }) });
+        r = await request(makeApp()).get('/api/dot-connector/status');
+        expect(r.body.avisos).toEqual([]);
+        expect(r.body.ultimaRevocacion.motivo).toBe('VENCIDA');
+    });
+
+    it('conexion.requiere2fa true solo con decisión y sin twoFactorEnabled; avisos nunca contiene SIN_2FA', async () => {
+        const dec = grant({ scopes: ['dot:read', 'dot:hr.decide'], createdAt: ago(HOUR) });
+        const spy = (twoFactorEnabled: boolean) => jest.spyOn(prisma.user, 'findFirst').mockResolvedValue({ id: 11, name: 'Ana Admin', twoFactorEnabled } as never);
+
+        mockDb({ active: dec });
+        spy(false);
+        let r = await request(makeApp()).get('/api/dot-connector/status');
+        expect(r.body.conexion.requiere2fa).toBe(true);
+        expect(r.body.avisos.map((a: any) => a.tipo)).toEqual(['CONECTADO']);
+        expect(JSON.stringify(r.body.avisos)).not.toContain('SIN_2FA');
+
+        mockDb({ active: dec });
+        spy(true);
+        r = await request(makeApp()).get('/api/dot-connector/status');
+        expect(r.body.conexion.requiere2fa).toBe(false);
+
+        // Sin decisión, aunque no tenga 2FA, no se pide.
+        mockDb({ active: grant() });
+        spy(false);
+        r = await request(makeApp()).get('/api/dot-connector/status');
+        expect(r.body.conexion.requiere2fa).toBe(false);
     });
 
     it('INTENTOS_RECHAZADOS solo para SUPERADMIN', async () => {
@@ -385,7 +453,7 @@ describe('POST /api/dot-connector/pre-authorizations', () => {
                 'Elige la conexión OAuth.',
                 'Acepta el aviso de riesgo ("I understand and want to continue").',
                 'Pulsa "Create".',
-                'Inicia sesión con tu usuario y contraseña de MiaPitza (y tu código 2FA si lo tienes).',
+                'Inicia sesión con tu usuario y contraseña de MiaPitza y tu código de verificación. Marca "Proponer decisiones" solo si quieres que el asistente te proponga aprobaciones; requiere la verificación en dos pasos.',
                 'Si falla, vuelve a pulsar Conectar e intenta de nuevo.',
             ],
         });

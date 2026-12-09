@@ -270,6 +270,8 @@ export interface NewGrant {
     scopes: string[];
     resource: string;
     authStamp: string;
+    /** Con `dot:hr.decide`: vencimiento de la familia (creación + 30 días); `null` sin él. */
+    familyExpiresAt?: Date | null;
 }
 
 /** Datos de un token; los campos de familia salen del código o del refresh anterior. */
@@ -289,9 +291,9 @@ export interface ExchangeBuild {
 }
 
 export type ExchangeResult =
-    | { status: 'ok'; revokedFamilyIds: string[] }
+    | { status: 'ok'; revokedFamilyIds: string[]; expiredFamilyIds: string[] }
     | { status: 'reuse'; familyId: string }
-    | { status: 'conflict' }
+    | { status: 'conflict'; expiredFamilyIds: string[] }
     | { status: 'not_found' };
 
 type FamilyFields = Pick<OAuthToken, 'familyId' | 'clientId' | 'userId' | 'companyId'>;
@@ -317,6 +319,8 @@ function tokenRows(tokens: NewToken[], family: FamilyFields, now: Date): Prisma.
  *
  * - `reuse`: el código ya estaba usado. El repositorio NO revoca nada; lo hace el llamador.
  * - `conflict`: hay otra familia activa y `revokeOthers` es `false`. El código queda consumido.
+ *   Las familias de decisión vencidas (`familyExpiresAt <= now`) se revocan con
+ *   `VENCIDA` antes de esa comprobación, así que no cuentan como "otra activa".
  * - `not_found`: el código no existe o venció sin usarse.
  *
  * Los canjes de una misma empresa se serializan con un `SELECT ... FOR UPDATE`
@@ -347,11 +351,22 @@ export async function exchangeCodeAtomically(
         }
 
         const built = await build(code);
+        const expired = await tx.oAuthGrant.findMany({
+            where: { companyId: code.companyId, revokedAt: null, familyExpiresAt: { lte: now } },
+            select: { familyId: true },
+        });
+        const expiredFamilyIds = expired.map(e => e.familyId);
+        if (expiredFamilyIds.length > 0) {
+            await tx.oAuthGrant.updateMany({
+                where: { companyId: code.companyId, familyId: { in: expiredFamilyIds }, revokedAt: null },
+                data: { revokedAt: now, revokedReason: 'VENCIDA' },
+            });
+        }
         const others = await tx.oAuthGrant.findMany({
             where: { companyId: code.companyId, revokedAt: null, familyId: { not: code.familyId } },
             select: { familyId: true },
         });
-        if (others.length > 0 && !built.revokeOthers) return { status: 'conflict' };
+        if (others.length > 0 && !built.revokeOthers) return { status: 'conflict', expiredFamilyIds };
 
         const family: FamilyFields = {
             familyId: code.familyId,
@@ -365,6 +380,7 @@ export async function exchangeCodeAtomically(
                 scopes: asJson(built.grant.scopes),
                 resource: built.grant.resource,
                 authStamp: built.grant.authStamp,
+                familyExpiresAt: built.grant.familyExpiresAt ?? null,
                 createdAt: now,
             },
         });
@@ -379,7 +395,7 @@ export async function exchangeCodeAtomically(
                 data: { revokedAt: now, revokedReason: 'REEMPLAZADA' },
             });
         }
-        return { status: 'ok', revokedFamilyIds };
+        return { status: 'ok', revokedFamilyIds, expiredFamilyIds };
     });
 }
 
@@ -389,10 +405,23 @@ export function findGrant(familyId: string, db: Db = prisma): Promise<OAuthGrant
     return db.oAuthGrant.findUnique({ where: { familyId } });
 }
 
-export function findActiveGrantOfCompany(companyId: number, db: Db = prisma): Promise<OAuthGrant | null> {
+/** La familia activa de la empresa; una de decisión vencida (`familyExpiresAt <= now`) no cuenta. */
+export function findActiveGrantOfCompany(companyId: number, now: Date, db: Db = prisma): Promise<OAuthGrant | null> {
     return db.oAuthGrant.findFirst({
-        where: { companyId, revokedAt: null },
+        where: { companyId, revokedAt: null, OR: [{ familyExpiresAt: null }, { familyExpiresAt: { gt: now } }] },
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    });
+}
+
+/** Solo lectura: familias aún sin revocar cuyo `familyExpiresAt` ya pasó (de todas las empresas). */
+export function listExpiredGrants(
+    now: Date,
+    db: Db = prisma,
+): Promise<Array<Pick<OAuthGrant, 'id' | 'familyId' | 'companyId' | 'userId' | 'clientId'>>> {
+    return db.oAuthGrant.findMany({
+        where: { revokedAt: null, familyExpiresAt: { lte: now } },
+        select: { id: true, familyId: true, companyId: true, userId: true, clientId: true },
+        orderBy: { id: 'asc' },
     });
 }
 

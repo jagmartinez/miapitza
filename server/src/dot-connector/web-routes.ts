@@ -17,6 +17,9 @@ import type { DotConnectorHandle } from './index';
 export const PERMISOS_LECTURA: readonly string[] = ['Leer informes y pendientes'];
 export const MENSAJE_REVOCADO_SEGURIDAD =
     'El asistente IA se desconectó por seguridad (cambio de contraseña o de rol, cuenta desactivada o uso indebido del token). Conéctalo de nuevo si fuiste tú.';
+export const PERMISO_DECIDIR = 'Proponer decisiones de horas extra y permisos';
+export const MENSAJE_CONEXION_VENCIDA =
+    'La conexión del asistente con permiso para proponer decisiones venció a los 30 días. Conéctala de nuevo si quieres seguir usándola.';
 export const MENSAJE_INTENTOS_RECHAZADOS = 'Hubo intentos de conexión rechazados; revisa Asistente IA.';
 const mensajeConectado = (fecha: string) => `Se conectó ChatGPT el ${fecha}. Si no fuiste tú, pulsa Revocar.`;
 
@@ -27,7 +30,8 @@ const VENTANA_SEGURIDAD_MS = 7 * DIA_MS;
 const VENTANA_RECHAZOS_MS = DIA_MS;
 const MAX_RECHAZOS = 20;
 
-export type TipoAviso = 'REVOCADO_POR_SEGURIDAD' | 'INTENTOS_RECHAZADOS' | 'CONECTADO';
+// Sin `SIN_2FA`: el banner muestra `avisos[0]` sin filtrar; `conexion.requiere2fa` lo cubre.
+export type TipoAviso = 'REVOCADO_POR_SEGURIDAD' | 'CONEXION_VENCIDA' | 'INTENTOS_RECHAZADOS' | 'CONECTADO';
 export interface AvisoDot {
     tipo: TipoAviso;
     mensaje: string;
@@ -109,6 +113,7 @@ export function buildDotWebRouter(h: DotConnectorHandle | null, deps: { now?: ()
     const { buildAuthContext } = require('../services/auth-context.service') as typeof import('../services/auth-context.service');
     const { AuditLogService } = require('../services/audit-log.service') as typeof import('../services/audit-log.service');
     const { logDot } = require('./log') as typeof import('./log');
+    const { DECIDE_SCOPE } = require('./constants') as typeof import('./constants');
 
     const clock = deps.now ?? (() => new Date());
     const mcpUrl = h.cfg.resourceUrl;
@@ -129,7 +134,7 @@ export function buildDotWebRouter(h: DotConnectorHandle | null, deps: { now?: ()
         const verRechazos = puedeVerRechazos(user);
 
         const [activa, ultimaRevocada, ultimoRechazo] = await Promise.all([
-            repo.findActiveGrantOfCompany(companyId),
+            repo.findActiveGrantOfCompany(companyId, now),
             repo.findLastRevokedGrantOfCompany(companyId),
             verRechazos ? repo.findLatestRejectionSince(new Date(now.getTime() - VENTANA_RECHAZOS_MS)) : Promise.resolve(null),
         ]);
@@ -137,15 +142,19 @@ export function buildDotWebRouter(h: DotConnectorHandle | null, deps: { now?: ()
         let conexion: Record<string, unknown> | null = null;
         if (activa) {
             const [dueno, cliente] = await Promise.all([
-                prisma.user.findFirst({ where: { id: activa.userId, companyId }, select: { id: true, name: true } }),
+                prisma.user.findFirst({ where: { id: activa.userId, companyId }, select: { id: true, name: true, twoFactorEnabled: true } }),
                 nombreCliente(activa.clientId),
             ]);
+            const decide = Array.isArray(activa.scopes) && activa.scopes.includes(DECIDE_SCOPE);
             conexion = {
                 conectadaEn: activa.createdAt,
                 ultimaActividad: activa.lastUsedAt,
-                permisos: [...PERMISOS_LECTURA],
+                permisos: decide ? [...PERMISOS_LECTURA, PERMISO_DECIDIR] : [...PERMISOS_LECTURA],
                 usuario: dueno ? { id: dueno.id, nombre: dueno.name } : null,
                 cliente,
+                venceEn: activa.familyExpiresAt ?? null,
+                // La decisión se concedió con 2FA; si el dueño lo desactivó, el asistente no puede usarla.
+                requiere2fa: decide && !dueno?.twoFactorEnabled,
             };
         }
 
@@ -158,6 +167,14 @@ export function buildDotWebRouter(h: DotConnectorHandle | null, deps: { now?: ()
             && !(await repo.hasGrantCreatedAfter(companyId, revAt))
         ) {
             avisos.push({ tipo: 'REVOCADO_POR_SEGURIDAD', mensaje: MENSAJE_REVOCADO_SEGURIDAD, en: revAt });
+        }
+        if (
+            ultimaRevocada && revAt
+            && ultimaRevocada.revokedReason === 'VENCIDA'
+            && now.getTime() - revAt.getTime() < VENTANA_SEGURIDAD_MS
+            && !(await repo.hasGrantCreatedAfter(companyId, revAt))
+        ) {
+            avisos.push({ tipo: 'CONEXION_VENCIDA', mensaje: MENSAJE_CONEXION_VENCIDA, en: revAt });
         }
         if (ultimoRechazo) {
             avisos.push({ tipo: 'INTENTOS_RECHAZADOS', mensaje: MENSAJE_INTENTOS_RECHAZADOS, en: ultimoRechazo.createdAt });
@@ -215,7 +232,7 @@ export function buildDotWebRouter(h: DotConnectorHandle | null, deps: { now?: ()
             res.status(403).json({ code: 'DOT_NO_ELEGIBLE', message: 'La sesión no corresponde a la empresa del usuario.' });
             return;
         }
-        const activa = await repo.findActiveGrantOfCompany(companyId);
+        const activa = await repo.findActiveGrantOfCompany(companyId, now);
         if (activa && body.reemplazar !== true) {
             res.status(409).json({
                 code: 'DOT_CONEXION_ACTIVA',
@@ -239,7 +256,7 @@ export function buildDotWebRouter(h: DotConnectorHandle | null, deps: { now?: ()
                 'Elige la conexión OAuth.',
                 'Acepta el aviso de riesgo ("I understand and want to continue").',
                 'Pulsa "Create".',
-                'Inicia sesión con tu usuario y contraseña de MiaPitza (y tu código 2FA si lo tienes).',
+                'Inicia sesión con tu usuario y contraseña de MiaPitza y tu código de verificación. Marca "Proponer decisiones" solo si quieres que el asistente te proponga aprobaciones; requiere la verificación en dos pasos.',
                 'Si falla, vuelve a pulsar Conectar e intenta de nuevo.',
             ],
         });

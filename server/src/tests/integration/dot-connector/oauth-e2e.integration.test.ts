@@ -219,7 +219,7 @@ describe('flujo completo', () => {
         expect(res.body.registration_endpoint).toBe('https://dot.test/register');
         expect(res.body.code_challenge_methods_supported).toEqual(['S256']);
         expect(res.body.token_endpoint_auth_methods_supported).toEqual(['none']);
-        expect(res.body.scopes_supported).toEqual(['dot:read']);
+        expect(res.body.scopes_supported).toEqual(['dot:read', 'dot:hr.decide']);
         expect(res.body.issuer).toBe('https://dot.test/');
         expect(res.body.authorization_response_iss_parameter_supported).toBe(true);
         expect(res.body).not.toHaveProperty('client_id_metadata_document_supported');

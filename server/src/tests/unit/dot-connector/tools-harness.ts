@@ -52,7 +52,7 @@ export function makeCtx(over: Partial<AuthContext> = {}): AuthContext {
 }
 
 function makeAuth(ctx: AuthContext): AuthInfo {
-    const extra: DotAuthExtra = { ctx, familyId: 'fam-1', clientId: 'cli-1', scopes: ['dot:read'] };
+    const extra: DotAuthExtra = { ctx, familyId: 'fam-1', clientId: 'cli-1', scopes: ['dot:read'], familyScopes: ['dot:read'] };
     return {
         token: 'tok',
         clientId: 'cli-1',

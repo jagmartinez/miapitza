@@ -29,7 +29,7 @@ function makeCtx(over: Partial<AuthContext> = {}): AuthContext {
 }
 
 function makeAuth(ctx: AuthContext, scopes = ['dot:read']): AuthInfo {
-    const extra: DotAuthExtra = { ctx, familyId: 'fam-1', clientId: 'cli-1', scopes };
+    const extra: DotAuthExtra = { ctx, familyId: 'fam-1', clientId: 'cli-1', scopes, familyScopes: scopes };
     return {
         token: 'tok-secreto',
         clientId: 'cli-1',

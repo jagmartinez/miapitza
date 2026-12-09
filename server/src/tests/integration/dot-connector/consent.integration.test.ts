@@ -5,6 +5,7 @@ import request from 'supertest';
 import type { Express } from 'express';
 import prisma from '../../../utils/prisma';
 import { sha256Hex } from '../../../dot-connector/crypto';
+import { esc } from '../../../dot-connector/pages';
 import { createPreAuth, upsertClient } from '../../../dot-connector/repo';
 import { LOOPBACK, REDIRECT, makeTestApp, type TestApp } from './test-app';
 
@@ -28,6 +29,8 @@ async function seedUser(opts: {
     status?: 'ACTIVE' | 'INACTIVE';
     companyActive?: boolean;
     recoveryCode?: string;
+    /** Concede `hr.workforce.approve` al rol (necesario para marcar «Proponer decisiones»). */
+    approve?: boolean;
 } = {}): Promise<Seeded> {
     seq += 1;
     const tag = `${RUN}_${seq}`;
@@ -35,7 +38,18 @@ async function seedUser(opts: {
         data: { name: `DOT_CONSENT_${tag}`, active: opts.companyActive ?? true },
     });
     companies.push(company.id);
-    const role = await prisma.role.create({ data: { name: opts.role ?? 'ADMIN', companyId: company.id } });
+    if (opts.approve) {
+        await prisma.permission.upsert({
+            where: { name: 'hr.workforce.approve' }, update: {}, create: { name: 'hr.workforce.approve', description: 'hr.workforce.approve' },
+        });
+    }
+    const role = await prisma.role.create({
+        data: {
+            name: opts.role ?? 'ADMIN',
+            companyId: company.id,
+            ...(opts.approve ? { permissions: { connect: [{ name: 'hr.workforce.approve' }] } } : {}),
+        },
+    });
     const username = `dot_consent_${tag}`;
     const user = await prisma.user.create({
         data: {
@@ -267,7 +281,7 @@ describe('metadatos', () => {
         expect(off.body.client_id_metadata_document_supported).toBeUndefined();
         expect(off.body.token_endpoint_auth_methods_supported).toEqual(['none']);
         expect(off.body.revocation_endpoint_auth_methods_supported).toEqual(['none']);
-        expect(off.body.scopes_supported).toEqual(['dot:read']);
+        expect(off.body.scopes_supported).toEqual(['dot:read', 'dot:hr.decide']);
         expect(off.body.code_challenge_methods_supported).toEqual(['S256']);
 
         const on = await request(makeTestApp({ cfg: { cimdHostAllowlist: ['chatgpt.com'] } }).app)
@@ -590,6 +604,144 @@ describe('POST /authorize/consent: flujo correcto', () => {
     });
 });
 
+const DECIDIR_TEXTO = 'Proponer decisiones de horas extra y permisos (tú las confirmas en MiaPitza con tu código de verificación)';
+const AVISO_SIN_2FA = 'Activa la verificación en dos pasos para proponer decisiones';
+const AVISO_SIN_PERMISO = 'Tu usuario no puede aprobar solicitudes de RH; desmarca «Proponer decisiones»';
+const REC = 'abcd-efgh-ijkl';
+const checkboxOf = (html: string) => /<input type="checkbox" name="decidir"[^>]*>/.exec(html)?.[0] ?? '';
+const codeScopes = async (companyId: number) =>
+    (await prisma.oAuthAuthorizationCode.findFirst({ where: { companyId } }))?.scopes;
+
+describe('casilla «Proponer decisiones» (dot:hr.decide)', () => {
+    it('scope=dot:read explícito: la casilla se muestra siempre, desmarcada y habilitada', async () => {
+        const res = await start(t.app, { scope: 'dot:read' });
+        expect(res.status).toBe(200);
+        const box = checkboxOf(res.text);
+        expect(box).toContain('value="1"');
+        expect(box).not.toContain('checked');
+        expect(box).not.toContain('disabled');
+        expect(res.text).toContain(DECIDIR_TEXTO);
+        // Pedir dot:hr.decide en la URL tampoco la marca ni otorga nada.
+        const asked = await start(t.app, { scope: 'dot:read dot:hr.decide' });
+        expect(checkboxOf(asked.text)).not.toContain('checked');
+    });
+
+    it('decidir=1 con permiso y 2FA: el código trae ambos scopes y el log registra pedidos y otorgados', async () => {
+        const s = await seedUser({ recoveryCode: REC, approve: true });
+        await preAuth(s);
+        const lines: string[] = [];
+        jest.spyOn(console, 'log').mockImplementation((...a: unknown[]) => { lines.push(a.join(' ')); });
+        const f = await begin(t.app);
+        const res = await post(t.app, { ...f, ...creds(s, { codigo: REC, decidir: '1' }) });
+        expect(res.status).toBe(302);
+        expect(await codeScopes(s.companyId)).toEqual(['dot:read', 'dot:hr.decide']);
+        const ok = lines.find(l => l.includes('consentimiento_ok')) ?? '';
+        expect(ok).toContain('scopes_otorgados');
+        expect(ok).toContain('dot:hr.decide');
+        expect(ok).toContain('scopes_pedidos');
+    });
+
+    it("sin decidir: ['dot:read'], aunque tenga permiso y 2FA", async () => {
+        const s = await seedUser({ recoveryCode: REC, approve: true });
+        await preAuth(s);
+        const f = await begin(t.app);
+        const res = await post(t.app, { ...f, ...creds(s, { codigo: REC }) });
+        expect(res.status).toBe(302);
+        expect(await codeScopes(s.companyId)).toEqual(['dot:read']);
+    });
+
+    it('decidir=1 se conserva al pedir 2FA y en la página de reemplazo', async () => {
+        const s = await seedUser({ recoveryCode: REC, approve: true });
+        await preAuth(s);
+        const f = await begin(t.app);
+        const ask = await post(t.app, { ...f, ...creds(s, { decidir: '1' }) });
+        expect(ask.status).toBe(200);
+        expect(ask.text).toContain('Escribe tu código de verificación');
+        expect(checkboxOf(ask.text)).toContain('checked');
+        expect(checkboxOf(ask.text)).not.toContain('disabled');
+
+        await prisma.oAuthGrant.create({
+            data: {
+                familyId: randomUUID(), clientId: CLIENT, userId: s.userId, companyId: s.companyId, scopes: ['dot:read'],
+                resource: RESOURCE, authStamp: 'a'.repeat(64), createdAt: new Date('2026-12-01T18:00:00.000Z'),
+            },
+        });
+        const replace = await post(t.app, { ...f, ...creds(s, { decidir: '1' }) });
+        expect(replace.status).toBe(200);
+        expect(replace.text).toContain('name="reemplazar"');
+        expect(checkboxOf(replace.text)).toContain('checked');
+        // Nada se consumió.
+        expect((await findRequest(f.req))?.usedAt).toBeNull();
+        expect(await prisma.oAuthAuthorizationCode.count({ where: { companyId: s.companyId } })).toBe(0);
+    });
+
+    it('decidir=x o decidir repetido/vacío → 400', async () => {
+        const s = await seedUser({ recoveryCode: REC, approve: true });
+        await preAuth(s);
+        const f = await begin(t.app);
+        for (const decidir of ['x', '0', '', 'true']) {
+            const res = await post(t.app, { ...f, ...creds(s, { codigo: REC, decidir }) });
+            expect(res.status).toBe(400);
+        }
+        expect((await findRequest(f.req))?.usedAt).toBeNull();
+    });
+
+    it('decidir=1 sin hr.workforce.approve: página con el error y nada consumido (ni el código de recuperación)', async () => {
+        const s = await seedUser({ recoveryCode: REC });
+        await preAuth(s);
+        const f = await begin(t.app);
+        const res = await post(t.app, { ...f, ...creds(s, { codigo: REC, decidir: '1' }) });
+        expect(res.status).toBe(200);
+        expect(res.text).toContain(esc(AVISO_SIN_PERMISO));
+        expect(await prisma.oAuthAuthorizationCode.count({ where: { companyId: s.companyId } })).toBe(0);
+        expect((await findRequest(f.req))?.usedAt).toBeNull();
+        expect((await findRequest(f.req))?.attempts).toBe(0);
+        expect(await prisma.oAuthPreAuthorization.count({ where: { userId: s.userId, usedAt: null } })).toBe(1);
+        const user = await prisma.user.findUnique({ where: { id: s.userId }, select: { twoFactorRecoveryCodes: true } });
+        expect(user?.twoFactorRecoveryCodes).toHaveLength(1);
+        // Desmarcando la casilla, la misma solicitud sigue sirviendo con el mismo código.
+        const again = await post(t.app, { ...f, ...creds(s, { codigo: REC }) });
+        expect(again.status).toBe(302);
+        expect(await codeScopes(s.companyId)).toEqual(['dot:read']);
+    });
+
+    it('decidir=1 sin 2FA: aviso, casilla deshabilitada y nada consumido', async () => {
+        const s = await seedUser({ approve: true });
+        await preAuth(s);
+        const f = await begin(t.app);
+        const res = await post(t.app, { ...f, ...creds(s, { decidir: '1' }) });
+        expect(res.status).toBe(200);
+        expect(res.text).toContain(AVISO_SIN_2FA);
+        expect(checkboxOf(res.text)).toContain('disabled');
+        expect(checkboxOf(res.text)).not.toContain('checked');
+        expect(await prisma.oAuthAuthorizationCode.count({ where: { companyId: s.companyId } })).toBe(0);
+        expect((await findRequest(f.req))?.usedAt).toBeNull();
+        expect((await findRequest(f.req))?.attempts).toBe(0);
+        expect(await prisma.oAuthPreAuthorization.count({ where: { userId: s.userId, usedAt: null } })).toBe(1);
+        // Sin la casilla, entra normal con ['dot:read'].
+        const again = await post(t.app, { ...f, ...creds(s) });
+        expect(again.status).toBe(302);
+        expect(await codeScopes(s.companyId)).toEqual(['dot:read']);
+    });
+
+    it('usuario sin 2FA que aún no se identificó (contraseña mala) no revela nada: casilla habilitada', async () => {
+        const s = await seedUser({ approve: true });
+        const f = await begin(t.app);
+        const res = await post(t.app, { ...f, usuario: s.username, password: 'mala', codigo: '', decidir: '1' });
+        expect(res.status).toBe(401);
+        expect(res.text).toContain(GENERIC);
+        expect(checkboxOf(res.text)).not.toContain('disabled');
+        expect(res.text).not.toContain(AVISO_SIN_2FA);
+    });
+
+    it('sin permiso y sin 2FA: primero el error de permiso', async () => {
+        const s = await seedUser();
+        const f = await begin(t.app);
+        const res = await post(t.app, { ...f, ...creds(s, { decidir: '1' }) });
+        expect(res.text).toContain(esc(AVISO_SIN_PERMISO));
+    });
+});
+
 const ISSUER = 'https://dot.test/';
 
 function cancel(app: Express, fields: Record<string, string>, headers: Record<string, string> = { Origin: ORIGIN }) {
@@ -603,6 +755,7 @@ describe('RFC 9207: iss en cada respuesta de autorización', () => {
         const res = await request(t.app).get('/.well-known/oauth-authorization-server');
         expect(res.body.issuer).toBe(ISSUER);
         expect(res.body.authorization_response_iss_parameter_supported).toBe(true);
+        expect(res.body.scopes_supported).toEqual(['dot:read', 'dot:hr.decide']);
     });
 
     it('éxito: el 302 del consentimiento lleva code, state e iss', async () => {

@@ -150,10 +150,10 @@ describe('dot-connector repo (BD real)', () => {
         const first = await connect(s, at(1000), false);
         const code = await codeFor(s, { replaceExisting: true });
         const result = await exchangeCodeAtomically(code.codeHash, at(2000), builder(at(2000), true));
-        expect(result).toEqual({ status: 'ok', revokedFamilyIds: [first.familyId] });
+        expect(result).toEqual({ status: 'ok', revokedFamilyIds: [first.familyId], expiredFamilyIds: [] });
         const old = await findGrant(first.familyId);
         expect(old?.revokedReason).toBe('REEMPLAZADA');
-        expect((await findActiveGrantOfCompany(s.companyId))?.familyId).toBe(code.familyId);
+        expect((await findActiveGrantOfCompany(s.companyId, new Date()))?.familyId).toBe(code.familyId);
     });
 
     it("exchangeCodeAtomically: código inexistente o vencido → 'not_found'", async () => {

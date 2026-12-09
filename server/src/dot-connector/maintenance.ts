@@ -1,8 +1,11 @@
+import { AuditLogService } from '../services/audit-log.service';
 import type { DotConfig } from './config';
 import { DCR_UNUSED_TTL_MS, MAINTENANCE_EVERY_MS } from './constants';
 import type { DotConnectorHandle } from './index';
 import { logDot } from './log';
-import { deleteUnusedDcrClients, listGrantsRevokedBetween, listRejectionsBetween, purgeExpired } from './repo';
+import {
+    deleteUnusedDcrClients, listExpiredGrants, listGrantsRevokedBetween, listRejectionsBetween, purgeExpired, revokeGrant,
+} from './repo';
 
 /**
  * Mantenimiento periódico del conector dot: purga de vencidos, borrado de
@@ -10,8 +13,36 @@ import { deleteUnusedDcrClients, listGrantsRevokedBetween, listRejectionsBetween
  * nuevo (los avisos de Fase 1 son el banner y estos logs; no hay correo).
  */
 
+/**
+ * Revoca con `VENCIDA` (vía `revokeGrant`) las familias de decisión cuyo
+ * `familyExpiresAt` ya pasó y deja `DOT_REVOKED` por cada una. Devuelve cuántas.
+ */
+export async function revokeExpiredFamilies(now: Date): Promise<number> {
+    let revocadas = 0;
+    for (const g of await listExpiredGrants(now)) {
+        // `true` solo si esta llamada la revocó (otra petición pudo hacerlo antes).
+        if (!(await revokeGrant(g.familyId, 'VENCIDA', now))) continue;
+        revocadas += 1;
+        try {
+            await AuditLogService.log({
+                companyId: g.companyId,
+                userId: g.userId,
+                entityType: 'OAuthGrant',
+                entityId: g.id,
+                action: 'DOT_REVOKED',
+                details: { via: 'dot', motivo: 'VENCIDA', causa: 'mantenimiento', familyId: g.familyId, detalle: 'VENCIDA_30_DIAS' },
+            });
+        } catch (error) {
+            // La familia ya quedó revocada: un fallo de auditoría no detiene el ciclo.
+            logDot('auditoria_no_guardada', { accion: 'DOT_REVOKED', familyId: g.familyId, error: error instanceof Error ? error.message.slice(0, 120) : 'desconocido' });
+        }
+    }
+    return revocadas;
+}
+
 /** Purga solicitudes, códigos, pre-autorizaciones, tokens y rechazos vencidos, y DCR sin uso de más de 7 días. */
 export async function runDotMaintenance(now: Date, cfg: DotConfig): Promise<{ purgados: number; clientesBorrados: number }> {
+    await revokeExpiredFamilies(now);
     const purgados = await purgeExpired(now, cfg.refreshGraceMs);
     const clientesBorrados = await deleteUnusedDcrClients(new Date(now.getTime() - DCR_UNUSED_TTL_MS));
     return { purgados, clientesBorrados };

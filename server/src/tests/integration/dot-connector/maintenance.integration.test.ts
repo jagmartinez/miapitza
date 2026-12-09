@@ -49,12 +49,13 @@ async function client(tag: string, kind: 'DCR' | 'CIMD', createdAt: Date, lastUs
     return clientId;
 }
 
-async function grant(s: Seeded, clientId: string, over: { revokedAt?: Date; revokedReason?: 'SEGURIDAD' | 'MANUAL' } = {}) {
+async function grant(s: Seeded, clientId: string, over: { revokedAt?: Date; revokedReason?: 'SEGURIDAD' | 'MANUAL'; familyExpiresAt?: Date } = {}) {
     const familyId = randomUUID();
     await prisma.oAuthGrant.create({
         data: {
             familyId, clientId, userId: s.userId, companyId: s.companyId, scopes: ['dot:read'], resource: RESOURCE,
             authStamp: 'a'.repeat(64), createdAt: ago(10 * DAY), revokedAt: over.revokedAt ?? null, revokedReason: over.revokedReason ?? null,
+            familyExpiresAt: over.familyExpiresAt ?? null,
         },
     });
     return familyId;
@@ -63,6 +64,7 @@ async function grant(s: Seeded, clientId: string, over: { revokedAt?: Date; revo
 afterAll(async () => {
     const companyIds = seeded.map(s => s.companyId);
     await prisma.oAuthToken.deleteMany({ where: { companyId: { in: companyIds } } });
+    await prisma.auditLog.deleteMany({ where: { companyId: { in: companyIds } } });
     await prisma.oAuthGrant.deleteMany({ where: { companyId: { in: companyIds } } });
     await prisma.oAuthAuthorizationCode.deleteMany({ where: { companyId: { in: companyIds } } });
     await prisma.oAuthAuthorizationRequest.deleteMany({ where: { clientId: { in: clientIds } } });
@@ -123,6 +125,35 @@ describe('mantenimiento del conector dot (BD real)', () => {
         expect(r.clientesBorrados).toBeGreaterThanOrEqual(1);
         const left = await prisma.oAuthClient.findMany({ where: { clientId: { in: [sinUso, conFamilia, reciente, usado] } }, select: { clientId: true } });
         expect(left.map(c => c.clientId).sort()).toEqual([conFamilia, reciente, usado].sort());
+    });
+
+    it('familia vencida → queda revocada con VENCIDA y con auditoría; las vigentes y las sin vencimiento no se tocan', async () => {
+        const s = await seedCompany('VENCIDA');
+        const c1 = await client('venc1', 'DCR', ago(DAY), ago(HOUR));
+        const c2 = await client('venc2', 'DCR', ago(DAY), ago(HOUR));
+        const c3 = await client('venc3', 'DCR', ago(DAY), ago(HOUR));
+        const c4 = await client('venc4', 'DCR', ago(DAY), ago(HOUR));
+        const vencida = await grant(s, c1, { familyExpiresAt: ago(1000) });
+        const vigente = await grant(s, c2, { familyExpiresAt: new Date(NOW.getTime() + DAY) });
+        const sinVencimiento = await grant(s, c3);
+        const yaRevocada = await grant(s, c4, { familyExpiresAt: ago(DAY), revokedAt: ago(2 * HOUR), revokedReason: 'MANUAL' });
+
+        await runDotMaintenance(NOW, cfg);
+
+        const rows = await prisma.oAuthGrant.findMany({ where: { familyId: { in: [vencida, vigente, sinVencimiento, yaRevocada] } } });
+        const by = Object.fromEntries(rows.map(r => [r.familyId, r]));
+        expect(by[vencida].revokedReason).toBe('VENCIDA');
+        expect(by[vencida].revokedAt).not.toBeNull();
+        expect(by[vigente].revokedAt).toBeNull();
+        expect(by[sinVencimiento].revokedAt).toBeNull();
+        expect(by[yaRevocada].revokedReason).toBe('MANUAL');
+        const audits = await prisma.auditLog.findMany({ where: { companyId: s.companyId, action: 'DOT_REVOKED' } });
+        expect(audits).toHaveLength(1);
+        expect(audits[0].details).toMatchObject({ detalle: 'VENCIDA_30_DIAS', motivo: 'VENCIDA', familyId: vencida });
+
+        // Idempotente: otro ciclo no vuelve a revocar ni a auditar.
+        await runDotMaintenance(NOW, cfg);
+        expect(await prisma.auditLog.count({ where: { companyId: s.companyId, action: 'DOT_REVOKED' } })).toBe(1);
     });
 
     it('borra rechazos de más de 7 días', async () => {

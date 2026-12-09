@@ -6,14 +6,15 @@ import type { OAuthClientInformationFull } from '@modelcontextprotocol/sdk/share
 import type { DotRejectionKind } from '@prisma/client';
 import prisma from '../utils/prisma';
 import { ROLES } from '../constants/roles';
+import { hasPermission } from '../middlewares/auth';
 import { DUMMY_PASSWORD_HASH } from '../services/auth.service';
 import type { AuthContextResult } from '../services/auth-context.service';
 import type { LoginAttemptService } from '../services/login-attempt.service';
 import type { DotConfig } from './config';
-import { GRANTABLE_SCOPES, MAX_CONSENT_ATTEMPTS, READ_SCOPE } from './constants';
+import { DECIDE_SCOPE, MAX_CONSENT_ATTEMPTS, READ_SCOPE } from './constants';
 import { newOpaqueToken, sha256Hex } from './crypto';
 import { assertDotEligible } from './eligibility';
-import { esc, sendConsentForm, sendMessagePage } from './pages';
+import { esc, sendConsentForm, sendMessagePage, type DecidirView } from './pages';
 import { logDot } from './log';
 import {
     bumpAuthRequestAttempts,
@@ -51,14 +52,25 @@ const CHALLENGE_RE = /^[A-Za-z0-9_-]{43}$/;
 const STATE_MAX = 2048;
 const CLIENT_ID_MAX = 191;
 const LOCK_RE = /temporarily locked/i;
+const MSG_SIN_PERMISO = 'Tu usuario no puede aprobar solicitudes de RH; desmarca «Proponer decisiones»';
+const MSG_SIN_2FA = 'Activa la verificación en dos pasos para proponer decisiones';
+// TODO(Task 4): importar HR_DECIDE_PERMISSION de constants/hr-decide-rules.ts
+const HR_DECIDE_PERMISSION = 'hr.workforce.approve';
 
 // ------------------------------------------------------------------ Puras
 
-/** `undefined`/`[]`/`['']` → `['dot:read']`; intersección con los otorgables; nunca vacía. */
-export function normalizeScopes(requested: string[] | undefined): string[] {
-    const wanted = (requested ?? []).filter(s => typeof s === 'string' && s.length > 0);
-    const granted = GRANTABLE_SCOPES.filter(s => wanted.includes(s));
-    return granted.length > 0 ? [...granted] : [READ_SCOPE];
+/**
+ * Siempre `['dot:read']`: lo que el cliente pide en `scope` solo se registra en
+ * el log. La autoridad de decisión no se pide, la otorga la casilla del
+ * consentimiento (`applyConsentScopes`).
+ */
+export function normalizeScopes(_requested: string[] | undefined): string[] {
+    return [READ_SCOPE];
+}
+
+/** Scopes de la familia: `dot:read` y, solo si el dueño marcó la casilla, `dot:hr.decide`. */
+export function applyConsentScopes(decidir: boolean): string[] {
+    return [...normalizeScopes(undefined), ...(decidir ? [DECIDE_SCOPE] : [])];
 }
 
 /** Nombre fijo según el host de regreso; nunca el `client_name` del cliente. */
@@ -198,8 +210,15 @@ export async function startAuthorization(
             state: params.state ?? null,
             csrfHash: sha256Hex(csrf),
         }, now);
-        logDot('authorize_inicio', { client_id: client.client_id, redirect_uri: redirectUri, scopes });
-        sendConsentForm(res, 200, csp, { displayName: displayNameFor(redirectUri), req: reqId, csrf });
+        // Lo pedido solo se registra aquí (con tope: es texto del cliente); nunca otorga nada.
+        logDot('authorize_inicio', {
+            client_id: client.client_id,
+            redirect_uri: redirectUri,
+            scopes_pedidos: (params.scopes ?? []).slice(0, 8).map(s => String(s).slice(0, 64)),
+        });
+        sendConsentForm(res, 200, csp, {
+            displayName: displayNameFor(redirectUri), req: reqId, csrf, decidir: { checked: false, disabled: false },
+        });
     } catch (error) {
         logDot('authorize_error', { error: errorText(error) });
         sendMessagePage(res, 500, csp, 'Error', esc('No se pudo iniciar la conexión. Intenta de nuevo más tarde.'));
@@ -215,9 +234,10 @@ interface ConsentBody {
     password: string;
     codigo: string;
     reemplazar: boolean;
+    decidir: boolean;
 }
 
-const BODY_LIMITS: Record<string, number> = { req: 64, csrf: 64, usuario: 191, password: 200, codigo: 32, reemplazar: 1 };
+const BODY_LIMITS: Record<string, number> = { req: 64, csrf: 64, usuario: 191, password: 200, codigo: 32, reemplazar: 1, decidir: 1 };
 const REQUIRED_KEYS = ['req', 'csrf', 'usuario', 'password'];
 
 function parseBody(body: unknown): ConsentBody | null {
@@ -229,6 +249,7 @@ function parseBody(body: unknown): ConsentBody | null {
     }
     if (REQUIRED_KEYS.some(key => typeof fields[key] !== 'string')) return null;
     if (fields.reemplazar !== undefined && fields.reemplazar !== '1') return null;
+    if (fields.decidir !== undefined && fields.decidir !== '1') return null;
     return {
         req: fields.req as string,
         csrf: fields.csrf as string,
@@ -236,6 +257,7 @@ function parseBody(body: unknown): ConsentBody | null {
         password: fields.password as string,
         codigo: typeof fields.codigo === 'string' ? fields.codigo : '',
         reemplazar: fields.reemplazar === '1',
+        decidir: fields.decidir === '1',
     };
 }
 
@@ -321,8 +343,13 @@ async function consentPost(req: Request, res: Response, deps: ConsentDeps, csp: 
     // Solo se fija tras verificar la contraseña: a partir de ahí cada página del
     // formulario mantiene la casilla de reemplazo mientras haya conexión activa.
     let replaceSince: string | undefined;
+    // La casilla se conserva en cada página; solo se deshabilita cuando el usuario
+    // ya se identificó (contraseña correcta) y no tiene 2FA: antes no se revela nada.
+    const decidirView: DecidirView = { checked: body.decidir, disabled: false };
     const form = (status: number, extra: { error?: string; info?: string }) =>
-        sendConsentForm(res, status, csp, { displayName, req: body.req, csrf: body.csrf, usuario: body.usuario, replaceSince, ...extra });
+        sendConsentForm(res, status, csp, {
+            displayName, req: body.req, csrf: body.csrf, usuario: body.usuario, replaceSince, decidir: { ...decidirView }, ...extra,
+        });
     const fail = async (texto: string) => {
         await bumpAuthRequestAttempts(idHash);
         form(401, { error: texto });
@@ -369,13 +396,32 @@ async function consentPost(req: Request, res: Response, deps: ConsentDeps, csp: 
         return fail(GENERIC);
     }
 
+    // Identificado: ya se puede mostrar la casilla deshabilitada a quien no tiene 2FA.
+    if (!user.twoFactorEnabled) {
+        decidirView.disabled = true;
+        decidirView.aviso = MSG_SIN_2FA;
+    }
+
     // 8. Elegibilidad dot y conexión activa, ANTES del segundo factor: si hace
     // falta confirmar el reemplazo, el formulario vuelve sin gastar el código 2FA
     // (ni un código de recuperación) y sin contar un fallo. La negativa por
     // elegibilidad sí espera al segundo factor (paso 10).
     const eligibility = assertDotEligible(await deps.buildAuthContext(user.id));
     if (eligibility.ok) {
-        const active = await findActiveGrantOfCompany(eligibility.ctx.companyId);
+        // 8a. «Proponer decisiones»: permiso y 2FA, en este orden y antes de
+        // consumir nada (ni el código 2FA, ni la solicitud, ni la pre-autorización).
+        if (body.decidir) {
+            if (!(await hasPermission(eligibility.ctx, HR_DECIDE_PERMISSION, [ROLES.SUPERADMIN]))) {
+                logDot('consentimiento_rechazado', { causa: 'decidir_sin_permiso', user_id: user.id });
+                return form(200, { error: MSG_SIN_PERMISO });
+            }
+            if (!user.twoFactorEnabled) {
+                logDot('consentimiento_rechazado', { causa: 'decidir_sin_2fa', user_id: user.id });
+                // El aviso ya sale bajo la casilla deshabilitada.
+                return form(200, {});
+            }
+        }
+        const active = await findActiveGrantOfCompany(eligibility.ctx.companyId, now);
         if (active) replaceSince = formatDate(active.createdAt, eligibility.ctx.timezone);
         if (active && !body.reemplazar) {
             return form(200, user.twoFactorEnabled ? { info: 'Escribe tu código de verificación' } : {});
@@ -420,7 +466,7 @@ async function consentPost(req: Request, res: Response, deps: ConsentDeps, csp: 
                 userId: user.id,
                 companyId: ctx.companyId,
                 familyId: randomUUID(),
-                scopes: normalizeScopes(asScopes(request.scopes)),
+                scopes: applyConsentScopes(body.decidir),
                 codeChallenge: request.codeChallenge,
                 redirectUri: request.redirectUri,
                 resource: request.resource,
@@ -457,6 +503,8 @@ async function consentPost(req: Request, res: Response, deps: ConsentDeps, csp: 
         user_id: user.id,
         company_id: ctx.companyId,
         reemplaza: body.reemplazar,
+        scopes_pedidos: asScopes(request.scopes),
+        scopes_otorgados: applyConsentScopes(body.decidir),
     });
     res.redirect(302, buildRedirect(request.redirectUri, outcome.code, request.state ?? undefined));
 }

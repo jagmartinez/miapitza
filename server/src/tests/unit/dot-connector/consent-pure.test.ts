@@ -1,6 +1,6 @@
 import { describe, expect, it } from '@jest/globals';
 import type { DotConfig } from '../../../dot-connector/config';
-import { buildRedirect, consentCsp, displayNameFor, normalizeScopes } from '../../../dot-connector/consent';
+import { applyConsentScopes, buildRedirect, consentCsp, displayNameFor, normalizeScopes } from '../../../dot-connector/consent';
 
 // URL de prueba inventada (fixture); no se copia a producción.
 const CB = 'https://chatgpt.com/connector/oauth/cb';
@@ -30,9 +30,18 @@ describe('normalizeScopes', () => {
         expect(normalizeScopes([])).toEqual(['dot:read']);
     });
 
-    it('interseca con los scopes otorgables y nunca queda vacía', () => {
+    it('lo pedido nunca otorga: siempre [\'dot:read\'], también si pide dot:hr.decide', () => {
+        expect(normalizeScopes(['dot:read'])).toEqual(['dot:read']);
         expect(normalizeScopes(['dot:read', 'dot:hr.decide', 'dot:read'])).toEqual(['dot:read']);
+        expect(normalizeScopes(['dot:hr.decide'])).toEqual(['dot:read']);
         expect(normalizeScopes(['dot:admin'])).toEqual(['dot:read']);
+    });
+});
+
+describe('applyConsentScopes', () => {
+    it('solo la casilla otorga dot:hr.decide', () => {
+        expect(applyConsentScopes(true)).toEqual(['dot:read', 'dot:hr.decide']);
+        expect(applyConsentScopes(false)).toEqual(['dot:read']);
     });
 });
 
