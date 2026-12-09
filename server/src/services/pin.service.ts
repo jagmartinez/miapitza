@@ -6,6 +6,7 @@ import { AuditLogService } from './audit-log.service';
 import { loginAttemptService } from './login-attempt.service';
 import { collectPermissionNames } from '../utils/permission-names';
 import { DISCOUNT_AUTHORIZE_PERMISSION } from './discount-authorization.service';
+import { deviceIdFromSessionTag, deviceLockKey } from './operational-device.service';
 
 export class PinError extends Error {
     constructor(message: string, public statusCode = 400) {
@@ -65,17 +66,22 @@ export class PinService {
     }
 
     /** PIN status for GET /auth/me; same role source as setPin. Errors propagate. */
-    static async pinStatus(userId: number): Promise<{ hasPin: boolean; canUsePin: boolean }> {
+    static async pinStatus(userId: number): Promise<{ hasPin: boolean; canUsePin: boolean; pinMustChange: boolean }> {
         const row = await prisma.user.findUnique({
             where: { id: userId },
             select: {
                 pinHash: true,
+                pinMustChange: true,
                 role: { select: { name: true, permissions: { select: { name: true } } } },
                 userRoles: { select: { role: { select: { name: true, permissions: { select: { name: true } } } } } },
             },
         });
-        if (!row) return { hasPin: false, canUsePin: false };
-        return { hasPin: Boolean(row.pinHash), canUsePin: PinService.evaluateAccess(row).canUsePin };
+        if (!row) return { hasPin: false, canUsePin: false, pinMustChange: false };
+        return {
+            hasPin: Boolean(row.pinHash),
+            canUsePin: PinService.evaluateAccess(row).canUsePin,
+            pinMustChange: row.pinMustChange === true,
+        };
     }
 
     /**
@@ -123,7 +129,7 @@ export class PinService {
         await prisma.$transaction(async (tx) => {
             await tx.user.update({
                 where: { id: user.id },
-                data: { pinHash, pinUpdatedAt: new Date() },
+                data: { pinHash, pinUpdatedAt: new Date(), pinMustChange: false },
             });
             await AuditLogService.log({
                 companyId: user.companyId!,
@@ -131,6 +137,139 @@ export class PinService {
                 entityType: 'User',
                 entityId: user.id,
                 action: 'PIN_CHANGE',
+            }, tx);
+        });
+    }
+
+    /**
+     * Replaces a temporary PIN (assigned by an admin) from the tablet session it opened:
+     * the temporary PIN stands in for the password. Only valid while `pinMustChange` is set
+     * and only from a device session. Failures count toward the same per-device lockout as
+     * PIN sign-in and surface as the generic 401. Neither PIN is ever logged.
+     */
+    static async replaceTemporaryPin(
+        userId: number,
+        pin: string,
+        currentPin: unknown,
+        sessionDeviceTag: string | null,
+    ): Promise<void> {
+        const deviceId = deviceIdFromSessionTag(sessionDeviceTag);
+        if (deviceId === null || typeof currentPin !== 'string' || !PIN_PATTERN.test(currentPin)) {
+            throw new PinError(PIN_AUTH_ERROR, 401);
+        }
+        const lockKey = deviceLockKey(deviceId);
+        try {
+            await loginAttemptService.assertAllowed(userId, lockKey);
+        } catch {
+            throw new PinError(PIN_AUTH_ERROR, 401);
+        }
+
+        const user = await prisma.user.findUnique({
+            where: { id: userId },
+            select: {
+                id: true,
+                companyId: true,
+                status: true,
+                pinHash: true,
+                pinMustChange: true,
+                role: { select: { name: true } },
+                userRoles: { select: { role: { select: { name: true } } } },
+            },
+        });
+        if (!user || user.status !== 'ACTIVE' || !user.companyId) {
+            throw new PinError('Usuario no encontrado', 404);
+        }
+        if (!user.pinMustChange || !user.pinHash) {
+            throw new PinError(PIN_AUTH_ERROR, 401);
+        }
+        if (!(await bcrypt.compare(currentPin, user.pinHash))) {
+            await loginAttemptService.recordFailure(user.id, lockKey);
+            throw new PinError(PIN_AUTH_ERROR, 401);
+        }
+        try {
+            await loginAttemptService.recordSuccess(user.id, lockKey);
+        } catch {
+            throw new PinError(PIN_AUTH_ERROR, 401);
+        }
+        PinService.validateFormat(pin);
+        if (pin === currentPin) {
+            throw new PinError('El nuevo PIN debe ser distinto del temporal');
+        }
+        const roleNames = [user.role.name, ...user.userRoles.map((entry) => entry.role.name)];
+        if (!PinService.rolesAllowPin(roleNames)) {
+            throw new PinError('Tu rol no puede usar PIN de acceso rápido', 403);
+        }
+
+        const pinHash = await bcrypt.hash(pin, BCRYPT_ROUNDS);
+        await prisma.$transaction(async (tx) => {
+            await tx.user.update({
+                where: { id: user.id },
+                data: { pinHash, pinUpdatedAt: new Date(), pinMustChange: false },
+            });
+            await AuditLogService.log({
+                companyId: user.companyId!,
+                userId: user.id,
+                entityType: 'User',
+                entityId: user.id,
+                action: 'PIN_CHANGE',
+                details: { replacedTemporary: true },
+            }, tx);
+        });
+    }
+
+    /**
+     * An admin assigns a temporary PIN to a service-staff account of their company so the
+     * person can sign in on a shared tablet; the tablet then forces them to choose their own.
+     * Clears that user's per-tablet PIN lockouts (not the password counter). Never logged.
+     */
+    static async setTemporaryPin(input: {
+        targetUserId: number;
+        companyId: number;
+        actorUserId: number;
+        pin: unknown;
+    }): Promise<void> {
+        if (input.targetUserId === input.actorUserId) {
+            throw new PinError('No puedes asignarte un PIN temporal a ti mismo', 403);
+        }
+        PinService.validateFormat(input.pin as string);
+        const pin = input.pin as string;
+
+        const user = await prisma.user.findFirst({
+            where: { id: input.targetUserId, companyId: input.companyId },
+            select: {
+                id: true,
+                companyId: true,
+                status: true,
+                role: { select: { name: true } },
+                userRoles: { select: { role: { select: { name: true } } } },
+            },
+        });
+        if (!user || !user.companyId) {
+            throw new PinError('Usuario no encontrado', 404);
+        }
+        if (user.status !== 'ACTIVE') {
+            throw new PinError('El usuario está inactivo');
+        }
+        const roleNames = [user.role.name, ...user.userRoles.map((entry) => entry.role.name)];
+        if (!PinService.rolesAllowPin(roleNames)) {
+            throw new PinError('El rol de este usuario no puede usar PIN de tablet', 403);
+        }
+
+        const pinHash = await bcrypt.hash(pin, BCRYPT_ROUNDS);
+        await prisma.$transaction(async (tx) => {
+            await tx.user.update({
+                where: { id: user.id },
+                data: { pinHash, pinUpdatedAt: new Date(), pinMustChange: true },
+            });
+            await tx.loginAttempt.deleteMany({
+                where: { userId: user.id, ipKey: { startsWith: 'device:' } },
+            });
+            await AuditLogService.log({
+                companyId: user.companyId!,
+                userId: input.actorUserId,
+                entityType: 'User',
+                entityId: user.id,
+                action: 'PIN_SET_BY_ADMIN',
             }, tx);
         });
     }

@@ -483,6 +483,8 @@ model User {
   twoFactorLastTimeStep  Int?
   /// bcrypt hash of the shared-tablet PIN. Never returned by any API.
   pinHash                String?         @db.VarChar(100)
+  /// Set when an admin assigns a temporary PIN; the user must replace it on first tablet sign-in.
+  pinMustChange          Boolean         @default(false)
   pinUpdatedAt           DateTime?
   roleId                 Int
   branchId               Int? // Primary branch

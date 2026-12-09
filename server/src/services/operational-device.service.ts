@@ -30,6 +30,21 @@ export function deviceSessionTag(deviceId: number): string {
     return `op-device:${deviceId}`;
 }
 
+const DEVICE_SESSION_TAG = /^op-device:(\d+)$/;
+
+/** Device id of an `op-device:<id>` session tag; null for any other session. */
+export function deviceIdFromSessionTag(tag: string | null | undefined): number | null {
+    const match = typeof tag === 'string' ? DEVICE_SESSION_TAG.exec(tag) : null;
+    if (!match) return null;
+    const id = Number(match[1]);
+    return Number.isSafeInteger(id) && id > 0 ? id : null;
+}
+
+/** Lockout counter key of PIN attempts made on a tablet (PIN sign-in and temporary-PIN change). */
+export function deviceLockKey(deviceId: number): string {
+    return `device:${deviceId}`;
+}
+
 function hashDeviceToken(token: string): string {
     return crypto.createHash('sha256').update(token).digest('hex');
 }

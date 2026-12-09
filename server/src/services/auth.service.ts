@@ -13,7 +13,7 @@ import {
 import { collectPermissionNames } from '../utils/permission-names';
 import { AuditLogService } from './audit-log.service';
 import { loginAttemptService } from './login-attempt.service';
-import { OperationalDeviceService, deviceSessionTag, isKitchenDeviceUser } from './operational-device.service';
+import { OperationalDeviceService, deviceLockKey, deviceSessionTag, isKitchenDeviceUser } from './operational-device.service';
 import { PinService } from './pin.service';
 import type { AuditAction } from './audit-log.service';
 
@@ -118,8 +118,6 @@ const PIN_SESSION_IDLE_MINUTES = 15;
 const KITCHEN_SESSION_IDLE_MINUTES = 24 * 60;
 const PIN_ROLES_LIST: string[] = [...PIN_ROLES];
 const PIN_ALLOWED_ROLES_LIST: string[] = [...PIN_ROLES, ...PIN_COMPANION_ROLES];
-
-const deviceLockKey = (deviceId: number) => `device:${deviceId}`;
 
 async function deviceIsPinLocked(deviceId: number): Promise<boolean> {
     const since = new Date(Date.now() - DEVICE_PIN_WINDOW_MS);
@@ -435,7 +433,7 @@ export class AuthService {
         pin: string;
         ip?: string;
         userAgent?: string;
-    }): Promise<LoginResult> {
+    }): Promise<LoginResult & { pinMustChange: boolean }> {
         const device = await OperationalDeviceService.resolveActive(input.deviceToken);
         if (!device || device.type !== 'SERVICE_TABLET') throw new Error(GENERIC_AUTH_ERROR);
 
@@ -488,7 +486,7 @@ export class AuthService {
             throw lockError;
         }
 
-        return AuthService.issueSession(user, {
+        const session = await AuthService.issueSession(user, {
             ip: input.ip,
             userAgent: input.userAgent,
             idleTimeoutMinutes: PIN_SESSION_IDLE_MINUTES,
@@ -498,6 +496,9 @@ export class AuthService {
             // inside the transaction that creates the session.
             guard: (tx) => assertDeviceStillActive(tx, device.id),
         });
+        // A PIN assigned by an admin is temporary: the tablet must ask for a new one
+        // (the auth middleware blocks everything else for this session meanwhile).
+        return { ...session, pinMustChange: user.pinMustChange === true };
     }
 
     /** Fixed kitchen tablet: the device token alone opens the branch kitchen account. */

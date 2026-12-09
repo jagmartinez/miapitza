@@ -129,7 +129,7 @@ export class UserService {
         skip?: number;
         take?: number;
     }) {
-        return await prisma.user.findMany({
+        const rows = await prisma.user.findMany({
             where: page?.where ?? { companyId },
             ...(page?.orderBy ? { orderBy: page.orderBy } : {}),
             ...(page?.take !== undefined ? { skip: page.skip, take: page.take } : {}),
@@ -178,9 +178,13 @@ export class UserService {
                         id: true,
                         name: true
                     }
-                }
+                },
+                // Read only to derive `hasPin`; the hash itself never leaves this method.
+                pinHash: true,
+                pinMustChange: true
             }
         });
+        return rows.map(({ pinHash, ...row }) => ({ ...row, hasPin: Boolean(pinHash) }));
     }
 
     /** Resolve owning company for a user id (platform-operator cross-tenant lookups). */

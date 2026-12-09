@@ -40,10 +40,10 @@ export class AuthController {
         if (!user) return next({ statusCode: 401, message: 'Sesión inválida' });
         try {
             // req.user is set by auth middleware. PIN status is a DB read: its failure is not an auth failure.
-            const { hasPin, canUsePin } = await PinService.pinStatus(user.userId);
+            const { hasPin, canUsePin, pinMustChange } = await PinService.pinStatus(user.userId);
             res.json({
                 success: true,
-                data: { ...user, hasPin, canUsePin }
+                data: { ...user, hasPin, canUsePin, pinMustChange }
             });
         } catch (error) {
             next(error);
@@ -254,12 +254,28 @@ export class AuthController {
     static async setMyPin(req: Request, res: Response, next: NextFunction) {
         try {
             if (!req.user) return next({ statusCode: 401, message: 'No autenticado' });
-            await PinService.setPin(
-                req.user.userId,
-                req.body?.pin,
-                req.body?.currentPassword,
-                req.ip || (req.headers['x-forwarded-for'] as string) || '',
-            );
+            // A temporary PIN (assigned by an admin) is replaced from the tablet session it
+            // opened, proving the temporary PIN instead of the password. That session must
+            // use this path: the password gate was lifted for it (auth middleware).
+            const { pinMustChange } = await PinService.pinStatus(req.user.userId);
+            const sessionDevice = pinMustChange
+                ? await SessionService.deviceOf(AuthController.extractToken(req))
+                : null;
+            if (pinMustChange && SessionService.isDeviceTag(sessionDevice)) {
+                await PinService.replaceTemporaryPin(
+                    req.user.userId,
+                    req.body?.pin,
+                    req.body?.currentPin,
+                    sessionDevice,
+                );
+            } else {
+                await PinService.setPin(
+                    req.user.userId,
+                    req.body?.pin,
+                    req.body?.currentPassword,
+                    req.ip || (req.headers['x-forwarded-for'] as string) || '',
+                );
+            }
             res.json({ success: true, message: 'PIN actualizado' });
         } catch (error) {
             if (error instanceof PinError) {
