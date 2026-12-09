@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import AsistenteIA from './AsistenteIA';
@@ -171,6 +171,78 @@ describe('AsistenteIA', () => {
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
     fireEvent.click(within(table).getByRole('button', { name: 'Copiar línea' }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(`DOT_REDIRECT_URI_ALLOWLIST=${valor}`));
+  });
+
+  it('avisa al banner tras conectar y tras el refresco al volver a la pestaña', async () => {
+    const escucha = vi.fn();
+    window.addEventListener('dot-connector:changed', escucha);
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Conectar' }));
+    await waitFor(() => expect(escucha).toHaveBeenCalledTimes(1));
+    document.dispatchEvent(new Event('visibilitychange'));
+    await waitFor(() => expect(escucha).toHaveBeenCalledTimes(2));
+    window.removeEventListener('dot-connector:changed', escucha);
+  });
+
+  it('un refresco en segundo plano fallido conserva la pantalla', async () => {
+    renderPage();
+    await screen.findByRole('button', { name: 'Conectar' });
+    toast.error.mockClear();
+    mocks.status.mockRejectedValueOnce(new Error('red'));
+    document.dispatchEvent(new Event('visibilitychange'));
+    await waitFor(() => expect(mocks.status).toHaveBeenCalledTimes(2));
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.getByRole('button', { name: 'Conectar' })).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it('una respuesta atrasada no pisa una más reciente', async () => {
+    renderPage();
+    await screen.findByText('Sin conexión');
+    let resolverViejo: (v: unknown) => void = () => undefined;
+    mocks.status
+      .mockReturnValueOnce(new Promise((r) => { resolverViejo = r; }))
+      .mockResolvedValueOnce(sinConexion);
+    document.dispatchEvent(new Event('visibilitychange'));
+    document.dispatchEvent(new Event('visibilitychange'));
+    await waitFor(() => expect(mocks.status).toHaveBeenCalledTimes(3));
+    await act(async () => { resolverViejo(conConexion); await Promise.resolve(); });
+    expect(screen.getByText('Sin conexión')).toBeInTheDocument();
+    expect(screen.queryByText('Conectado')).not.toBeInTheDocument();
+  });
+
+  it('si el reintento con reemplazar también responde 409, avisa con un toast', async () => {
+    mocks.preAutorizar.mockRejectedValue({ response: { status: 409, data: { code: 'DOT_CONEXION_ACTIVA' } } });
+    toast.error.mockClear();
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Conectar' }));
+    await waitFor(() => expect(mocks.preAutorizar).toHaveBeenLastCalledWith(true));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('No se pudo reemplazar la conexión activa. Vuelve a intentarlo.'));
+  });
+
+  it('si se cancela la confirmación tras el 409, no reintenta ni muestra error', async () => {
+    mocks.preAutorizar.mockRejectedValue({ response: { status: 409, data: { code: 'DOT_CONEXION_ACTIVA' } } });
+    mocks.confirm.mockResolvedValue(false);
+    toast.error.mockClear();
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Conectar' }));
+    await waitFor(() => expect(mocks.confirm).toHaveBeenCalled());
+    await act(async () => { await Promise.resolve(); });
+    expect(mocks.preAutorizar).toHaveBeenCalledTimes(1);
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it('la última desconexión solo se muestra sin conexión activa', async () => {
+    mocks.status.mockResolvedValue(conConexion);
+    const activa = renderPage();
+    await screen.findByText('Conectado');
+    expect(screen.queryByText(/Última desconexión/)).not.toBeInTheDocument();
+    activa.unmount();
+
+    mocks.status.mockResolvedValue({ ...sinConexion, ultimaRevocacion: { motivo: 'SEGURIDAD', en: '2026-12-01T10:00:00.000Z' } });
+    renderPage();
+    expect(await screen.findByText(/Última desconexión: .*\(por seguridad\)/)).toBeInTheDocument();
   });
 
   it('enlaza a la bitácora', async () => {

@@ -19,6 +19,11 @@
 @media (max-width: 768px) {
   .asistente-ia__facts { grid-template-columns: minmax(0, 1fr); gap: 2px; }
   .asistente-ia__facts dd { margin-bottom: var(--ui-space-2); }
-  .asistente-ia__raw { max-width: 18ch; }
 }
 
+/* Tarjetas en teléfono (DataTable stackOnMobile): el texto de terceros se muestra completo y partido,
+   y Copiar línea baja a su propio renglón para que nunca quede fuera de la pantalla. */
+.ui-table--stacked td:has(.asistente-ia__cell) { flex-direction: column; align-items: stretch; text-align: left; }
+.ui-table--stacked td:has(.asistente-ia__cell)::before { max-width: none; }
+.ui-table--stacked .asistente-ia__raw { display: block; max-width: 100%; overflow: visible; white-space: normal; overflow-wrap: anywhere; word-break: break-all; }
+.ui-table--stacked .asistente-ia__envline { display: flex; flex-direction: column; align-items: flex-start; width: 100%; min-width: 0; }

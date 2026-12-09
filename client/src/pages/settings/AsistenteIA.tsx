@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Copy, Link2, Unplug } from 'lucide-react';
 import { Badge, Button, DataTable, EmptyState, LoadErrorState, PageContent, PageHeader, Skeleton, type Column } from '@/ui';
@@ -66,24 +66,37 @@ export default function AsistenteIA() {
     }
   }, []);
 
-  const cargar = useCallback(async () => {
-    setLoadError(null);
+  // Solo la respuesta de la consulta más reciente puede pintar la pantalla.
+  const consultaRef = useRef(0);
+  const statusRef = useRef<DotStatus | null>(null);
+
+  /** `segundoPlano`: refresco al volver a la pestaña; si falla, se conserva lo que ya se ve sin avisar. */
+  const cargar = useCallback(async (opts: { segundoPlano?: boolean } = {}) => {
+    const consulta = ++consultaRef.current;
     try {
       const s = await dotConnectorAPI.status();
+      if (consulta !== consultaRef.current) return;
+      statusRef.current = s;
       setStatus(s);
+      setLoadError(null);
       if (s.habilitado && esSuperadmin) void cargarRechazos();
+      if (opts.segundoPlano) avisarCambio();
     } catch (err) {
-      setLoadError(getApiErrorMessage(err, 'No se pudo cargar el estado del asistente IA'));
+      if (consulta !== consultaRef.current) return;
+      const mensaje = getApiErrorMessage(err, 'No se pudo cargar el estado del asistente IA');
+      // Con un estado ya cargado no se reemplaza la pantalla por el error.
+      if (!statusRef.current) setLoadError(mensaje);
+      else if (!opts.segundoPlano) toast.error(mensaje);
     } finally {
-      setLoading(false);
+      if (consulta === consultaRef.current) setLoading(false);
     }
-  }, [esSuperadmin, cargarRechazos]);
+  }, [esSuperadmin, cargarRechazos, toast]);
 
   useEffect(() => { void cargar(); }, [cargar]);
 
-  // Al volver de ChatGPT tras conectar, la pantalla refleja la nueva conexión sin recargar.
+  // Al volver de ChatGPT tras conectar, la pantalla (y el banner) reflejan la nueva conexión sin recargar.
   useEffect(() => {
-    const alVolver = () => { if (document.visibilityState === 'visible') void cargar(); };
+    const alVolver = () => { if (document.visibilityState === 'visible') void cargar({ segundoPlano: true }); };
     document.addEventListener('visibilitychange', alVolver);
     return () => document.removeEventListener('visibilitychange', alVolver);
   }, [cargar]);
@@ -118,12 +131,18 @@ export default function AsistenteIA() {
         // Otra persona conectó entre la carga y el clic: se pide la misma confirmación.
         if (reemplazar || !esConexionActiva(err)) throw err;
         void cargar();
-        if (!(await confirmarReemplazo())) throw err;
+        if (!(await confirmarReemplazo())) return;
         pre = await dotConnectorAPI.preAutorizar(true);
       }
       setInstrucciones(pre);
+      avisarCambio();
     } catch (err) {
-      if (!esConexionActiva(err)) toast.error(getApiErrorMessage(err, 'No se pudo preparar la conexión'));
+      if (esConexionActiva(err)) {
+        toast.error('No se pudo reemplazar la conexión activa. Vuelve a intentarlo.');
+        void cargar();
+      } else {
+        toast.error(getApiErrorMessage(err, 'No se pudo preparar la conexión'));
+      }
     } finally {
       setConectando(false);
     }
@@ -150,13 +169,13 @@ export default function AsistenteIA() {
 
   const columnas: Column<DotRejected>[] = [
     { key: 'tipo', header: 'Tipo', render: (r) => TIPOS[r.tipo] ?? r.tipo },
-    { key: 'valor', header: 'Valor', render: (r) => <span className="asistente-ia__raw" title={r.valor}>{r.valor}</span> },
+    { key: 'valor', header: 'Valor', render: (r) => <span className="asistente-ia__raw asistente-ia__cell" title={r.valor}>{r.valor}</span> },
     { key: 'en', header: 'Fecha', render: (r) => fmtFecha(r.en) },
     {
       key: 'lineaEnv',
       header: 'Línea para la lista blanca',
       render: (r) => (r.lineaEnv == null ? <span className="asistente-ia__muted">—</span> : (
-        <span className="asistente-ia__envline">
+        <span className="asistente-ia__envline asistente-ia__cell">
           <code className="asistente-ia__raw" title={r.lineaEnv}>{r.lineaEnv}</code>
           <Button size="sm" variant="ghost" icon={Copy} onClick={() => void copiar(r.lineaEnv ?? '', 'Línea copiada.')}>Copiar línea</Button>
         </span>
@@ -201,7 +220,7 @@ export default function AsistenteIA() {
                   ) : (
                     <p className="asistente-ia__muted">No hay ningún asistente conectado a esta empresa.</p>
                   )}
-                  {status.ultimaRevocacion && (
+                  {!status.conexion && status.ultimaRevocacion && (
                     <p className="asistente-ia__muted">
                       {`Última desconexión: ${fmtFecha(status.ultimaRevocacion.en)} (${MOTIVOS[status.ultimaRevocacion.motivo] ?? status.ultimaRevocacion.motivo}).`}
                     </p>
