@@ -170,6 +170,30 @@ describe('GET /authorize (startAuthorization)', () => {
         expect(res.headers.location).toBeUndefined();
     });
 
+    it('limitador de /authorize: N+1 redirect_uri basura distintas → 429 y a lo más N rechazos guardados', async () => {
+        const limited = makeTestApp({ router: { authorizeRateLimit: { windowMs: 15 * MIN, limit: 3 } } });
+        const junk = [0, 1, 2, 3].map(i => `https://junk-${RUN}-${i}.example/cb`);
+        const statuses: number[] = [];
+        for (const uri of junk) statuses.push((await start(limited.app, { redirect_uri: uri })).status);
+        expect(statuses).toEqual([400, 400, 400, 429]);
+        const rows = await prisma.dotRejectedAttempt.count({ where: { kind: 'REDIRECT_URI', value: { in: junk } } });
+        expect(rows).toBe(3);
+        const consent = await post(limited.app, { req: 'a', csrf: 'b' });
+        expect(consent.status).toBe(429);
+    });
+
+    it('redirect_uri duplicada en la query (arreglo) → página 400 sin redirección', async () => {
+        const res = await request(t.app).get(
+            `/authorize?response_type=code&client_id=${CLIENT}&redirect_uri=${encodeURIComponent(REDIRECT)}`
+            + `&redirect_uri=${encodeURIComponent('http://localhost:9999/cb')}&code_challenge=${CHALLENGE}`
+            + '&code_challenge_method=plain&state=st1',
+        );
+        expect(res.status).toBe(400);
+        expect(res.headers.location).toBeUndefined();
+        expect(res.headers['content-type']).toContain('text/html');
+        expect(res.text).not.toContain('<form');
+    });
+
     it('POST /authorize válido sigue mostrando el consentimiento', async () => {
         const res = await request(t.app).post('/authorize').type('form').send({
             response_type: 'code', client_id: CLIENT, redirect_uri: REDIRECT,

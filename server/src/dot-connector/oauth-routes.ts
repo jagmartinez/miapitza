@@ -14,12 +14,20 @@ const CONSENT_WINDOW_MS = 15 * 60_000;
 const CONSENT_LIMIT = 20;
 const REGISTER_WINDOW_MS = 3_600_000;
 const REGISTER_LIMIT = 10;
+/** No más laxo que el limitador de autorización del SDK (100 cada 15 min). */
+const AUTHORIZE_WINDOW_MS = 15 * 60_000;
+const AUTHORIZE_LIMIT = 100;
+
+export interface OAuthRouterOptions {
+    /** Limitador por IP de todo `/authorize*` (GET y POST, incluido el consentimiento). */
+    authorizeRateLimit?: { windowMs: number; limit: number };
+}
 
 /**
  * Rutas del servidor de autorización del conector dot, montadas en la raíz:
  * metadatos propios, `POST /authorize/consent` y, después, `mcpAuthRouter`.
  */
-export function buildOAuthRouter(provider: DotOAuthProvider, cfg: DotConfig): Router {
+export function buildOAuthRouter(provider: DotOAuthProvider, cfg: DotConfig, opts: OAuthRouterOptions = {}): Router {
     const router = express.Router();
     const csp = consentCsp(cfg);
     const issuerUrl = new URL(cfg.publicBaseUrl);
@@ -30,6 +38,20 @@ export function buildOAuthRouter(provider: DotOAuthProvider, cfg: DotConfig): Ro
         setAuthorizeHeaders(res, csp);
         next();
     });
+
+    // Limitador por IP de todo /authorize*, antes de la guardia de redirect_uri
+    // (que escribe rechazos) y del consentimiento: al pasarse responde 429 sin
+    // tocar la BD.
+    const authorizeLimit = opts.authorizeRateLimit ?? { windowMs: AUTHORIZE_WINDOW_MS, limit: AUTHORIZE_LIMIT };
+    router.use('/authorize', rateLimit({
+        windowMs: authorizeLimit.windowMs,
+        limit: authorizeLimit.limit,
+        standardHeaders: true,
+        legacyHeaders: false,
+        handler: (_req, res) => {
+            sendMessagePage(res, 429, csp, 'Demasiadas solicitudes', esc('Demasiadas solicitudes. Espera unos minutos y vuelve a empezar desde ChatGPT.'));
+        },
+    }));
 
     // 1. Metadatos propios, antes de los del SDK.
     const metadata: OAuthMetadata & { client_id_metadata_document_supported?: boolean } = {
