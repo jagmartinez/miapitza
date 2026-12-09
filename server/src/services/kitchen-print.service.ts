@@ -121,15 +121,22 @@ export class KitchenPrintService {
             line: KitchenNoticeLine;
             actorName: string;
             reason: string | null;
+            /** Line with a seat that came from another table: its number is read only when a notice is written. */
+            seatOriginTableId?: number | null;
         }
     ): Promise<void> {
         const jobs = await this.companyJobs(tx, a.companyId, a.orderId);
         const comanda = jobs.find((job) => job.kitchenBatchId === a.kitchenBatchId);
         if (!comanda || !this.hasPaperOut(comanda)) return;
+        let line = a.line;
+        if (a.seatOriginTableId != null) {
+            const origin = await tx.table.findFirst({ where: { id: a.seatOriginTableId, companyId: a.companyId }, select: { number: true } });
+            line = { ...line, originTableNumber: origin?.number ?? null };
+        }
         await this.createNotice(tx, a.companyId, a.orderId, 'ANULACION', {
             actor: a.actorName,
             reason: a.reason,
-            lines: [a.line]
+            lines: [line]
         });
     }
 

@@ -108,7 +108,10 @@ function fakeTx(options: {
             })),
             count: jest.fn(async (_args: unknown) => options.openBatches ?? 1)
         },
-        table: { findMany: jest.fn(async () => [{ id: 9, number: '3' }]) },
+        table: {
+            findMany: jest.fn(async () => [{ id: 9, number: '3' }]),
+            findFirst: jest.fn(async (_args: unknown) => ({ number: '3' }))
+        },
         branchSettingOverride: {
             findFirst: jest.fn(async () => (since ? { value: since.toISOString() } : null))
         },
@@ -394,6 +397,23 @@ describe('KitchenPrintService.recordVoid', () => {
         expect(payload).toMatchObject({ kind: 'ANULACION', orderNumber: '000041', table: '5', actor: 'Luis', reason: 'Error' });
         expect(payload.lines[0]).toEqual(voidedLine);
         expect(Number.isNaN(Date.parse(payload.at))).toBe(false);
+    });
+
+    it('a seat line from another table gets the number of that table on the notice, read only when the notice is written', async () => {
+        const seatLine = { ...voidedLine, seat: 2, originTableNumber: null };
+        const quiet = fakeTx();
+        await KitchenPrintService.recordVoid(quiet as never, {
+            companyId: 1, orderId: 41, kitchenBatchId: 7, line: seatLine, actorName: 'Luis', reason: null, seatOriginTableId: 9
+        });
+        expect(quiet.table.findFirst).not.toHaveBeenCalled();
+
+        const tx = fakeTx({ jobs: [job({ ticketSnapshot: snapshotTicket, status: 'PRINTED' })] });
+        await KitchenPrintService.recordVoid(tx as never, {
+            companyId: 1, orderId: 41, kitchenBatchId: 7, line: seatLine, actorName: 'Luis', reason: null, seatOriginTableId: 9
+        });
+        expect(tx.table.findFirst).toHaveBeenCalledWith({ where: { id: 9, companyId: 1 }, select: { number: true } });
+        const payload = (tx.kitchenPrintJob.create.mock.calls[0][0] as { data: Row }).data.payload as KitchenNotice;
+        expect(payload.lines[0]).toEqual({ ...voidedLine, seat: 2, originTableNumber: '3' });
     });
 
     it('ignores the paper of another batch of the same order', async () => {

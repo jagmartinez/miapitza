@@ -1791,12 +1791,14 @@ export class OrderService {
                         remainingQuantity,
                         // Cuentas por silla: el aviso dice de qué silla es la línea, como la comanda.
                         seat: item.seat ?? null,
-                        originTableNumber: item.seat != null && item.originTableId != null && item.originTableId !== order.tableId
-                            ? (await tx.table.findFirst({ where: { id: item.originTableId, companyId }, select: { number: true } }))?.number ?? null
-                            : null
+                        originTableNumber: null
                     },
                     actorName: await KitchenPrintService.actorName(tx, actorUserId),
-                    reason
+                    reason,
+                    // Read inside recordVoid only when a notice is actually written (a printer is in use).
+                    seatOriginTableId: item.seat != null && item.originTableId != null && item.originTableId !== order.tableId
+                        ? item.originTableId
+                        : null
                 });
             }
             let voidLineId = item.id;

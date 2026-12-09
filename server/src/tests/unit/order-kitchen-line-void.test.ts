@@ -487,31 +487,31 @@ describe('OrderService.voidKitchenItem', () => {
                 kitchenBatchId: 7,
                 line: { name: 'Hamburguesa', modifiers: ['Extra queso'], notes: null, voidedQuantity: 2, remainingQuantity: 1, seat: null, originTableNumber: null },
                 actorName: 'Supervisora Ana',
-                reason: 'Cliente cambió de opinión'
+                reason: 'Cliente cambió de opinión',
+                seatOriginTableId: null
             });
             expect(tx.user.findUnique).toHaveBeenCalledWith({ where: { id: 8 }, select: { name: true } });
             expect(recordVoid.mock.invocationCallOrder[0]).toBeGreaterThan(lockJobs.mock.invocationCallOrder[0]);
         });
 
-        it('carries the seat of the voided line, with the origin table when it came from another table', async () => {
+        it('carries the seat of the voided line; a seat from another table passes that table to recordVoid', async () => {
             const own = voidTx({ order: { tableId: 12 }, item: { ...lineItem(), seat: 2, originTableId: 12 } });
             useTx(own);
             jest.spyOn(KitchenPrintService, 'lockOrderJobs').mockResolvedValue([]);
             const recordVoid = jest.spyOn(KitchenPrintService, 'recordVoid').mockResolvedValue();
             await OrderService.voidKitchenItem(41, 10, 1, 8, { ...baseInput, quantity: 2 });
             expect(recordVoid).toHaveBeenCalledWith(own as never, expect.objectContaining({
-                line: expect.objectContaining({ seat: 2, originTableNumber: null })
+                line: expect.objectContaining({ seat: 2, originTableNumber: null }),
+                seatOriginTableId: null
             }));
 
             recordVoid.mockClear();
             const foreign = voidTx({ order: { tableId: 12 }, item: { ...lineItem(), seat: 1, originTableId: 9 } });
-            const tableFindFirst = jest.fn(async (_args: unknown) => ({ number: 'M2' }));
-            (foreign as unknown as { table: { findFirst: typeof tableFindFirst } }).table = { findFirst: tableFindFirst };
             useTx(foreign);
             await OrderService.voidKitchenItem(41, 10, 1, 8, { ...baseInput, quantity: 2 });
-            expect(tableFindFirst).toHaveBeenCalledWith({ where: { id: 9, companyId: 1 }, select: { number: true } });
             expect(recordVoid).toHaveBeenCalledWith(foreign as never, expect.objectContaining({
-                line: expect.objectContaining({ seat: 1, originTableNumber: 'M2' })
+                line: expect.objectContaining({ seat: 1 }),
+                seatOriginTableId: 9
             }));
         });
 
