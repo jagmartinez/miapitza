@@ -45,6 +45,16 @@ export class DotToolError extends Error {
 const MSG_TIMEOUT = 'La consulta tardó demasiado; prueba con un periodo o una sucursal más acotados';
 const MSG_INTERNAL = 'Error interno; intenta de nuevo';
 const MSG_NO_AUTH = 'No autenticado';
+export const MSG_OCUPADO = 'Hay otra consulta en curso, intenta en unos segundos';
+/** Consultas en curso por familia (en memoria, por réplica): evita que se apilen las pesadas. */
+export const MAX_EN_CURSO_POR_FAMILIA = 2;
+const enCurso = new Map<string, number>();
+
+function liberar(familyId: string): void {
+    const n = (enCurso.get(familyId) ?? 1) - 1;
+    if (n <= 0) enCurso.delete(familyId);
+    else enCurso.set(familyId, n);
+}
 const DEFAULT_MONEDA = 'C$';
 const TIMEOUT = Symbol('timeout');
 
@@ -87,11 +97,16 @@ async function monedaDe(companyId: number): Promise<string> {
     return settings.currency_symbol?.value || DEFAULT_MONEDA;
 }
 
-/** Corre `fn` con el presupuesto de la tool. El perdedor de la carrera se ignora (también su rechazo). */
-async function withBudget<T>(fn: () => Promise<T>): Promise<T | typeof TIMEOUT> {
+/**
+ * Corre `fn` con el presupuesto de la tool. El perdedor de la carrera se ignora
+ * (también su rechazo). `onWork` recibe la promesa real: sigue viva tras el
+ * tiempo agotado y libera el cupo de la familia solo al terminar.
+ */
+async function withBudget<T>(fn: () => Promise<T>, onWork: (work: Promise<unknown>) => void): Promise<T | typeof TIMEOUT> {
     let timer: NodeJS.Timeout | undefined;
     const work = fn();
     work.catch(() => undefined);
+    onWork(work);
     const timeout = new Promise<typeof TIMEOUT>(resolve => {
         timer = setTimeout(() => resolve(TIMEOUT), TOOL_BUDGET_MS);
     });
@@ -115,6 +130,14 @@ async function runTool(def: ReadToolDef<any>, args: Record<string, unknown>, aut
         return errorResult(MSG_NO_AUTH);
     }
     const { ctx, familyId, clientId } = extra;
+    const ocupadas = enCurso.get(familyId) ?? 0;
+    if (ocupadas >= MAX_EN_CURSO_POR_FAMILIA) {
+        logDot('tool_ocupada', { tool: def.name, clientId, familyId, enCurso: ocupadas });
+        return errorResult(MSG_OCUPADO);
+    }
+    enCurso.set(familyId, ocupadas + 1);
+    // Se libera cuando termina la consulta real (no al agotarse el tiempo).
+    let trabajo: Promise<unknown> = Promise.resolve();
     let resultado: ToolResultado = 'ERROR';
     try {
         const denied = await deniedBy(def.gate, ctx);
@@ -128,7 +151,7 @@ async function runTool(def: ReadToolDef<any>, args: Record<string, unknown>, aut
             const t: ToolCtx = { ctx, familyId, clientId, tz: ctx.timezone, moneda, datosA };
             const out = await def.run(args, t);
             return { out, moneda, datosA };
-        });
+        }, work => { trabajo = work; });
         if (outcome === TIMEOUT) {
             resultado = 'TIEMPO';
             logDot('tool_tiempo', { tool: def.name, clientId, familyId });
@@ -153,6 +176,7 @@ async function runTool(def: ReadToolDef<any>, args: Record<string, unknown>, aut
         });
         return errorResult(MSG_INTERNAL);
     } finally {
+        trabajo.then(() => liberar(familyId), () => liberar(familyId));
         await auditToolRead({ ctx, familyId, clientId, tool: def.name, args, resultado });
     }
 }

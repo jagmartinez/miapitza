@@ -161,6 +161,64 @@ describe('registerReadTools', () => {
         expect(audit).toHaveBeenCalledTimes(1);
     });
 
+    it('tope de 2 consultas en curso por familia: la tercera recibe el aviso; al terminar se libera', async () => {
+        const gates: Array<() => void> = [];
+        const run = jest.fn(() => new Promise<{ resumen: string; datos: Record<string, unknown> }>(resolve => {
+            gates.push(() => resolve({ resumen: 'listo', datos: {} }));
+        }));
+        const client = await setup([okTool(run)]);
+        const first = client.callTool({ name: 'prueba', arguments: {} });
+        const second = client.callTool({ name: 'prueba', arguments: {} });
+        await new Promise(resolve => setTimeout(resolve, 20));
+        expect(run).toHaveBeenCalledTimes(2);
+
+        const third = await client.callTool({ name: 'prueba', arguments: {} });
+        expect(third.isError).toBe(true);
+        expect(textOf(third)).toBe('Hay otra consulta en curso, intenta en unos segundos');
+        expect(run).toHaveBeenCalledTimes(2);
+
+        // Otra familia no comparte el tope.
+        const other = await connect([okTool(async () => ({ resumen: 'otra', datos: {} }))], {
+            ...makeAuth(makeCtx()),
+            extra: { ctx: makeCtx(), familyId: 'fam-2', clientId: 'cli-1', scopes: ['dot:read'] },
+        });
+        closers.push(async () => { await other.client.close(); await other.server.close(); });
+        expect((await other.client.callTool({ name: 'prueba', arguments: {} })).isError).toBeFalsy();
+
+        for (const open of gates) open();
+        expect((await first).isError).toBeFalsy();
+        expect((await second).isError).toBeFalsy();
+        await new Promise(resolve => setTimeout(resolve, 0));
+        const fourth = client.callTool({ name: 'prueba', arguments: {} });
+        await new Promise(resolve => setTimeout(resolve, 20));
+        gates[gates.length - 1]();
+        expect((await fourth).isError).toBeFalsy();
+    });
+
+    it('tras agotar el tiempo, el cupo sigue ocupado hasta que la consulta termina de verdad', async () => {
+        jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+        const finishers: Array<() => void> = [];
+        const slow = okTool(() => new Promise(resolve => { finishers.push(() => resolve({ resumen: 'tarde', datos: {} })); }));
+        const client = await setup([slow]);
+        const a = client.callTool({ name: 'prueba', arguments: {} });
+        const b = client.callTool({ name: 'prueba', arguments: {} });
+        await jest.advanceTimersByTimeAsync(8000);
+        expect((await a).isError).toBe(true);
+        expect((await b).isError).toBe(true);
+        // Las dos consultas siguen corriendo en la BD: una tercera no entra.
+        const c = await client.callTool({ name: 'prueba', arguments: {} });
+        expect(textOf(c)).toBe('Hay otra consulta en curso, intenta en unos segundos');
+        expect(finishers).toHaveLength(2);
+        for (const f of finishers) f();
+        await jest.advanceTimersByTimeAsync(0);
+        // Terminadas las dos, el cupo vuelve.
+        const d = client.callTool({ name: 'prueba', arguments: {} });
+        await jest.advanceTimersByTimeAsync(0);
+        expect(finishers).toHaveLength(3);
+        finishers[2]();
+        expect((await d).isError).toBeFalsy();
+    });
+
     it('structuredContent con datosA HH:MM y moneda', async () => {
         const client = await setup([okTool(async (_a, t) => ({ resumen: `moneda ${t.moneda}`, datos: { total: 10 } }))]);
         const r = await client.callTool({ name: 'prueba', arguments: {} });
