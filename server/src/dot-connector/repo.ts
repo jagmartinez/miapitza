@@ -399,24 +399,38 @@ export async function revokeGrant(
     return result.count === 1;
 }
 
-/** Revoca todas las familias activas de la empresa y devuelve sus `familyId`. */
+/**
+ * Revoca todas las familias activas de la empresa y devuelve sus `familyId`.
+ * Toma el mismo candado de `Company` que `exchangeCodeAtomically`, así que un
+ * canje en curso termina antes (y su familia se revoca aquí) o después (y su
+ * código ya está quemado). En la misma transacción marca como usados los
+ * códigos sin canjear de la empresa, para que ninguno cree una familia nueva
+ * tras la revocación.
+ */
 export async function revokeGrantsOfCompany(
     companyId: number,
     reason: DotRevocationReason,
     now: Date,
     db: Db = prisma,
 ): Promise<string[]> {
-    const active = await db.oAuthGrant.findMany({
-        where: { companyId, revokedAt: null },
-        select: { familyId: true },
+    return inTransaction(db, async tx => {
+        await tx.$queryRaw`SELECT id FROM \`Company\` WHERE id = ${companyId} FOR UPDATE`;
+        await tx.oAuthAuthorizationCode.updateMany({
+            where: { companyId, usedAt: null },
+            data: { usedAt: now },
+        });
+        const active = await tx.oAuthGrant.findMany({
+            where: { companyId, revokedAt: null },
+            select: { familyId: true },
+        });
+        const familyIds = active.map(g => g.familyId);
+        if (familyIds.length === 0) return [];
+        await tx.oAuthGrant.updateMany({
+            where: { companyId, familyId: { in: familyIds }, revokedAt: null },
+            data: { revokedAt: now, revokedReason: reason },
+        });
+        return familyIds;
     });
-    const familyIds = active.map(g => g.familyId);
-    if (familyIds.length === 0) return [];
-    await db.oAuthGrant.updateMany({
-        where: { companyId, familyId: { in: familyIds }, revokedAt: null },
-        data: { revokedAt: now, revokedReason: reason },
-    });
-    return familyIds;
 }
 
 /** Actualiza `lastUsedAt` como mucho una vez cada `minIntervalMs`. */

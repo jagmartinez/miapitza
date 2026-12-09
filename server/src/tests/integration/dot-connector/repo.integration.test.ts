@@ -237,6 +237,39 @@ describe('dot-connector repo (BD real)', () => {
         expect((await findGrant(gb.familyId))?.revokedAt).toBeNull();
     });
 
+    it('revokeGrantsOfCompany en carrera con un canje no deja ninguna familia activa', async () => {
+        for (let round = 0; round < 5; round += 1) {
+            const s = await seedCompany(`RRACE${round}`);
+            const code = await codeFor(s, { replaceExisting: true });
+            const now = at(1000);
+            const [exchange, revoked] = await Promise.all([
+                exchangeCodeAtomically(code.codeHash, now, builder(now, true)),
+                revokeGrantsOfCompany(s.companyId, 'SEGURIDAD', now),
+            ]);
+            expect(await prisma.oAuthGrant.count({ where: { companyId: s.companyId, revokedAt: null } })).toBe(0);
+            if (exchange.status === 'ok') {
+                expect(revoked).toEqual([code.familyId]);
+                expect((await findGrant(code.familyId))?.revokedReason).toBe('SEGURIDAD');
+            } else {
+                expect(exchange).toEqual({ status: 'reuse', familyId: code.familyId });
+                expect(revoked).toEqual([]);
+            }
+        }
+    });
+
+    it('un código sin canjear queda inutilizable tras revokeGrantsOfCompany', async () => {
+        const s = await seedCompany('BURN');
+        const other = await seedCompany('BURNB');
+        const code = await codeFor(s);
+        const otherCode = await codeFor(other);
+        expect(await revokeGrantsOfCompany(s.companyId, 'SEGURIDAD', at(1000))).toEqual([]);
+        const result = await exchangeCodeAtomically(code.codeHash, at(2000), builder(at(2000), true));
+        expect(result.status).not.toBe('ok');
+        expect(await findGrant(code.familyId)).toBeNull();
+        // Los códigos de otras empresas no se tocan.
+        expect((await prisma.oAuthAuthorizationCode.findUnique({ where: { codeHash: otherCode.codeHash } }))?.usedAt).toBeNull();
+    });
+
     it('deleteUnusedDcrClients conserva CIMD, usados y con familia', async () => {
         const created = at(-8 * 24 * 3600_000);
         const ids = {
