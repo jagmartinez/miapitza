@@ -136,6 +136,8 @@ describe('montaje del conector en app.ts', () => {
         expect(r.headers['referrer-policy']).toBe('same-origin');
         expect(r.headers['x-frame-options']).toBe('DENY');
         expect(r.headers['cache-control']).toBe('no-store');
+        // ChatGPT abre el login en una ventana emergente: se conserva window.opener.
+        expect(r.headers['cross-origin-opener-policy']).toBe('unsafe-none');
     });
 
     it('/api/health con Origin ajeno sigue sin ACAO', async () => {

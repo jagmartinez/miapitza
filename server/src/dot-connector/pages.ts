@@ -16,6 +16,10 @@ export function setAuthorizeHeaders(res: Response, csp: string): void {
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Referrer-Policy', 'same-origin');
+    // Pisa el `same-origin` de helmet: ChatGPT abre el login en una ventana
+    // emergente y su página de regreso necesita `window.opener`. El enmarcado
+    // sigue prohibido (frame-ancestors 'none' y X-Frame-Options DENY).
+    res.setHeader('Cross-Origin-Opener-Policy', 'unsafe-none');
 }
 
 const STYLE = 'body{font-family:system-ui,sans-serif;max-width:26rem;margin:3rem auto;padding:0 1rem;color:#1f2937}'

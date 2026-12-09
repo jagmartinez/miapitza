@@ -14,6 +14,39 @@ describe('sanitizeUntrusted', () => {
         expect(out).not.toMatch(/https?:|www\.|evil|malo|\.ni\b|\.org/i);
     });
 
+    const ch = (code: number) => String.fromCharCode(code);
+    it.each([
+        ['bit.ly/x', 'bit.ly/x'],
+        ['evil.ru/login', 'evil.ru/login'],
+        ['t.me/abc', 't.me/abc'],
+        ['x.gg', 'x.gg'],
+        ['IPv4 con ruta', '192.168.1.5/admin'],
+        ['IPv4 con puerto', '10.0.0.1:8080/x'],
+        ['IPv4 sola', '8.8.8.8'],
+        ['host con puerto', 'evil.ru:8443/p?q=1'],
+        ['mailto', 'mailto:a@b.c'],
+        ['data', 'data:text/html,<script>alert(1)</script>'],
+        ['javascript', 'javascript:alert(1)'],
+        ['punto ideográfico', `evil${ch(0x3002)}com/x`],
+        ['punto de ancho completo', `evil${ch(0xff0e)}com`],
+        ['punto ideográfico de medio ancho', `evil${ch(0xff61)}com`],
+        ['letras de ancho completo', `${ch(0xff45)}${ch(0xff56)}${ch(0xff49)}${ch(0xff4c)}.com`],
+        ['host Unicode', `ev${ch(0xed)}l.com`],
+    ])('sin URLs: %s', (_name, link) => {
+        const out = sanitizeUntrusted(`antes ${link} después`)!;
+        expect(out).toBe('antes [enlace eliminado] después');
+    });
+
+    it.each([
+        ['Pago de C$ 3.50', 'Pago de C$ 3.50'],
+        ['Nota: revisar', 'Nota: revisar'],
+        ['Turno 10.30', 'Turno 10.30'],
+        ['Total 1,250.75 a las 10:30', 'Total 1,250.75 a las 10:30'],
+        ['Fin de turno. Luego caja.', 'Fin de turno. Luego caja.'],
+    ])('texto normal sobrevive: %s', (input, expected) => {
+        expect(sanitizeUntrusted(input)).toBe(expected);
+    });
+
     it('1000 chars → ≤280', () => {
         const out = sanitizeUntrusted('a'.repeat(1000))!;
         expect(Array.from(out).length).toBeLessThanOrEqual(280);

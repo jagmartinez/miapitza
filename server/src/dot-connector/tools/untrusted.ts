@@ -8,9 +8,18 @@ import { UNTRUSTED_LABEL, UNTRUSTED_MAX } from '../constants';
 
 const LINK = '[enlace eliminado]';
 const MARKDOWN_LINK_RE = /\[([^\]]*)\]\([^)]*\)/g;
-const URL_RE = /\b(?:https?|ftp):\/\/\S+/gi;
-const WWW_RE = /\bwww\.\S+/gi;
-const DOMAIN_RE = /\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|net|org|io|ai|app|dev|xyz|me|co|ni|mx|es)\b\S*/gi;
+/** Cualquier `esquema:valor` sin espacio tras los dos puntos (http:, mailto:, data:, javascript:…). "Nota: x" sobrevive. */
+const SCHEME_RE = /(?<![\p{L}\p{N}])\p{L}[\p{L}\p{N}+.-]*:(?=\S)\S+/gu;
+/** IPv4 con puerto y ruta opcionales. */
+const IPV4_RE = /(?<![\p{L}\p{N}.])(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?(?:[/?#]\S*)?/gu;
+/**
+ * Host `etiqueta(.etiqueta)+` cuya última etiqueta tiene al menos 2 letras, con
+ * puerto y ruta opcionales. `3.50` y `10.30` sobreviven; prosa como `algo.es`
+ * se elimina (falso positivo aceptado).
+ */
+const HOST_RE = /(?<![\p{L}\p{N}-])[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.(?:[\p{L}\p{N}-]*\p{L}){2}[\p{L}\p{N}-]*(?![\p{L}\p{N}-])(?::\d+)?(?:[/?#]\S*)?/gu;
+/** Puntos que un navegador acepta como separador de host y que NFKC no convierte en ".". */
+const DOT_LIKE_RE = /[\u3002\uFF0E\uFF61\uFE52]/g;
 /** Controles (Cc) y caracteres de formato (Cf): bidi, ancho cero, BOM y el bloque Tags (texto invisible). */
 const CONTROL_RE = /[\p{Cc}\p{Cf}]/gu;
 
@@ -21,12 +30,15 @@ function collapse(s: string): string {
 export function sanitizeUntrusted(s: string | null | undefined): string | null {
     if (s === null || s === undefined) return null;
     // Saltos y tabuladores pasan a espacio antes de quitar los controles.
-    let out = collapse(String(s).normalize('NFC')).replace(CONTROL_RE, '');
+    let out = collapse(String(s)).replace(CONTROL_RE, '');
+    // NFKC: letras y puntos de ancho completo pasan a su forma básica; los puntos
+    // ideográficos se tratan como "." para que no escondan un host.
+    out = out.normalize('NFKC').replace(DOT_LIKE_RE, '.');
     out = out
         .replace(MARKDOWN_LINK_RE, (_m, text: string) => `${text} ${LINK}`)
-        .replace(URL_RE, LINK)
-        .replace(WWW_RE, LINK)
-        .replace(DOMAIN_RE, LINK);
+        .replace(SCHEME_RE, LINK)
+        .replace(IPV4_RE, LINK)
+        .replace(HOST_RE, LINK);
     out = collapse(out);
     // Al final: las sustituciones pueden alargar el texto. Puntos de código, no UTF-16.
     const points = Array.from(out);
