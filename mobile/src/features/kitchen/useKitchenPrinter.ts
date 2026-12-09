@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { App } from '@capacitor/app';
 import { kitchenPayload } from '@web/printing/escpos/templates';
-import { reprintKitchenBatch, runKitchenPrintCycle, type KitchenPrintApi, type PendingConfirmStore } from '@web/printing/kitchenCycle';
+import { createClaimBackoff, reprintKitchenBatch, runKitchenPrintCycle, type KitchenPrintApi, type PendingConfirmStore } from '@web/printing/kitchenCycle';
 import { PrinterError } from '@web/printing/transport';
 import { getApiErrorMessage } from '@web/utils/apiError';
 import type { PrintService } from '../print/printService';
@@ -48,6 +48,7 @@ export function useKitchenPrinter(o: UseKitchenPrinterOptions): KitchenPrinter {
     const running = useRef(false);
     const again = useRef(false);
     const alive = useRef(true);
+    const backoff = useRef(createClaimBackoff()).current;
 
     const deps = useCallback(async (id: number) => {
         const { api, service, store } = optsRef.current;
@@ -78,7 +79,8 @@ export function useKitchenPrinter(o: UseKitchenPrinterOptions): KitchenPrinter {
                         return jobs;
                     },
                 };
-                const r = await runKitchenPrintCycle({ ...d, api });
+                const r = await runKitchenPrintCycle({ ...d, api, ready: backoff.ready(d.ready) });
+                backoff.record(r);
                 if (!alive.current) return;
                 if (r.printed > 0) setPrintedCount((n) => n + r.printed);
                 if (r.lastError) setFailure(errorText(r.lastError));
@@ -90,7 +92,7 @@ export function useKitchenPrinter(o: UseKitchenPrinterOptions): KitchenPrinter {
                 if (alive.current) setFailure(errorText(cause));
             }
         },
-        [deps],
+        [deps, backoff],
     );
 
     const trigger = useCallback(() => {

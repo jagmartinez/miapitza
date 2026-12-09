@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { kitchenPayload } from './escpos/templates';
-import { reprintKitchenBatch, runKitchenPrintCycle, type KitchenPrintApi, type PendingConfirmEntry, type PendingConfirmStore } from './kitchenCycle';
+import { createClaimBackoff, reprintKitchenBatch, runKitchenPrintCycle, type KitchenPrintApi, type PendingConfirmEntry, type PendingConfirmStore } from './kitchenCycle';
 import { PrinterError } from './transport';
 import type { WebPrinterConfig } from './webPrinterConfig';
 import { getApiErrorMessage } from '../utils/apiError';
@@ -88,6 +88,7 @@ export function useWebKitchenPrinter(o: UseWebKitchenPrinterOptions): WebKitchen
   const running = useRef(false);
   const again = useRef(false);
   const alive = useRef(true);
+  const backoff = useRef(createClaimBackoff()).current;
 
   const deps = useCallback((id: number) => {
     const { api, service, store } = optsRef.current;
@@ -118,7 +119,8 @@ export function useWebKitchenPrinter(o: UseWebKitchenPrinterOptions): WebKitchen
             return jobs;
           },
         };
-        const r = await runKitchenPrintCycle({ ...d, api });
+        const r = await runKitchenPrintCycle({ ...d, api, ready: backoff.ready(d.ready) });
+        backoff.record(r);
         if (!alive.current) return;
         if (r.printed > 0) setPrintedCount((n) => n + r.printed);
         if (r.lastError) setFailure(errorText(r.lastError));
@@ -129,7 +131,7 @@ export function useWebKitchenPrinter(o: UseWebKitchenPrinterOptions): WebKitchen
         if (alive.current) setFailure(errorText(cause));
       }
     },
-    [deps],
+    [deps, backoff],
   );
 
   const trigger = useCallback(() => {

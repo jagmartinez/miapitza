@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { runKitchenPrintCycle, reprintKitchenBatch, type KitchenPrintApi, type PendingConfirmStore } from './kitchenCycle';
+import { createClaimBackoff, runKitchenPrintCycle, reprintKitchenBatch, type KitchenPrintApi, type PendingConfirmStore } from './kitchenCycle';
 import { PrinterError } from './transport';
 import type { KitchenPrintPayload } from './escpos/types';
 
@@ -134,6 +134,26 @@ describe('runKitchenPrintCycle', () => {
     expect(r.failed).toBe(1);
     expect(r.lastError?.kind).toBe('io');
     expect(r.apiError).toBeUndefined();
+  });
+
+  it('pausa de reclamos: tras un fallo no reclama hasta que vence; imprimir la levanta', async () => {
+    let t = 0;
+    const backoff = createClaimBackoff(60_000, () => t);
+    const inner = vi.fn(async () => {});
+    const gate = backoff.ready(inner);
+    await expect(gate()).resolves.toBeUndefined();
+    backoff.record({ printed: 0, failed: 1, lastError: new PrinterError('timeout') });
+    t = 59_999;
+    await expect(backoff.ready(inner)()).rejects.toMatchObject({ kind: 'timeout' });
+    t = 60_000;
+    await expect(backoff.ready(inner)()).resolves.toBeUndefined();
+    backoff.record({ printed: 0, failed: 1, lastError: new PrinterError('io') });
+    backoff.record({ printed: 1, failed: 0 });
+    await expect(backoff.ready()()).resolves.toBeUndefined();
+    // Un ciclo sin fallos ni impresiones (nada pendiente, reclamo ajeno) no altera la pausa.
+    backoff.record({ printed: 0, failed: 1, lastError: new PrinterError('io') });
+    backoff.record({ printed: 0, failed: 0 });
+    await expect(backoff.ready()()).rejects.toMatchObject({ kind: 'io' });
   });
 
   it('error no-PrinterError se envuelve en io', async () => {

@@ -196,7 +196,7 @@ describe('useWebKitchenPrinter', () => {
     expect(h.result.current.status).toBe('error');
     expect(h.result.current.lastError).toBe('Impresora apagada o fuera de alcance');
     fail = false;
-    await tick(30_000);
+    await tick(60_000) /* pausa de reclamos tras el fallo */;
     expect(h.result.current.status).toBe('ok');
     expect(h.result.current.lastError).toBeUndefined();
   });
@@ -249,6 +249,24 @@ describe('useWebKitchenPrinter', () => {
     expect(release).toHaveBeenCalledWith(1, 'tok');
   });
 
+  it('impresora colgada (timeout): no sigue reclamando comandas mientras dura la pausa', async () => {
+    const s = setup({
+      pending: async () => [{ id: 1, createdAt: '2026-11-21T10:00:00.000Z' }, { id: 2, createdAt: '2026-11-21T10:01:00.000Z' }],
+      print: async () => { throw new PrinterError('timeout'); },
+    });
+    mount(s);
+    await flush();
+    expect(s.api.claim).toHaveBeenCalledTimes(1);
+    s.rt.emit('KITCHEN_PRINT_JOB');
+    await flush();
+    await tick(30_000);
+    s.rt.emit('ORDER_UPDATE');
+    await flush();
+    expect(s.api.claim).toHaveBeenCalledTimes(1);
+    await tick(30_000); // vence la pausa: vuelve a intentar
+    expect((s.api.claim as unknown as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThan(1);
+  });
+
   it('un ciclo sin trabajos pendientes limpia el error', async () => {
     let jobs = 1;
     const s = setup({
@@ -259,7 +277,7 @@ describe('useWebKitchenPrinter', () => {
     await flush();
     expect(h.result.current.status).toBe('error');
     jobs = 0;
-    await tick(30_000);
+    await tick(60_000) /* pausa de reclamos tras el fallo */;
     expect(h.result.current.status).toBe('ok');
   });
 

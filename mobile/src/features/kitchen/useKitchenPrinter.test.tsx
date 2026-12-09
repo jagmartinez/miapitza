@@ -186,7 +186,7 @@ describe('useKitchenPrinter', () => {
         expect(h.result.current.status).toBe('error');
         expect(h.result.current.lastError).toBe('Impresora apagada o fuera de alcance');
         fail = false;
-        await tick(30_000);
+        await tick(60_000) /* pausa de reclamos tras el fallo */;
         expect(h.result.current.status).toBe('ok');
         expect(h.result.current.lastError).toBeUndefined();
     });
@@ -205,6 +205,22 @@ describe('useKitchenPrinter', () => {
         await tick(30_000);
         expect(s.api.claim).toHaveBeenCalled();
         expect(h.result.current.status).toBe('ok');
+    });
+
+    it('a hung printer (timeout) stops claiming during the back-off window', async () => {
+        const s = setup({
+            pending: async () => [{ id: 1, createdAt: '2026-11-21T10:00:00.000Z' }, { id: 2, createdAt: '2026-11-21T10:01:00.000Z' }],
+            print: async () => { throw new PrinterError('timeout'); },
+        });
+        mount(s);
+        await flush();
+        expect(s.api.claim).toHaveBeenCalledTimes(1);
+        s.rt.emit('KITCHEN_PRINT_JOB');
+        await flush();
+        await tick(30_000);
+        expect(s.api.claim).toHaveBeenCalledTimes(1);
+        await tick(30_000);
+        expect((s.api.claim as unknown as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThan(1);
     });
 
     it('a failed print gives the claim back to the server', async () => {

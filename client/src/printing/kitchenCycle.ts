@@ -113,6 +113,37 @@ export async function runKitchenPrintCycle(deps: KitchenCycleDeps): Promise<Kitc
   return result;
 }
 
+/** Pausa de reclamos tras un fallo de impresión (menor que el arriendo de 2 min del servidor). */
+export const CLAIM_BACKOFF_MS = 60_000;
+
+/**
+ * Tras un fallo de impresión el equipo deja de reclamar durante `ms`: una impresora muerta (o colgada, que vence por
+ * timeout y conserva el reclamo) no va tomando una comanda tras otra mientras otro equipo podría imprimirlas.
+ * Las confirmaciones guardadas siguen corriendo; imprimir algo levanta la pausa.
+ */
+export function createClaimBackoff(ms = CLAIM_BACKOFF_MS, now: () => number = () => Date.now()) {
+  let until = 0;
+  let error: PrinterError | undefined;
+  return {
+    /** `ready` para el ciclo: falla con el último error mientras dure la pausa; si no, delega en `inner`. */
+    ready(inner?: () => Promise<void>): () => Promise<void> {
+      return async () => {
+        if (error && now() < until) throw error;
+        if (inner) await inner();
+      };
+    },
+    record(r: KitchenCycleResult): void {
+      if (r.failed > 0 && r.lastError) {
+        until = now() + ms;
+        error = r.lastError;
+      } else if (r.printed > 0) {
+        until = 0;
+        error = undefined;
+      }
+    },
+  };
+}
+
 export async function reprintKitchenBatch(deps: KitchenCycleDeps & { batchId: number }): Promise<void> {
   const { api, store, print, render, branchId, batchId } = deps;
   const r = await api.reprintBatch(batchId, branchId);
