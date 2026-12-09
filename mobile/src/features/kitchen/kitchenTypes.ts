@@ -33,6 +33,10 @@ export interface KitchenBatch {
     kitchenBatchSequence?: number | null;
     kitchenReadyAt?: string | null;
     kitchenReleasedAt?: string | null;
+    /** COMANDA print job of the batch; null before the job exists (older batches). */
+    printJobId?: number | null;
+    /** Null while the COMANDA has not been printed. */
+    printedAt?: string | null;
 }
 
 export interface KitchenConfig {

@@ -21,7 +21,7 @@ export type KitchenQueueStatus = 'loading' | 'ready' | 'error';
 const SAFETY_REFETCH_MS = 60_000;
 /** Delay thresholds are admin-editable: refetch them now and then instead of once per app start. */
 const CONFIG_REFRESH_MS = 10 * 60_000;
-const REFETCH_TYPES = ['ORDER_SENT_TO_KITCHEN', 'ORDER_IN_PREPARATION', 'ORDER_READY', 'ORDER_UPDATE', 'CONNECTED'] as const;
+const REFETCH_TYPES = ['ORDER_SENT_TO_KITCHEN', 'ORDER_IN_PREPARATION', 'ORDER_READY', 'ORDER_UPDATE', 'KITCHEN_PRINT_JOB', 'CONNECTED'] as const;
 /** Edits to lines not yet sent to the kitchen; the full order payload is not batch-shaped. */
 const IGNORED_UPDATE_STATUSES = new Set(['ITEMS_CHANGED', 'GUESTS_CHANGED']);
 
