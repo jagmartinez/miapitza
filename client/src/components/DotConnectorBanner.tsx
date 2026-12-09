@@ -4,6 +4,7 @@ import { ShieldAlert } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
 import { getUserRoleNames } from '../utils/authz';
 import { DOT_CONNECTOR_CHANGED, dotConnectorAPI, type DotAviso } from '../services/dotConnector';
+import { dotApagadoEnSesion } from './dotConnectorSession';
 import './DotConnectorBanner.css';
 
 const RUTA = '/configuracion/asistente-ia';
@@ -11,7 +12,8 @@ const ROLES_VISIBLES = ['ADMIN', 'SUPERADMIN'];
 
 /**
  * Aviso del asistente IA (desconexión por seguridad, intentos rechazados, conexión reciente).
- * Solo para ADMIN y SUPERADMIN: para otros roles no consulta el servidor. Muestra el primer
+ * Solo para ADMIN y SUPERADMIN: para otros roles no consulta el servidor; con el
+ * conector apagado consulta una sola vez por sesión. Muestra el primer
  * aviso, que el servidor ya entrega ordenado por prioridad. Cualquier error se ignora.
  */
 export default function DotConnectorBanner() {
@@ -29,13 +31,16 @@ export default function DotConnectorBanner() {
     }, [permitido]);
 
     useEffect(() => {
-        if (!permitido) {
+        if (!permitido || dotApagadoEnSesion.get()) {
             setAviso(null);
             return undefined;
         }
         let vivo = true;
         dotConnectorAPI.status()
-            .then((s) => { if (vivo) setAviso(s.habilitado ? s.avisos?.[0] ?? null : null); })
+            .then((s) => {
+                if (!s.habilitado) dotApagadoEnSesion.recordar();
+                if (vivo) setAviso(s.habilitado ? s.avisos?.[0] ?? null : null);
+            })
             .catch(() => { if (vivo) setAviso(null); });
         return () => { vivo = false; };
     }, [permitido, pathname, version]);
