@@ -53,5 +53,12 @@ export const MENU_MANAGEMENT: RoleName[] = [ROLES.SUPERADMIN, ROLES.ADMIN, ROLES
  */
 export const PIN_ROLES: RoleName[] = [ROLES.MESERO, ROLES.CAJERO, ROLES.HOST, ROLES.BODEGA, ROLES.CHEF];
 
+/**
+ * Self-service roles a PIN user may also hold (HR load gives every staff member EMPLEADO for
+ * their own vacations/payroll). They never qualify for a PIN on their own: at least one
+ * PIN_ROLES role is still required.
+ */
+export const PIN_COMPANION_ROLES: string[] = ['EMPLEADO'];
+
 /** Roles a fixed kitchen-tablet account may hold. */
 export const KITCHEN_DEVICE_ROLES: RoleName[] = [ROLES.COCINA];

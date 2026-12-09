@@ -1,6 +1,6 @@
 import bcrypt from 'bcryptjs';
 import prisma from '../utils/prisma';
-import { PIN_ROLES } from '../constants/roles';
+import { PIN_ROLES, PIN_COMPANION_ROLES } from '../constants/roles';
 import { BCRYPT_ROUNDS } from '../utils/password-policy';
 import { AuditLogService } from './audit-log.service';
 import { loginAttemptService } from './login-attempt.service';
@@ -36,9 +36,14 @@ export class PinService {
         }
     }
 
-    /** True when every role the user holds may use a PIN (no elevated role mixed in). */
+    /**
+     * True when the user holds at least one PIN role and every other role is a PIN role or a
+     * self-service companion (EMPLEADO). No elevated role may be mixed in.
+     */
     static rolesAllowPin(roleNames: string[]): boolean {
-        return roleNames.length > 0 && roleNames.every((name) => (PIN_ROLES as string[]).includes(name));
+        const pinRoles = PIN_ROLES as string[];
+        return roleNames.some((name) => pinRoles.includes(name))
+            && roleNames.every((name) => pinRoles.includes(name) || PIN_COMPANION_ROLES.includes(name));
     }
 
     /** Same rule setPin enforces: PIN roles, or a discount supervisor (PIN never opens a session for them). */

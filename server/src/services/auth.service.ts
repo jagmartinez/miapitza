@@ -5,7 +5,7 @@ import prisma from '../utils/prisma';
 import { SessionService } from './session.service';
 import { WebSocketService } from './websocket.service';
 import { TwoFactorService } from './twoFactor.service';
-import { ROLES, PIN_ROLES } from '../constants/roles';
+import { ROLES, PIN_ROLES, PIN_COMPANION_ROLES } from '../constants/roles';
 import {
     assertStrongPassword,
     BCRYPT_ROUNDS
@@ -117,6 +117,7 @@ const USER_LOCK_THRESHOLD = 5;
 const PIN_SESSION_IDLE_MINUTES = 15;
 const KITCHEN_SESSION_IDLE_MINUTES = 24 * 60;
 const PIN_ROLES_LIST: string[] = [...PIN_ROLES];
+const PIN_ALLOWED_ROLES_LIST: string[] = [...PIN_ROLES, ...PIN_COMPANION_ROLES];
 
 const deviceLockKey = (deviceId: number) => `device:${deviceId}`;
 
@@ -566,11 +567,22 @@ export class AuthService {
                 companyId: device.companyId,
                 status: 'ACTIVE',
                 pinHash: { not: null },
-                role: { name: { in: PIN_ROLES_LIST } },
-                userRoles: { none: { role: { name: { notIn: PIN_ROLES_LIST } } } },
-                OR: [
-                    { branchId: device.branchId },
-                    { branchId: null, allowedBranches: { some: { branchId: device.branchId } } },
+                // Same rule as PinService.rolesAllowPin: only PIN roles or EMPLEADO, and at least one PIN role.
+                role: { name: { in: PIN_ALLOWED_ROLES_LIST } },
+                userRoles: { none: { role: { name: { notIn: PIN_ALLOWED_ROLES_LIST } } } },
+                AND: [
+                    {
+                        OR: [
+                            { role: { name: { in: PIN_ROLES_LIST } } },
+                            { userRoles: { some: { role: { name: { in: PIN_ROLES_LIST } } } } },
+                        ],
+                    },
+                    {
+                        OR: [
+                            { branchId: device.branchId },
+                            { branchId: null, allowedBranches: { some: { branchId: device.branchId } } },
+                        ],
+                    },
                 ],
             },
             select: { id: true, name: true, color: true },
