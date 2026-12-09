@@ -1,0 +1,433 @@
+import crypto, { randomUUID } from 'node:crypto';
+import bcrypt from 'bcryptjs';
+import type { Request, Response } from 'express';
+import type { AuthorizationParams } from '@modelcontextprotocol/sdk/server/auth/provider.js';
+import type { OAuthClientInformationFull } from '@modelcontextprotocol/sdk/shared/auth.js';
+import type { DotRejectionKind } from '@prisma/client';
+import prisma from '../utils/prisma';
+import { ROLES } from '../constants/roles';
+import { DUMMY_PASSWORD_HASH } from '../services/auth.service';
+import type { AuthContextResult } from '../services/auth-context.service';
+import type { LoginAttemptService } from '../services/login-attempt.service';
+import type { DotConfig } from './config';
+import { GRANTABLE_SCOPES, MAX_CONSENT_ATTEMPTS, READ_SCOPE } from './constants';
+import { newOpaqueToken, sha256Hex } from './crypto';
+import { assertDotEligible } from './eligibility';
+import { esc, sendConsentForm, sendMessagePage } from './pages';
+import { logDot } from './log';
+import {
+    bumpAuthRequestAttempts,
+    consumeAuthRequest,
+    consumePreAuth,
+    createAuthRequest,
+    createCode,
+    findActiveGrantOfCompany,
+    findAuthRequest,
+    recordRejection,
+} from './repo';
+
+/**
+ * Autorización del conector dot: página de consentimiento (`GET /authorize`,
+ * vía el SDK) y su envío (`POST /authorize/consent`). El POST replica el orden
+ * de `AuthService.login`, exige una pre-autorización creada desde la web antes
+ * de la solicitud y emite un código de un solo uso de 60 s.
+ */
+
+export interface ConsentDeps {
+    cfg: DotConfig;
+    now: () => Date;
+    buildAuthContext: (userId: number) => Promise<AuthContextResult>;
+    loginAttempts: Pick<LoginAttemptService, 'assertAllowed' | 'recordFailure' | 'recordSuccess'>;
+    twoFactor: {
+        validateCode(userId: number, code: string): Promise<boolean>;
+        validateRecoveryCode(userId: number, code: string): Promise<boolean>;
+    };
+}
+
+const GENERIC = 'Usuario o contraseña incorrectos';
+const INVALID_REQUEST = 'La solicitud venció o no es válida. Vuelve a empezar desde ChatGPT.';
+/** PKCE S256: base64url de un SHA-256, 43 caracteres. */
+const CHALLENGE_RE = /^[A-Za-z0-9_-]{43}$/;
+const STATE_MAX = 2048;
+const CLIENT_ID_MAX = 191;
+const LOCK_RE = /temporarily locked/i;
+
+// ------------------------------------------------------------------ Puras
+
+/** `undefined`/`[]`/`['']` → `['dot:read']`; intersección con los otorgables; nunca vacía. */
+export function normalizeScopes(requested: string[] | undefined): string[] {
+    const wanted = (requested ?? []).filter(s => typeof s === 'string' && s.length > 0);
+    const granted = GRANTABLE_SCOPES.filter(s => wanted.includes(s));
+    return granted.length > 0 ? [...granted] : [READ_SCOPE];
+}
+
+/** Nombre fijo según el host de regreso; nunca el `client_name` del cliente. */
+export function displayNameFor(redirectUri: string): string {
+    let url: URL;
+    try {
+        url = new URL(redirectUri);
+    } catch {
+        return 'Aplicación externa';
+    }
+    const name = url.hostname;
+    const isChatGpt = name === 'chatgpt.com' || name.endsWith('.chatgpt.com') || name.endsWith('.openai.com');
+    return isChatGpt ? `ChatGPT (${url.host})` : `Aplicación externa (${url.host})`;
+}
+
+export function consentCsp(cfg: DotConfig): string {
+    const origins: string[] = [];
+    for (const uri of cfg.redirectUriAllowlist) {
+        try {
+            const origin = new URL(uri).origin;
+            if (origin !== 'null' && !origins.includes(origin)) origins.push(origin);
+        } catch {
+            // La configuración ya valida las URLs; una inválida no entra a la CSP.
+        }
+    }
+    const formAction = ["'self'", ...origins].join(' ');
+    return `default-src 'none'; style-src 'unsafe-inline'; form-action ${formAction}; frame-ancestors 'none'; base-uri 'none'`;
+}
+
+/** Agrega `code` y `state` con `URLSearchParams`, conservando la query previa. */
+export function buildRedirect(redirectUri: string, code: string, state?: string): string {
+    const url = new URL(redirectUri);
+    url.searchParams.set('code', code);
+    if (state !== undefined) url.searchParams.set('state', state);
+    return url.toString();
+}
+
+// ------------------------------------------------------------- Auxiliares
+
+function errorText(error: unknown): string {
+    return error instanceof Error ? error.message.slice(0, 120) : 'desconocido';
+}
+
+/** Registra el rechazo; si la BD falla, el resultado no cambia. */
+async function reject(kind: DotRejectionKind, value: string, now: Date): Promise<void> {
+    try {
+        await recordRejection(kind, value, now);
+    } catch (error) {
+        logDot('rechazo_no_guardado', { kind, error: errorText(error) });
+    }
+}
+
+function asScopes(value: unknown): string[] {
+    return Array.isArray(value) ? value.filter((s): s is string => typeof s === 'string') : [];
+}
+
+function formatDate(date: Date, timeZone: string): string {
+    const options: Intl.DateTimeFormatOptions = { day: 'numeric', month: 'long', year: 'numeric' };
+    try {
+        return new Intl.DateTimeFormat('es-MX', { ...options, timeZone }).format(date);
+    } catch {
+        return new Intl.DateTimeFormat('es-MX', { ...options, timeZone: 'UTC' }).format(date);
+    }
+}
+
+// -------------------------------------------------------- GET /authorize
+
+/**
+ * Crea la solicitud de autorización y muestra el consentimiento. Nunca lanza:
+ * el SDK convertiría la excepción en una redirección al cliente.
+ */
+export async function startAuthorization(
+    client: OAuthClientInformationFull,
+    params: AuthorizationParams,
+    res: Response,
+    deps: ConsentDeps,
+): Promise<void> {
+    const { cfg } = deps;
+    const csp = consentCsp(cfg);
+    const bad = (texto: string) => sendMessagePage(res, 400, csp, 'No se puede conectar', esc(texto));
+    try {
+        const now = deps.now();
+        const redirectUri = params.redirectUri;
+        // El SDK relaja el puerto en loopback: aquí la comparación es exacta.
+        const registered = Array.isArray(client.redirect_uris) && client.redirect_uris.includes(redirectUri);
+        if (!cfg.redirectUriAllowlist.includes(redirectUri) || !registered) {
+            logDot('authorize_rechazado', { causa: 'redirect_uri_no_permitida', client_id: client.client_id, redirect_uri: redirectUri });
+            await reject('REDIRECT_URI', redirectUri, now);
+            return bad('La dirección de regreso no está permitida.');
+        }
+        const resource = params.resource ? params.resource.href : cfg.resourceUrl;
+        if (resource !== cfg.resourceUrl) {
+            logDot('authorize_rechazado', { causa: 'resource_ajeno', client_id: client.client_id, resource });
+            return bad('El recurso pedido no corresponde a este servidor.');
+        }
+        if (typeof params.codeChallenge !== 'string' || !CHALLENGE_RE.test(params.codeChallenge)) {
+            logDot('authorize_rechazado', { causa: 'code_challenge_invalido', client_id: client.client_id });
+            return bad('La solicitud no es válida.');
+        }
+        if ((params.state !== undefined && params.state.length > STATE_MAX) || client.client_id.length > CLIENT_ID_MAX) {
+            logDot('authorize_rechazado', { causa: 'parametro_demasiado_largo', client_id: client.client_id.slice(0, CLIENT_ID_MAX) });
+            return bad('La solicitud no es válida.');
+        }
+
+        const reqId = newOpaqueToken();
+        const csrf = newOpaqueToken();
+        const scopes = normalizeScopes(params.scopes);
+        await createAuthRequest({
+            idHash: sha256Hex(reqId),
+            clientId: client.client_id,
+            redirectUri,
+            scopes,
+            codeChallenge: params.codeChallenge,
+            resource,
+            state: params.state ?? null,
+            csrfHash: sha256Hex(csrf),
+        }, now);
+        logDot('authorize_inicio', { client_id: client.client_id, redirect_uri: redirectUri, scopes });
+        sendConsentForm(res, 200, csp, { displayName: displayNameFor(redirectUri), req: reqId, csrf });
+    } catch (error) {
+        logDot('authorize_error', { error: errorText(error) });
+        sendMessagePage(res, 500, csp, 'Error', esc('No se pudo iniciar la conexión. Intenta de nuevo más tarde.'));
+    }
+}
+
+// ------------------------------------------------ POST /authorize/consent
+
+interface ConsentBody {
+    req: string;
+    csrf: string;
+    usuario: string;
+    password: string;
+    codigo: string;
+    reemplazar: boolean;
+}
+
+const BODY_LIMITS: Record<string, number> = { req: 64, csrf: 64, usuario: 191, password: 200, codigo: 32, reemplazar: 1 };
+const REQUIRED_KEYS = ['req', 'csrf', 'usuario', 'password'];
+
+function parseBody(body: unknown): ConsentBody | null {
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
+    const fields = body as Record<string, unknown>;
+    for (const [key, value] of Object.entries(fields)) {
+        if (!Object.prototype.hasOwnProperty.call(BODY_LIMITS, key)) return null;
+        if (typeof value !== 'string' || value.length > BODY_LIMITS[key]) return null;
+    }
+    if (REQUIRED_KEYS.some(key => typeof fields[key] !== 'string')) return null;
+    if (fields.reemplazar !== undefined && fields.reemplazar !== '1') return null;
+    return {
+        req: fields.req as string,
+        csrf: fields.csrf as string,
+        usuario: fields.usuario as string,
+        password: fields.password as string,
+        codigo: typeof fields.codigo === 'string' ? fields.codigo : '',
+        reemplazar: fields.reemplazar === '1',
+    };
+}
+
+function originAllowed(req: Request, cfg: DotConfig): boolean {
+    const origin = req.get('origin');
+    if (origin !== undefined) return origin === cfg.publicOrigin;
+    const referer = req.get('referer');
+    return typeof referer === 'string' && referer.startsWith(`${cfg.publicOrigin}/`);
+}
+
+function csrfMatches(csrf: string, storedHash: string): boolean {
+    const given = Buffer.from(sha256Hex(csrf), 'hex');
+    const wanted = Buffer.from(storedHash, 'hex');
+    return given.length === 32 && wanted.length === 32 && crypto.timingSafeEqual(given, wanted);
+}
+
+class RequestGone extends Error {}
+
+const USER_SELECT = {
+    id: true,
+    password: true,
+    status: true,
+    branchId: true,
+    twoFactorEnabled: true,
+    role: { select: { name: true } },
+    userRoles: { select: { role: { select: { name: true } } } },
+    company: { select: { active: true } },
+    branch: { select: { status: true } },
+    allowedBranches: { select: { branchId: true } },
+} as const;
+
+export async function handleConsentPost(req: Request, res: Response, deps: ConsentDeps): Promise<void> {
+    const csp = consentCsp(deps.cfg);
+    try {
+        await consentPost(req, res, deps, csp);
+    } catch (error) {
+        logDot('consentimiento_error', { error: errorText(error) });
+        sendMessagePage(res, 500, csp, 'Error', esc('No se pudo completar la conexión. Intenta de nuevo más tarde.'));
+    }
+}
+
+async function consentPost(req: Request, res: Response, deps: ConsentDeps, csp: string): Promise<void> {
+    const { cfg } = deps;
+    const message = (status: number, title: string, html: string) => sendMessagePage(res, status, csp, title, html);
+
+    // 1. Cuerpo: solo las claves del formulario, todas cadenas acotadas.
+    const body = parseBody(req.body);
+    if (!body) {
+        logDot('consentimiento_rechazado', { causa: 'cuerpo_invalido' });
+        return message(400, 'Solicitud no válida', esc('El formulario no es válido. Vuelve a empezar desde ChatGPT.'));
+    }
+
+    // 2. Origen.
+    if (!originAllowed(req, cfg)) {
+        logDot('consentimiento_rechazado', { causa: 'origen' });
+        return message(403, 'Solicitud no permitida', esc('El formulario no se envió desde MiaPitza.'));
+    }
+
+    // 3. Solicitud vigente, sin usar y con el csrf correcto.
+    const now = deps.now();
+    const idHash = sha256Hex(body.req);
+    const request = await findAuthRequest(idHash);
+    if (!request || request.usedAt || request.expiresAt.getTime() <= now.getTime()) {
+        return message(400, 'Solicitud vencida', esc(INVALID_REQUEST));
+    }
+    if (!csrfMatches(body.csrf, request.csrfHash)) {
+        logDot('consentimiento_rechazado', { causa: 'csrf', client_id: request.clientId });
+        return message(403, 'Solicitud no permitida', esc('El formulario no es válido. Vuelve a empezar desde ChatGPT.'));
+    }
+    if (request.attempts >= MAX_CONSENT_ATTEMPTS) {
+        await consumeAuthRequest(idHash, now);
+        logDot('consentimiento_rechazado', { causa: 'demasiados_intentos', client_id: request.clientId });
+        return message(400, 'Demasiados intentos', esc('Demasiados intentos. Vuelve a empezar desde ChatGPT.'));
+    }
+    if (!cfg.redirectUriAllowlist.includes(request.redirectUri)) {
+        await consumeAuthRequest(idHash, now);
+        logDot('consentimiento_rechazado', { causa: 'redirect_uri_no_permitida', client_id: request.clientId, redirect_uri: request.redirectUri });
+        await reject('REDIRECT_URI', request.redirectUri, now);
+        return message(400, 'No se puede conectar', esc('La dirección de regreso ya no está permitida.'));
+    }
+
+    const displayName = displayNameFor(request.redirectUri);
+    const form = (status: number, extra: { error?: string; info?: string; replaceSince?: string }) =>
+        sendConsentForm(res, status, csp, { displayName, req: body.req, csrf: body.csrf, usuario: body.usuario, ...extra });
+    const fail = async (texto: string) => {
+        await bumpAuthRequestAttempts(idHash);
+        form(401, { error: texto });
+    };
+    const ip = req.ip;
+
+    // 4. Usuario inexistente: mismo costo que una contraseña real.
+    const user = await prisma.user.findUnique({ where: { username: body.usuario }, select: USER_SELECT });
+    if (!user) {
+        await bcrypt.compare(body.password, DUMMY_PASSWORD_HASH);
+        return fail(GENERIC);
+    }
+
+    // 5. Bloqueo compartido con /api/auth/login.
+    try {
+        await deps.loginAttempts.assertAllowed(user.id, ip);
+    } catch (lockError) {
+        await bcrypt.compare(body.password, DUMMY_PASSWORD_HASH);
+        if (lockError instanceof Error && LOCK_RE.test(lockError.message)) {
+            logDot('consentimiento_rechazado', { causa: 'bloqueo', user_id: user.id });
+            return fail(GENERIC);
+        }
+        throw lockError;
+    }
+
+    // 6. Cuenta, empresa y sucursal (misma excepción SUPERADMIN que login).
+    const roleNames = Array.from(new Set([user.role.name, ...user.userRoles.map(entry => entry.role.name)]))
+        .filter(name => name !== ROLES.SUPERADMIN || user.role.name === ROLES.SUPERADMIN);
+    const isSuperAdmin = roleNames.includes(ROLES.SUPERADMIN);
+    const accountBlocked = user.status !== 'ACTIVE'
+        || ((!user.company?.active || (user.branchId && user.branch?.status !== 'ACTIVE')) && !isSuperAdmin)
+        || (!isSuperAdmin && user.branchId && user.allowedBranches.length > 0
+            && !user.allowedBranches.some(entry => entry.branchId === user.branchId));
+    if (accountBlocked) {
+        // La contraseña real no se compara; el hash ficticio iguala el tiempo de respuesta.
+        await bcrypt.compare(body.password, DUMMY_PASSWORD_HASH);
+        await deps.loginAttempts.recordFailure(user.id, ip);
+        return fail(GENERIC);
+    }
+
+    // 7. Contraseña.
+    if (!(await bcrypt.compare(body.password, user.password))) {
+        await deps.loginAttempts.recordFailure(user.id, ip);
+        return fail(GENERIC);
+    }
+
+    // 8. Segundo factor.
+    if (user.twoFactorEnabled) {
+        if (!body.codigo) {
+            return form(200, { info: 'Escribe tu código de verificación' });
+        }
+        let valid = await deps.twoFactor.validateCode(user.id, body.codigo);
+        if (!valid) valid = await deps.twoFactor.validateRecoveryCode(user.id, body.codigo);
+        if (!valid) {
+            await deps.loginAttempts.recordFailure(user.id, ip);
+            return fail('Código inválido');
+        }
+    }
+
+    // 9. Elegibilidad dot.
+    const eligibility = assertDotEligible(await deps.buildAuthContext(user.id));
+    if (!eligibility.ok) {
+        await consumeAuthRequest(idHash, now);
+        logDot('consentimiento_rechazado', { causa: 'no_elegible', motivo: eligibility.motivo, user_id: user.id });
+        return message(403, 'No se puede conectar', esc(eligibility.mensaje));
+    }
+    const { ctx } = eligibility;
+
+    // 10. Una sola conexión por empresa: reemplazarla requiere la casilla.
+    if (!body.reemplazar) {
+        const active = await findActiveGrantOfCompany(ctx.companyId);
+        if (active) {
+            return form(200, { replaceSince: formatDate(active.createdAt, ctx.timezone) });
+        }
+    }
+
+    // 11. Pre-autorización previa + consumo de la solicitud + código, en una transacción.
+    let outcome: { kind: 'sin_preautorizacion' } | { kind: 'ok'; code: string };
+    try {
+        outcome = await prisma.$transaction(async tx => {
+            const preAuthId = await consumePreAuth(user.id, now, request.createdAt, tx);
+            if (preAuthId === null) {
+                await consumeAuthRequest(idHash, now, null, tx);
+                return { kind: 'sin_preautorizacion' as const };
+            }
+            if (!(await consumeAuthRequest(idHash, now, preAuthId, tx))) throw new RequestGone();
+            const code = newOpaqueToken();
+            await createCode({
+                codeHash: sha256Hex(code),
+                clientId: request.clientId,
+                userId: user.id,
+                companyId: ctx.companyId,
+                familyId: randomUUID(),
+                scopes: normalizeScopes(asScopes(request.scopes)),
+                codeChallenge: request.codeChallenge,
+                redirectUri: request.redirectUri,
+                resource: request.resource,
+                replaceExisting: body.reemplazar,
+            }, now, tx);
+            return { kind: 'ok' as const, code };
+        });
+    } catch (error) {
+        if (error instanceof RequestGone) return message(400, 'Solicitud vencida', esc(INVALID_REQUEST));
+        throw error;
+    }
+
+    if (outcome.kind === 'sin_preautorizacion') {
+        logDot('consentimiento_rechazado', { causa: 'sin_preautorizacion', user_id: user.id, client_id: request.clientId });
+        const link = `${cfg.webAppUrl}/configuracion/asistente-ia`;
+        return message(403, 'Conexión no iniciada desde MiaPitza',
+            `${esc('Este enlace no se inició desde MiaPitza. Si no lo iniciaste tú, ciérralo. Para conectar: abre MiaPitza (')}`
+            + `<a href="${esc(link)}">${esc(link)}</a>`
+            + `${esc('), pulsa Conectar y vuelve a empezar desde ChatGPT.')}`);
+    }
+
+    // 12. Cierre.
+    try {
+        await deps.loginAttempts.recordSuccess(user.id, ip);
+    } catch (lockError) {
+        // Bloqueo establecido en paralelo: el código no se entrega y vence solo.
+        if (lockError instanceof Error && LOCK_RE.test(lockError.message)) {
+            return message(401, 'No se puede conectar', esc(`${GENERIC}. Vuelve a empezar desde ChatGPT.`));
+        }
+        throw lockError;
+    }
+    logDot('consentimiento_ok', {
+        client_id: request.clientId,
+        user_id: user.id,
+        company_id: ctx.companyId,
+        reemplaza: body.reemplazar,
+    });
+    res.redirect(302, buildRedirect(request.redirectUri, outcome.code, request.state ?? undefined));
+}

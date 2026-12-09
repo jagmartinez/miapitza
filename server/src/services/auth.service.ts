@@ -22,7 +22,7 @@ export { BCRYPT_ROUNDS, PASSWORD_REGEX } from '../utils/password-policy';
 
 // Cost 12, aligned with BCRYPT_ROUNDS. Comparing against this immutable hash
 // keeps the unknown-user path from returning before the expensive verifier.
-const DUMMY_PASSWORD_HASH = '$2a$12$m7N0cnrKHlL.SDwMiWxrC.RygLI/H8rmiroe/0eEp15SO752w7zl6';
+export const DUMMY_PASSWORD_HASH = '$2a$12$m7N0cnrKHlL.SDwMiWxrC.RygLI/H8rmiroe/0eEp15SO752w7zl6';
 
 /**
  * Periodic cleanup of expired shared lockout rows.
