@@ -42,39 +42,6 @@ describe('commercial chain request and pricing invariants', () => {
             .rejects.toThrow(/entero mayor a 0/i);
     });
 
-    it('blocks selling an existing active PREPARED item whose sale BOM is empty', async () => {
-        const tx = {
-            $queryRaw: jest.fn(async () => []),
-            order: {
-                findFirst: jest.fn(async () => ({
-                    id: 8,
-                    branchId: 2,
-                    status: 'OPEN',
-                    invoiceNumber: null,
-                    payments: []
-                }))
-            },
-            menuItem: {
-                findFirst: jest.fn(async () => ({
-                    id: 4,
-                    name: 'Pasta sin receta',
-                    type: 'PREPARED',
-                    active: true,
-                    _count: { recipes: 0 },
-                    modifierGroups: []
-                }))
-            },
-            orderItem: { create: jest.fn() }
-        };
-        jest.spyOn(prisma, '$transaction').mockImplementation(
-            (async (callback: (db: typeof tx) => unknown) => callback(tx)) as never
-        );
-
-        await expect(OrderService.addItem(8, 1, { menuItemId: 4, quantity: 1 }))
-            .rejects.toThrow(/bloqueado.*BOM/i);
-        expect(tx.orderItem.create).not.toHaveBeenCalled();
-    });
-
     it('uses one capped, rounded promotion calculation for percentage discounts', () => {
         const promotion = {
             active: true,

@@ -91,20 +91,9 @@ export class MenuItemService {
         }
 
         if (filters?.active !== undefined) {
+            // Activation is the gate for recipes (update/replaceRecipes); an active item without
+            // recipe was activated on purpose by an admin and is sellable (it just deducts no stock).
             where.active = filters.active;
-            if (filters.active) {
-                // Existing bad data must not reach operational/POS catalogs.
-                // DIRECT items need no BOM; PREPARED items need at least one
-                // sale-recipe line and remain visible in the admin's unfiltered list.
-                where.AND = [
-                    {
-                        OR: [
-                            { type: 'DIRECT' },
-                            { type: 'PREPARED', recipes: { some: {} } }
-                        ]
-                    }
-                ];
-            }
         }
 
         if (filters?.type) {
@@ -346,7 +335,7 @@ export class MenuItemService {
         price?: number;
         active?: boolean;
         type?: 'PREPARED' | 'DIRECT';
-    }) {
+    }, options: { allowWithoutRecipe?: boolean } = {}) {
         if (data.name !== undefined && !data.name.trim()) {
             throw new Error('El nombre del elemento de menú es requerido');
         }
@@ -366,11 +355,10 @@ export class MenuItemService {
 
             const nextType = data.type ?? item.type;
             const nextActive = data.active ?? item.active;
-            // PREPARED: always enforced. DIRECT: enforced when the caller
-            // (re)activates the item or changes its type, so legacy DIRECT rows
-            // without recipe can still get unrelated edits (price, name...).
-            const assertsDirect = nextType === 'DIRECT' && (data.active !== undefined || data.type !== undefined);
-            if (nextActive && (nextType === 'PREPARED' || assertsDirect)) {
+            // Enforced only when the item becomes active (inactive → active) or changes type, so an
+            // item an admin activated without recipe (allowWithoutRecipe) still gets unrelated edits.
+            const becomesSellable = nextActive && (!item.active || (data.type !== undefined && data.type !== item.type));
+            if (becomesSellable && !options.allowWithoutRecipe) {
                 const recipeCount = await tx.recipe.count({ where: { menuItemId: id } });
                 if (recipeCount === 0) {
                     throw new Error(nextType === 'PREPARED'

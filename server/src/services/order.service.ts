@@ -110,18 +110,6 @@ export class SeatChangeError extends Error {
 }
 
 export class OrderService {
-    private static assertMenuItemSellable(menuItem: {
-        name: string;
-        type: string;
-        _count?: { recipes: number };
-    }): void {
-        if (menuItem.type === 'PREPARED' && Number(menuItem._count?.recipes ?? 0) === 0) {
-            throw new Error(
-                `El plato preparado "${menuItem.name}" no tiene receta de venta y está bloqueado hasta corregir su BOM`
-            );
-        }
-    }
-
     private static normalizeFiscalCustomer(data: FiscalCustomerInput) {
         const text = (value: unknown, max: number, field: string): string | null => {
             if (value === undefined || value === null) return null;
@@ -894,7 +882,6 @@ export class OrderService {
                             if (!menuItem) {
                                 throw new Error('Elemento de menú no encontrado o inactivo');
                             }
-                            this.assertMenuItemSellable(menuItem);
 
                             // Validate + price the selected modifiers (same rule as addItem).
                             const modifiers = await this.resolveItemModifiers(tx, companyId, menuItem, item.modifierIds);
@@ -1035,7 +1022,6 @@ export class OrderService {
                     if (!menuItem) {
                         throw new Error('Elemento de menú no encontrado o inactivo');
                     }
-                    this.assertMenuItemSellable(menuItem);
 
                     // Validate + price the selected modifiers (same rule as addItem).
                     const modifiers = await this.resolveItemModifiers(tx, companyId, menuItem, item.modifierIds);
@@ -1158,7 +1144,6 @@ export class OrderService {
             if (!menuItem) {
                 throw new Error('Elemento de menú no encontrado, inactivo o no disponible en la sucursal');
             }
-            this.assertMenuItemSellable(menuItem);
             const modifiers = await this.resolveItemModifiers(tx, companyId, menuItem, data.modifierIds);
 
             // Resolve the branch-effective price for the order's branch (falls
@@ -1459,7 +1444,6 @@ export class OrderService {
                 if (!menuItem) {
                     throw new Error('Elemento de menú no encontrado, inactivo o no disponible en la sucursal');
                 }
-                this.assertMenuItemSellable(menuItem);
             }
 
             const lineData: Prisma.OrderItemUpdateInput = {};

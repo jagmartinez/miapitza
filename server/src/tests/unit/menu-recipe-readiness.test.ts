@@ -38,22 +38,14 @@ describe('Menu sale-recipe readiness', () => {
         }));
     });
 
-    it('excludes corrupt active PREPARED items without a BOM from operational catalogs', async () => {
+    it('lists every active item in operational catalogs (activation is the recipe gate)', async () => {
         const findMany = jest.spyOn(prisma.menuItem, 'findMany').mockResolvedValue([]);
 
         await MenuItemService.getAll(1, { active: true, branchId: 2 });
 
-        expect(findMany).toHaveBeenCalledWith(expect.objectContaining({
-            where: expect.objectContaining({
-                active: true,
-                AND: [{
-                    OR: [
-                        { type: 'DIRECT' },
-                        { type: 'PREPARED', recipes: { some: {} } }
-                    ]
-                }]
-            })
-        }));
+        const where = (findMany.mock.calls[0][0] as { where: Record<string, unknown> }).where;
+        expect(where.active).toBe(true);
+        expect(where.AND).toBeUndefined();
     });
 
     it('creates DIRECT menu items inactive until they have at least one recipe line', async () => {
@@ -188,6 +180,40 @@ describe('Menu sale-recipe readiness', () => {
         await expect(MenuItemService.update(9, 1, { active: true }))
             .rejects.toThrow(/sin receta de venta/i);
         expect(tx.menuItem.update).not.toHaveBeenCalled();
+    });
+
+    it('lets an admin bypass activate a PREPARED item without recipe', async () => {
+        const tx = {
+            menuItem: {
+                findFirst: jest.fn(async () => ({ id: 9, companyId: 1, type: 'PREPARED', active: false, name: 'Pasta' })),
+                update: jest.fn(async () => ({ id: 9 }))
+            },
+            recipe: { count: jest.fn(async () => 0) }
+        };
+        stubScopedRefs();
+        jest.spyOn(prisma, '$transaction').mockImplementation(
+            (async (callback: (db: typeof tx) => unknown) => callback(tx)) as never
+        );
+
+        await MenuItemService.update(9, 1, { active: true }, { allowWithoutRecipe: true });
+        expect(tx.menuItem.update).toHaveBeenCalled();
+    });
+
+    it('allows edits on a PREPARED item already active without recipe', async () => {
+        const tx = {
+            menuItem: {
+                findFirst: jest.fn(async () => ({ id: 9, companyId: 1, type: 'PREPARED', active: true, name: 'Pasta' })),
+                update: jest.fn(async () => ({ id: 9 }))
+            },
+            recipe: { count: jest.fn(async () => 0) }
+        };
+        stubScopedRefs();
+        jest.spyOn(prisma, '$transaction').mockImplementation(
+            (async (callback: (db: typeof tx) => unknown) => callback(tx)) as never
+        );
+
+        await MenuItemService.update(9, 1, { price: 450, active: true });
+        expect(tx.menuItem.update).toHaveBeenCalled();
     });
 
     it('blocks deleting the last sale-recipe line from an active PREPARED item', async () => {

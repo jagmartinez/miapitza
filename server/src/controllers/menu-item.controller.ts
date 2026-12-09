@@ -2,7 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import { MenuItemService } from '../services/menu-item.service';
 import { MenuAvailabilityService } from '../services/menu-availability.service';
 import { getErrorMessage } from '../utils/error';
-import { resolveBranchScope, assertBranchAccess, BranchScopeError } from '../utils/branch-scope';
+import { resolveBranchScope, assertBranchAccess, BranchScopeError, isCompanyWide } from '../utils/branch-scope';
 
 export class MenuItemController {
     /**
@@ -145,12 +145,15 @@ export class MenuItemController {
             const id = parseInt(req.params.id);
             const companyId = req.user!.companyId;
             await MenuItemController.assertMenuItemBranch(req, id, false);
-            const updateData = { ...req.body };
+            const { allowWithoutRecipe, ...updateData } = req.body;
             if (req.body.branchId !== undefined) {
                 updateData.branchId = resolveBranchScope(req.user!, Number(req.body.branchId));
             }
 
-            const menuItem = await MenuItemService.update(id, companyId, updateData);
+            // Only company-wide admins may activate an item without recipe (it sells without deducting stock).
+            const menuItem = await MenuItemService.update(id, companyId, updateData, {
+                allowWithoutRecipe: allowWithoutRecipe === true && isCompanyWide(req.user!),
+            });
             res.json({
                 success: true,
                 message: 'Platillo actualizado exitosamente',

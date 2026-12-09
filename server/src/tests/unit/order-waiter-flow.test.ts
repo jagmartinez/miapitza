@@ -178,15 +178,11 @@ describe('OrderService.updateItem', () => {
         expect(tx.orderItem.update).not.toHaveBeenCalled();
     });
 
-    it('raising quantity rechecks the menu item is still sellable; lowering does not', async () => {
+    it('raising quantity rechecks the menu item is still active; lowering does not', async () => {
         const inactive = updateTx({ menuItem: null });
         useTx(inactive);
         await expect(OrderService.updateItem(10, 1, 3, { quantity: 2 })).rejects.toThrow(/inactivo|no encontrado/i);
         expect(inactive.orderItem.update).not.toHaveBeenCalled();
-
-        const noRecipe = updateTx({ menuItem: { id: 3, name: 'Lomo', type: 'PREPARED', _count: { recipes: 0 } } });
-        useTx(noRecipe);
-        await expect(OrderService.updateItem(10, 1, 3, { quantity: 2 })).rejects.toThrow(/receta/i);
 
         const lower = updateTx({ item: { id: 10, orderId: 41, menuItemId: 3, quantity: 3, price: 12.5, subtotal: 37.5, sentAt: null, voidedAt: null }, menuItem: null });
         useTx(lower);
