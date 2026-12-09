@@ -17,6 +17,7 @@ function makeApi(over: Partial<PinApi> = {}): PinApi {
     return {
         roster: vi.fn().mockResolvedValue(roster),
         login: vi.fn().mockResolvedValue(session),
+        changeTemporaryPin: vi.fn().mockResolvedValue(undefined),
         logout: vi.fn().mockResolvedValue(undefined),
         ...over,
     };

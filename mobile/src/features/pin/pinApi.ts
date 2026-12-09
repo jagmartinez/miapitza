@@ -16,6 +16,8 @@ export interface PinApi {
     /** Branch name the last roster reported (kept for the session screens); null with an older server. */
     branchName?(): Promise<string | null>;
     login(userId: number, pin: string): Promise<Session>;
+    /** Replaces a temporary PIN from the session it opened; `currentPin` is the temporary PIN. */
+    changeTemporaryPin(pin: string, currentPin: string): Promise<void>;
     logout(): Promise<void>;
 }
 
@@ -35,13 +37,24 @@ export function createPinApi(deps: { http: AxiosInstance; sessions: SessionStore
 
         async login(userId, pin) {
             const res = await http.post('/auth/pin-login', { userId, pin });
-            const { token, user } = res.data.data;
+            const { token, user, pinMustChange } = res.data.data;
             const session: Session = { token, user, issuedAt: Date.now() };
+            if (pinMustChange === true) session.pinMustChange = true;
             // Save first: the realtime AUTH reads the stored token, so reconnecting earlier
             // would re-authenticate the socket as the previous user.
             await sessions.save(session);
             await realtime.reconnect();
             return session;
+        },
+
+        async changeTemporaryPin(pin, currentPin) {
+            await http.put('/auth/me/pin', { pin, currentPin });
+            const current = await sessions.load();
+            if (current?.pinMustChange) {
+                const { pinMustChange: _done, ...rest } = current;
+                void _done;
+                await sessions.save(rest);
+            }
         },
 
         async logout() {

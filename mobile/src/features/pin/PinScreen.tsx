@@ -14,7 +14,8 @@ const DIGITS = ['1', '2', '3', '4', '5', '6', '7', '8', '9'];
 
 interface Props {
     api: PinApi;
-    onLoggedIn: (session: Session) => void;
+    /** `tempPin` is the PIN just typed, only when the server asks to replace it (kept in memory, never stored). */
+    onLoggedIn: (session: Session, tempPin?: string) => void;
     /** The server rejected the device token itself: the device was revoked. */
     onRevoked: () => void;
     /** Queued offline work of every user on this tablet, by user id: shown under each avatar so its author logs in and reviews it. */
@@ -114,7 +115,8 @@ export function PinScreen({ api, onLoggedIn, onRevoked, loadPending, branchName:
             const session = await api.login(selected.id, pin);
             setPin('');
             setFailures(0);
-            onLoggedIn(session);
+            if (session.pinMustChange) onLoggedIn(session, pin);
+            else onLoggedIn(session);
         } catch {
             // One generic message for every failure; never say which part was wrong.
             setError(true);

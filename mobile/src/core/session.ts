@@ -27,6 +27,8 @@ export type Session = {
     mustChangePassword?: boolean;
     passwordExpired?: boolean;
     sessionTimeoutMinutes?: number;
+    /** PIN login with a temporary PIN assigned by an admin: the tablet must ask for a new one first. */
+    pinMustChange?: boolean;
 };
 
 export interface SecureStore {

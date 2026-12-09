@@ -127,6 +127,16 @@ export function createHttp(opts: { baseURL: string; sessions: SessionStore }): A
                 }
                 if (current?.token === sent) appEvents.emit('password-change-required');
             }
+            // Temporary PIN gate (tablet session): surface it the same way, never clear the session.
+            if (error?.response?.status === 403 && error.response.data?.code === 'PIN_CHANGE_REQUIRED' && sent) {
+                let current: Session | null = null;
+                try {
+                    current = await opts.sessions.load();
+                } catch {
+                    // Unreadable storage: treat as no current session.
+                }
+                if (current?.token === sent) appEvents.emit('pin-change-required');
+            }
             return Promise.reject(error);
         },
     );

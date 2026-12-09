@@ -9,6 +9,7 @@ import { IdleLockBoundary } from '../core/IdleLockBoundary';
 import { can } from '../core/permissions';
 import { AccountShell } from '../features/account/AccountShell';
 import { DeviceSetupScreen } from '../features/device/DeviceSetupScreen';
+import { PinChangeScreen } from '../features/pin/PinChangeScreen';
 import { PinScreen } from '../features/pin/PinScreen';
 import { WaiterHome } from '../features/waiter/WaiterHome';
 import { loadWaiterData, wipeWaiterData } from '../data/loadWaiterData';
@@ -42,6 +43,8 @@ export function Router({ services }: { services: Services }) {
     const [deviceType, setDeviceType] = useState<DeviceType | null | undefined>(undefined);
     const [session, setSession] = useState<Session | null>(null);
     const [branchName, setBranchName] = useState<string | null>(null);
+    // Forced "Crea tu PIN": `tempPin` is the PIN just typed (memory only), null when the server asked mid-session.
+    const [pinChange, setPinChange] = useState<{ tempPin: string | null } | null>(null);
     const mode = deviceType === undefined ? null : resolveMode(deviceType);
     // Queued offline work per user, so the PIN screen can call its author back (ruling a). Loads the data layer lazily.
     const loadPending = useCallback(async () => (await loadWaiterData(services)).queue.pendingByUser(), [services]);
@@ -104,9 +107,22 @@ export function Router({ services }: { services: Services }) {
             appEvents.on('session-expired', () => {
                 realtime.close();
                 setSession(null);
+                setPinChange(null);
             }),
         [realtime],
     );
+
+    // An admin assigned a new temporary PIN while this session was open: back to "Crea tu PIN".
+    useEffect(() => appEvents.on('pin-change-required', () => setPinChange((cur) => cur ?? { tempPin: null })), []);
+
+    const handlePinLogin = useCallback((next: Session, tempPin?: string) => {
+        setPinChange(next.pinMustChange ? { tempPin: tempPin ?? null } : null);
+        setSession(next);
+    }, []);
+    const handlePinChanged = useCallback(() => {
+        setPinChange(null);
+        setSession((cur) => (cur ? { ...cur, pinMustChange: false } : cur));
+    }, []);
 
     const revoke = useCallback(async () => {
         realtime.close();
@@ -144,6 +160,7 @@ export function Router({ services }: { services: Services }) {
     const switchUser = useCallback(() => {
         // Lock now; logout closes realtime, drops the session and revokes in the background.
         void pinApi.logout().catch(() => undefined);
+        setPinChange(null);
         setSession(null);
     }, [pinApi]);
 
@@ -153,10 +170,24 @@ export function Router({ services }: { services: Services }) {
         case 'setup':
             return <DeviceSetupScreen api={deviceApi} onDone={setDeviceType} />;
         case 'waiter':
+            if (session && (pinChange || session.pinMustChange)) {
+                // The waiter screens never mount (nor sync the queue) until the temporary PIN is replaced.
+                return (
+                    <IdleLockBoundary onLock={switchUser}>
+                        <PinChangeScreen
+                            api={pinApi}
+                            tempPin={pinChange?.tempPin ?? null}
+                            userName={session.user.name.split(' ')[0]}
+                            onDone={handlePinChanged}
+                            onCancel={switchUser}
+                        />
+                    </IdleLockBoundary>
+                );
+            }
             return session ? (
                 <WaiterSession session={session} services={services} onSwitchUser={switchUser} branchName={branchName} />
             ) : (
-                <PinScreen api={pinApi} onLoggedIn={setSession} onRevoked={handleRevoked} loadPending={loadPending} />
+                <PinScreen api={pinApi} onLoggedIn={handlePinLogin} onRevoked={handleRevoked} loadPending={loadPending} />
             );
         case 'kitchen':
             // Mounted regardless of the session: a renewal must not unmount the board.
