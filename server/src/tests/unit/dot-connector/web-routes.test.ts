@@ -325,6 +325,17 @@ describe('POST /api/dot-connector/pre-authorizations', () => {
         expect(prisma.$transaction).toHaveBeenCalledTimes(1);
     });
 
+    it('SUPERADMIN también puede pre-autorizar', async () => {
+        currentUser = SUPER;
+        eligible();
+        mockDb();
+        mockTx();
+        jest.spyOn(prisma.oAuthPreAuthorization, 'updateMany').mockResolvedValue({ count: 0 } as never);
+        jest.spyOn(prisma.oAuthPreAuthorization, 'create').mockImplementation((async (args: any) => ({ id: 7, ...args.data })) as never);
+        const r = await request(makeApp()).post('/api/dot-connector/pre-authorizations').send({});
+        expect(r.status).toBe(201);
+    });
+
     it('sin conexión activa no necesita reemplazar', async () => {
         eligible();
         mockDb();
@@ -372,6 +383,19 @@ describe('POST /api/dot-connector/revoke', () => {
         const r = await request(makeApp()).post('/api/dot-connector/revoke').send({});
         expect(r.body).toEqual({ revocadas: 0 });
         expect(audit).not.toHaveBeenCalled();
+    });
+
+    it('SUPERADMIN también puede revocar', async () => {
+        currentUser = SUPER;
+        mockTx();
+        jest.spyOn(prisma, '$queryRaw').mockResolvedValue([] as never);
+        jest.spyOn(prisma.oAuthAuthorizationCode, 'updateMany').mockResolvedValue({ count: 0 } as never);
+        jest.spyOn(prisma.oAuthGrant, 'findMany').mockResolvedValue([{ familyId: 'fam-9' }] as never);
+        jest.spyOn(prisma.oAuthGrant, 'updateMany').mockResolvedValue({ count: 1 } as never);
+        const audit = jest.spyOn(prisma.auditLog, 'create').mockResolvedValue({} as never);
+        const r = await request(makeApp()).post('/api/dot-connector/revoke').send({});
+        expect(r.body).toEqual({ revocadas: 1 });
+        expect((audit.mock.calls[0][0] as any).data.details).toEqual({ via: 'web', familyIds: ['fam-9'] });
     });
 
     it('CAJERO → 403 y no revoca', async () => {
