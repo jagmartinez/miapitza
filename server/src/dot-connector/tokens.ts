@@ -239,7 +239,9 @@ async function replayOrRevoke(deps: TokenDeps, row: TokenWithGrant, clientId: st
     const usedAt = row.usedAt?.getTime();
     const deltaMs = usedAt === undefined ? Number.POSITIVE_INFINITY : now.getTime() - usedAt;
     const graceMs = deps.cfg.refreshGraceMs;
-    const inGrace = graceMs > 0 && deltaMs >= 0 && deltaMs <= graceMs;
+    // Simétrica: `usedAt` lo escribe solo el servidor, y una petición que tomó
+    // `now` antes que la que rotó ve un delta negativo (orden o desfase de reloj).
+    const inGrace = graceMs > 0 && Math.abs(deltaMs) <= graceMs;
     if (inGrace && row.clientId === clientId && !row.grant.revokedAt && row.graceEnc) {
         let pair: GracePair | null = null;
         try {
@@ -252,7 +254,7 @@ async function replayOrRevoke(deps: TokenDeps, row: TokenWithGrant, clientId: st
         }
         if (pair) {
             logDot('dot_refresh_gracia', { client_id: clientId, familyId: row.familyId, deltaMs });
-            const expiresIn = Math.max(0, ACCESS_TTL_S - Math.floor(deltaMs / 1000));
+            const expiresIn = Math.min(ACCESS_TTL_S, Math.max(0, ACCESS_TTL_S - Math.floor(deltaMs / 1000)));
             return response(pair.access, pair.refresh, pair.scopes, expiresIn);
         }
     }

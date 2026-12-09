@@ -368,6 +368,21 @@ describe('refresh', () => {
         await expect(t.provider.verifyAccessToken(r1.body.access_token)).resolves.toBeDefined();
     });
 
+    it('reúso de una petición que empezó antes que la que rotó (usedAt posterior a su now) → mismo par', async () => {
+        const s = await seedUser();
+        const conn = await connect(t.app, s);
+        advance(50);
+        const r1 = await refresh(t.app, conn.refresh);
+        expect(r1.status).toBe(200);
+        nowMs -= 50;
+        const r2 = await refresh(t.app, conn.refresh);
+        expect(r2.status).toBe(200);
+        expect(r2.body.access_token).toBe(r1.body.access_token);
+        expect(r2.body.refresh_token).toBe(r1.body.refresh_token);
+        expect(r2.body.expires_in).toBe(3600);
+        expect((await grantOf(conn.familyId))?.revokedAt).toBeNull();
+    });
+
     it('refresh con scope= vacío conserva [dot:read]', async () => {
         const s = await seedUser();
         const conn = await connect(t.app, s);
