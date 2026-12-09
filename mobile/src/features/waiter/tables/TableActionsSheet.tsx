@@ -8,6 +8,8 @@ import { PrinterError, printerErrorMessage } from '@web/printing/transport';
 import { IconArrowRight, IconFileInvoice, IconHistory, IconLink, IconPrinter } from '../../../ui/Icon';
 import { money } from '../order/orderModel';
 import { Sheet } from './Sheet';
+// The confirm dialogs below are styled by sheets.css (the cash screens' stylesheet is lazy and may be absent).
+import './sheets.css';
 import { elapsedMinutes, formatElapsed, type ActiveOrder, type PlanTable } from './tableState';
 
 export type SheetAction = 'view' | 'pay' | 'invoice' | 'transfer' | 'group';
@@ -234,10 +236,10 @@ export function TableActionsSheet({ table, areaName, order, user, online, now, l
             )}
             {confirmBill && (
                 <div className="sheet-backdrop" onClick={(e) => e.stopPropagation()}>
-                    <div className="sheet cash-confirm" role="alertdialog" aria-modal="true" aria-label="Imprimir cuenta">
+                    <div className="sheet sheet-confirm" role="alertdialog" aria-modal="true" aria-label="Imprimir cuenta">
                         <h2 className="sheet-title">Imprimir cuenta</h2>
                         <p className="muted">Se emitirá la prefactura y la mesa ya no podrá agregar productos, propina ni datos fiscales. ¿Continuar?</p>
-                        <div className="cash-sheet-actions">
+                        <div className="sheet-confirm-actions">
                             <button type="button" className="btn" onClick={() => setConfirmBill(false)}>
                                 Cancelar
                             </button>
@@ -257,7 +259,7 @@ export function TableActionsSheet({ table, areaName, order, user, online, now, l
             )}
             {reverseOpen && (
                 <div className="sheet-backdrop" onClick={(e) => e.stopPropagation()}>
-                    <div className="sheet cash-confirm" role="alertdialog" aria-modal="true" aria-label="Anular prefactura">
+                    <div className="sheet sheet-confirm" role="alertdialog" aria-modal="true" aria-label="Anular prefactura">
                         <h2 className="sheet-title">Anular prefactura</h2>
                         <label className="field">
                             <span>Motivo</span>
@@ -268,7 +270,7 @@ export function TableActionsSheet({ table, areaName, order, user, online, now, l
                                 {reverseError}
                             </p>
                         )}
-                        <div className="cash-sheet-actions">
+                        <div className="sheet-confirm-actions">
                             <button type="button" className="btn" disabled={reverseBusy} onClick={() => setReverseOpen(false)}>
                                 Cancelar
                             </button>
