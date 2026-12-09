@@ -37,6 +37,7 @@ import {
     Clock3,
     Store,
     Settings,
+    Printer,
     type LucideIcon,
 } from 'lucide-react';
 import type { User } from '../types';
@@ -66,6 +67,8 @@ export interface NavItem {
     roles?: readonly string[];
     /** Solo para empleados internos con ficha de RH. */
     internalOnly?: boolean;
+    /** Condición del navegador/dispositivo (p. ej. Web Serial); si devuelve false la entrada se oculta. */
+    when?: () => boolean;
 }
 export interface NavGroup { id: string; label: string; icon?: LucideIcon; items: NavItem[] }
 
@@ -170,6 +173,7 @@ export const NAV_GROUPS: NavGroup[] = [
             { id: 'companies', to: '/companies', icon: Building2, label: 'Empresas', roles: PLATFORM_ADMIN },
             { id: 'integraciones-pedidosya', to: '/integraciones/pedidosya', icon: Zap, label: 'PedidosYa', roles: ADMIN },
             { id: 'settings', to: '/settings', icon: Grid3x3, label: 'Configuración', roles: ADMIN },
+            { id: 'impresora', to: '/impresora', icon: Printer, label: 'Impresora', roles: ALL_ROLES, when: () => typeof navigator !== 'undefined' && 'serial' in navigator },
             { id: 'manual', to: '/manual', icon: BookOpen, label: 'Manual', roles: ALL_ROLES },
         ],
     },
@@ -187,7 +191,8 @@ export function visibleNav(groups: NavGroup[], user: AuthUser | null | undefined
                     (item.permission
                         ? hasPermission(user, item.permission, item.roles ? [...item.roles] : undefined)
                         : !item.roles || roleNames.some((r) => item.roles!.includes(r))) &&
-                    (!item.internalOnly || isInternalEmployee),
+                    (!item.internalOnly || isInternalEmployee) &&
+                    (!item.when || item.when()),
             ),
         }))
         .filter((group) => group.items.length > 0);

@@ -1,0 +1,37 @@
+import { useCallback, useEffect, useState } from 'react';
+import { createPrintQueue } from './printQueue';
+import { testPage } from './escpos/templates';
+import { createWebSerialTransport } from './webSerialTransport';
+import { loadPrinterConfig, savePrinterConfig, type WebPrinterConfig } from './webPrinterConfig';
+
+// Un solo transporte y una sola cola por pestaña: un trabajo a la vez.
+const transport = createWebSerialTransport();
+const queue = createPrintQueue(transport);
+
+export function usePrintService() {
+  const [config, setConfig] = useState<WebPrinterConfig | null>(() => loadPrinterConfig());
+  const [paired, setPaired] = useState(false);
+  const supported = transport.isSupported();
+
+  const refresh = useCallback(async () => setPaired(await transport.isPaired().catch(() => false)), []);
+  useEffect(() => { void refresh(); }, [refresh]);
+
+  const saveConfig = useCallback((c: WebPrinterConfig) => {
+    savePrinterConfig(c);
+    setConfig(c);
+  }, []);
+
+  /** Debe llamarse directamente desde un clic (requestPort exige gesto del usuario). */
+  const pair = useCallback(async () => {
+    await transport.pair();
+    await refresh();
+  }, [refresh]);
+
+  const printTest = useCallback(async () => {
+    const c = config;
+    if (!c) return;
+    await queue.run(testPage({ codePage: c.codePage, codePageIndex: c.codePageIndex }));
+  }, [config]);
+
+  return { supported, paired, config, saveConfig, pair, printTest };
+}

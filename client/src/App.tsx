@@ -107,6 +107,7 @@ const WarehousesPage = lazy(() => import('./pages/Warehouses'));
 const CostReport = lazy(() => import('./pages/CostReport'));
 const Reports = lazy(() => import('./pages/Reports'));
 const PedidosYaIntegration = lazy(() => import('./pages/PedidosYaIntegration'));
+const PrinterSettings = lazy(() => import('./pages/PrinterSettings'));
 const Profile = lazy(() => import('./pages/Profile'));
 const ChangePassword = lazy(() => import('./pages/ChangePassword'));
 const HrDashboard = lazy(() => import('./pages/hr/HrDashboard'));
@@ -153,6 +154,7 @@ function App() {
                                 <Route path="/dashboard" element={<DashboardHome />} />
                                 {UiPlayground && <Route path="/dev/ui" element={<UiPlayground />} />}
                                 <Route path="/profile" element={<Profile />} />
+                                <Route path="/impresora" element={<PrinterSettings />} />
                                 <Route path="/rh/mi-portal" element={<InternalEmployeeGuard><Navigate to="/profile?tab=hr" replace /></InternalEmployeeGuard>} />
                                 <Route path="/rh/mi-portal/horario" element={<InternalEmployeeGuard permission="hr.schedule.self"><MySchedule /></InternalEmployeeGuard>} />
                                 <Route path="/rh/marcaje" element={<InternalEmployeeGuard permission="hr.attendance.self"><TimeClock /></InternalEmployeeGuard>} />
