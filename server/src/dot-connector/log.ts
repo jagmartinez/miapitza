@@ -29,15 +29,20 @@ function redactAt(v: unknown, depth: number, seen: WeakSet<object>): unknown {
     if (typeof v === 'bigint') return v.toString();
     if (!v || typeof v !== 'object') return v;
     if (depth > MAX_DEPTH || seen.has(v)) return '[...]';
-    seen.add(v);
     if (v instanceof Date) return v.toISOString();
     if (v instanceof Error) return { name: v.name, message: redactAt(v.message, depth + 1, seen) };
-    if (Array.isArray(v)) return v.map(x => redactAt(x, depth + 1, seen));
-    const out: Record<string, unknown> = {};
-    for (const [k, val] of Object.entries(v)) {
-        out[k] = REDACT_KEYS.has(k.toLowerCase()) ? REDACTED : redactAt(val, depth + 1, seen);
+    // `seen` solo cubre la rama actual: corta ciclos sin ocultar objetos compartidos.
+    seen.add(v);
+    try {
+        if (Array.isArray(v)) return v.map(x => redactAt(x, depth + 1, seen));
+        const out: Record<string, unknown> = {};
+        for (const [k, val] of Object.entries(v)) {
+            out[k] = REDACT_KEYS.has(k.toLowerCase()) ? REDACTED : redactAt(val, depth + 1, seen);
+        }
+        return out;
+    } finally {
+        seen.delete(v);
     }
-    return out;
 }
 
 /** Copia `v` reemplazando por `[REDACTED]` el valor de las claves sensibles, a cualquier profundidad. */

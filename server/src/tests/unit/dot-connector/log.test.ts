@@ -35,6 +35,14 @@ describe('redact', () => {
         a.self = a;
         expect(() => JSON.stringify(redact(a))).not.toThrow();
     });
+
+    it('un objeto compartido sin ciclo se muestra completo', () => {
+        const shared = { nombre: 'x', token: 't' };
+        expect(redact({ a: shared, b: shared })).toEqual({
+            a: { nombre: 'x', token: '[REDACTED]' },
+            b: { nombre: 'x', token: '[REDACTED]' },
+        });
+    });
 });
 
 describe('logDot', () => {
