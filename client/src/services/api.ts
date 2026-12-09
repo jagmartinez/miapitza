@@ -1136,6 +1136,8 @@ export const usersAPI = {
     updatePreferences: (data: Record<string, unknown>) => api.put('/users/me/preferences', data),
     create: (data: Record<string, unknown>) => api.post('/users', data),
     update: (id: number, data: Record<string, unknown>) => api.put(`/users/${id}`, data),
+    /** Temporary tablet PIN; the person replaces it on first sign-in on a tablet. */
+    setTemporaryPin: (id: number, pin: string) => api.put(`/users/${id}/pin`, { pin }),
     delete: (id: number) => api.delete(`/users/${id}`)
 };
 

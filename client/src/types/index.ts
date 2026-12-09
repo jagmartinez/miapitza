@@ -52,6 +52,10 @@ export interface User {
   address?: string;
   phone?: string;
   createdAt?: string;
+  /** Users list only: the account has a tablet PIN (never the PIN or its hash). */
+  hasPin?: boolean;
+  /** Users list only: the PIN was assigned by an admin and must be replaced on the tablet. */
+  pinMustChange?: boolean;
 }
 
 export interface LoginResponse {
