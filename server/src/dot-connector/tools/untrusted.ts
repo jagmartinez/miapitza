@@ -18,9 +18,12 @@ const IPV4_RE = /(?<![\p{L}\p{N}.])(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?(?:[/?#]\S*)?
  * `3.50`, `10.30pm`, `2.5kg` y `Mesa 5.Luego` sobreviven; `bit.ly` y
  * `a.b.example.org` no. Prosa como `algo.es` se elimina (falso positivo
  * aceptado). Tras una primera etiqueta numérica el resto se sigue evaluando:
- * `1.evil.com` pierde `evil.com`.
+ * `1.evil.com` pierde `evil.com`. Tras la última etiqueta solo se rechaza una
+ * letra (para que el retroceso no acorte la etiqueta, p. ej. `evil.co` de
+ * `evil.com`); un dígito o guion pegado (`evil.com1`, `evil.com-x`) no salva el
+ * host: se elimina y queda el sufijo (`[enlace eliminado]1`).
  */
-const HOST_RE = /(?<![\p{L}\p{N}-])(?!\p{N}+\.)[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.(?:\p{L}{2,}|xn--[\p{L}\p{N}-]+)(?![\p{L}\p{N}-])(?::\d+)?(?:[/?#]\S*)?/gu;
+const HOST_RE = /(?<![\p{L}\p{N}-])(?!\p{N}+\.)[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.(?:xn--[\p{L}\p{N}-]+|\p{L}{2,}(?!\p{L}))(?::\d+)?(?:[/?#]\S*)?/gu;
 /** Puntos que un navegador acepta como separador de host y que NFKC no convierte en ".". */
 const DOT_LIKE_RE = /[\u3002\uFF0E\uFF61\uFE52]/g;
 /** Controles (Cc) y caracteres de formato (Cf): bidi, ancho cero, BOM y el bloque Tags (texto invisible). */

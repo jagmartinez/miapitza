@@ -22,15 +22,17 @@ const PRECHECK_SLACK_MS = 5 * 60_000;
  * usuarios sin conector no bloquean `Company` (evita el cruce con un login que
  * tiene candados compartidos sobre User y Company). No depende del flag: si el
  * conector se vuelve a encender, las familias viejas ya quedaron revocadas.
- * La lectura no se pierde una conexión en curso: pre-autorización → código →
- * familia avanzan cada una en una sola transacción, así que cualquier
- * instantánea ve al menos una de las tres.
+ * Pre-autorización → código → familia avanzan cada una en una sola
+ * transacción, así que la lectura previa suele ver al menos una de las tres;
+ * pero una conexión que se complete después de una lectura anterior de esta
+ * misma transacción puede no verse (ventana de milisegundos: la siguiente
+ * revocación o el vencimiento del token la cubren).
  *
- * Con filas, quema las pre-autorizaciones (antes del candado: el
- * consentimiento las bloquea antes de necesitar `Company`) y toma
- * `Company ... FOR UPDATE`, igual que `exchangeCodeAtomically`, así que espera
- * a un canje en curso de la empresa en vez de cruzar bloqueos con él
- * (empresa → código → usuario). Puede llamarse a mitad de una transacción
+ * Con filas, el orden de bloqueo es: pre-autorizaciones (antes del candado: el
+ * consentimiento las bloquea antes de necesitar `Company`) → `Company ... FOR
+ * UPDATE`, igual que `exchangeCodeAtomically`, así que espera a un canje en
+ * curso de la empresa en vez de cruzar bloqueos con él → códigos → filas de
+ * familia (`OAuthGrant ... FOR UPDATE`) → fila `User` del llamador. Puede llamarse a mitad de una transacción
  * (hr.service la llama tras actualizar el empleado), pero siempre antes de
  * actualizar la fila `User` o de escribir auditoría.
  */

@@ -742,7 +742,8 @@ export class HrEmployeeService {
                 });
                 // Employee.userId is unique: termination deactivates exactly this
                 // one user. Revoke dot grants before touching the User row (lock order
-                // Company -> code -> User, see revokeDotGrantsForUser).
+                // DotPreAuth rows -> Company -> code -> grant rows -> User, see
+                // revokeDotGrantsForUser).
                 await revokeDotGrantsForUser(existing.userId, 'USUARIO_DESACTIVADO', tx);
                 await tx.user.updateMany({
                     where: { id: existing.userId, companyId },

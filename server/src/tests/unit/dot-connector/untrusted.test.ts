@@ -69,6 +69,15 @@ describe('sanitizeUntrusted', () => {
         expect(out).not.toMatch(/evil|bit\.ly|example|xn--/);
     });
 
+    it.each(['evil.com-x', 'evil.com-/p', 'evil.com1', 'ver evil.com.', 'evil.com_x'])(
+        'host seguido de dígito, guion o punto no se salva: %s',
+        (link) => {
+            const out = sanitizeUntrusted(`antes ${link} después`)!;
+            expect(out).not.toMatch(/evil/);
+            expect(out).toContain('[enlace eliminado]');
+        },
+    );
+
     it('1000 chars → ≤280', () => {
         const out = sanitizeUntrusted('a'.repeat(1000))!;
         expect(Array.from(out).length).toBeLessThanOrEqual(280);
