@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { PrinterError } from '@web/printing/transport';
-import { PaymentDone, type DoneData } from './PaymentDone';
+import { PaymentDone, resetAutoPrinted, type DoneData } from './PaymentDone';
 
 afterEach(() => {
     cleanup();
@@ -73,6 +73,7 @@ describe('PaymentDone invoice PDF', () => {
 });
 
 describe('PaymentDone Bluetooth print', () => {
+    beforeEach(() => resetAutoPrinted());
     const SNAP = { invoiceNumber: 'F-100' } as never;
     function setupBt(printInvoice: ReturnType<typeof vi.fn>) {
         const printer = { sharePdf: vi.fn().mockResolvedValue(undefined), printInvoice };
@@ -123,5 +124,19 @@ describe('PaymentDone Bluetooth print', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Imprimir' }));
         await waitFor(() => expect(printer.sharePdf).toHaveBeenCalledTimes(1));
         expect(screen.queryByRole('alert')).toBeNull();
+    });
+
+    it('auto-prints at most once per invoice even if the screen remounts; manual Imprimir still prints', async () => {
+        const printInvoice = vi.fn().mockResolvedValue(undefined);
+        const first = setupBt(printInvoice);
+        await waitFor(() => expect(printInvoice).toHaveBeenCalledTimes(1));
+        cleanup();
+        setupBt(printInvoice);
+        await screen.findByText('Factura F-100');
+        await new Promise((r) => setTimeout(r, 20));
+        expect(printInvoice).toHaveBeenCalledTimes(1);
+        fireEvent.click(screen.getByRole('button', { name: 'Imprimir' }));
+        await waitFor(() => expect(printInvoice).toHaveBeenCalledTimes(2));
+        expect(first.printer.sharePdf).not.toHaveBeenCalled();
     });
 });

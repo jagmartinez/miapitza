@@ -82,6 +82,7 @@ export function TableActionsSheet({ table, areaName, order, user, online, now, l
     const [printBusy, setPrintBusy] = useState(false);
     const [printError, setPrintError] = useState<string | null>(null);
     const printRef = useRef(false);
+    const [confirmBill, setConfirmBill] = useState(false);
     /** One print at a time; a printer failure says why in Spanish and the tile is the retry. */
     const printWith = async (action: ((order: ActiveOrder) => Promise<void>) | undefined, what: string) => {
         if (!action || printRef.current) return;
@@ -165,7 +166,7 @@ export function TableActionsSheet({ table, areaName, order, user, online, now, l
                         </button>
                     )}
                     {canBill && (
-                        <button type="button" className="btn-ghost action-tile" disabled={!online || printBusy} onClick={() => void printWith(onPrintBill, 'la cuenta')}>
+                        <button type="button" className="btn-ghost action-tile" disabled={!online || printBusy} onClick={() => (order.preInvoicedAt ? void printWith(onPrintBill, 'la cuenta') : setConfirmBill(true))}>
                             <IconPrinter size={20} stroke={1.5} aria-hidden />
                             <span>{printBusy ? 'Imprimiendo…' : 'Imprimir cuenta'}</span>
                             {!online && <small className="muted">requiere conexión</small>}
@@ -185,6 +186,29 @@ export function TableActionsSheet({ table, areaName, order, user, online, now, l
                             {!online && <small className="muted">requiere conexión</small>}
                         </button>
                     )}
+                </div>
+            )}
+            {confirmBill && (
+                <div className="sheet-backdrop" onClick={(e) => e.stopPropagation()}>
+                    <div className="sheet cash-confirm" role="alertdialog" aria-modal="true" aria-label="Imprimir cuenta">
+                        <h2 className="sheet-title">Imprimir cuenta</h2>
+                        <p className="muted">Se emitirá la prefactura y la mesa ya no podrá agregar productos, propina ni datos fiscales. ¿Continuar?</p>
+                        <div className="cash-sheet-actions">
+                            <button type="button" className="btn" onClick={() => setConfirmBill(false)}>
+                                Cancelar
+                            </button>
+                            <button
+                                type="button"
+                                className="btn btn-primary"
+                                onClick={() => {
+                                    setConfirmBill(false);
+                                    void printWith(onPrintBill, 'la cuenta');
+                                }}
+                            >
+                                Continuar
+                            </button>
+                        </div>
+                    </div>
                 </div>
             )}
             {printError && (

@@ -32,6 +32,13 @@ export interface DinerInvoiceSource {
     load: (splitInvoiceId: number) => Promise<Blob>;
 }
 
+/** Invoices already auto-printed in this app session: a remount of the screen never prints the same factura twice on its own. */
+const autoPrinted = new Set<string>();
+/** Test helper. */
+export function resetAutoPrinted(): void {
+    autoPrinted.clear();
+}
+
 /** No printer on this tablet: the PDF flow of always applies, silently. */
 const noPrinter = (cause: unknown) => cause instanceof PrinterUnavailable || (cause instanceof PrinterError && cause.kind === 'not-configured');
 
@@ -70,6 +77,9 @@ export function PaymentDone({ data, onFinish, onSurvey, invoice, dinerInvoice, p
     useEffect(() => {
         if (!canPrint || autoRef.current) return;
         autoRef.current = true;
+        const key = data.invoiceNumber ?? '';
+        if (autoPrinted.has(key)) return;
+        autoPrinted.add(key);
         busyRef.current = true;
         setBusy('print');
         void printBluetooth().finally(() => {

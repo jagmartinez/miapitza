@@ -35,6 +35,8 @@ export interface ActiveOrder {
     status?: string;
     /** Set once the fiscal invoice exists (the invoice PDF is fetched by the order id). */
     invoiceNumber?: string | null;
+    /** Set once the pre-invoice (cuenta) was issued: the order is frozen from then on. */
+    preInvoicedAt?: string | null;
     total?: number | string;
     guests?: number | null;
     createdAt?: string;

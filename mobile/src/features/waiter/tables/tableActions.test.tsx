@@ -381,13 +381,13 @@ describe('Factura tile', () => {
 
 describe('Bluetooth printing from the sheet', () => {
     const SNAP = { invoiceNumber: 'PRE-9' };
-    function setupBt(permissions: string[], over: { printInvoice?: ReturnType<typeof vi.fn>; configured?: boolean } = {}) {
+    function setupBt(permissions: string[], over: { printInvoice?: ReturnType<typeof vi.fn>; configured?: boolean; preInvoiced?: boolean } = {}) {
         const sharePdf = vi.fn().mockResolvedValue(undefined);
         const printInvoice = over.printInvoice ?? vi.fn().mockResolvedValue(undefined);
         const preinvoice = vi.fn().mockResolvedValue(SNAP);
         const invoiceData = vi.fn().mockResolvedValue({ invoiceNumber: 'F-7' });
         const invoicePdf = vi.fn().mockResolvedValue(new Blob(['%PDF']));
-        const api = makeApi({ activeOrders: vi.fn().mockResolvedValue(result(activeOrders.map((o) => (o.id === 104 ? { ...o, invoiceNumber: 'F-7' } : o)))), preinvoice, invoiceData, invoicePdf } as never);
+        const api = makeApi({ activeOrders: vi.fn().mockResolvedValue(result(activeOrders.map((o) => (o.id === 104 ? { ...o, invoiceNumber: 'F-7' } : o.id === 102 && over.preInvoiced ? { ...o, preInvoicedAt: '2026-12-08T10:00:00Z' } : o)))), preinvoice, invoiceData, invoicePdf } as never);
         const printer = { sharePdf, printInvoice, configured: vi.fn().mockResolvedValue(over.configured ?? true) };
         render(<TablesScreen session={userSession(permissions)} api={api} realtime={makeRealtime()} queue={null} invalidate={vi.fn().mockResolvedValue(undefined)} onOpenOrder={vi.fn()} onSwitchUser={vi.fn()} printer={printer as never} />);
         return { sharePdf, printInvoice, preinvoice, invoiceData, invoicePdf, printer };
@@ -402,6 +402,9 @@ describe('Bluetooth printing from the sheet', () => {
         const { printInvoice, preinvoice } = setupBt(ALL);
         const sheet = await sheetOf(2);
         fireEvent.click(await within(sheet).findByRole('button', { name: 'Imprimir cuenta' }));
+        const dialog = await screen.findByRole('alertdialog', { name: 'Imprimir cuenta' });
+        expect(dialog).toHaveTextContent('Se emitirá la prefactura y la mesa ya no podrá agregar productos, propina ni datos fiscales. ¿Continuar?');
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Continuar' }));
         await waitFor(() => expect(printInvoice).toHaveBeenCalledTimes(1));
         expect(preinvoice).toHaveBeenCalledWith(102);
         expect(printInvoice.mock.calls[0][1]).toBe('cuenta');
@@ -413,8 +416,12 @@ describe('Bluetooth printing from the sheet', () => {
         setupBt(ALL, { printInvoice });
         const sheet = await sheetOf(2);
         fireEvent.click(await within(sheet).findByRole('button', { name: 'Imprimir cuenta' }));
+        const dialog = await screen.findByRole('alertdialog', { name: 'Imprimir cuenta' });
+        expect(dialog).toHaveTextContent('Se emitirá la prefactura y la mesa ya no podrá agregar productos, propina ni datos fiscales. ¿Continuar?');
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Continuar' }));
         expect(await within(sheet).findByRole('alert')).toHaveTextContent('Sin permiso de Bluetooth');
         fireEvent.click(within(sheet).getByRole('button', { name: 'Imprimir cuenta' }));
+        fireEvent.click(within(await screen.findByRole('alertdialog', { name: 'Imprimir cuenta' })).getByRole('button', { name: 'Continuar' }));
         await waitFor(() => expect(printInvoice).toHaveBeenCalledTimes(2));
         await waitFor(() => expect(within(sheet).queryByRole('alert')).toBeNull());
     });
@@ -443,5 +450,25 @@ describe('Bluetooth printing from the sheet', () => {
         fireEvent.click(within(sheet).getByRole('button', { name: 'Factura' }));
         await waitFor(() => expect(sharePdf).toHaveBeenCalledTimes(1));
         expect(printInvoice).not.toHaveBeenCalled();
+    });
+
+    it('Cancelar en la confirmación no emite la prefactura ni imprime', async () => {
+        const { preinvoice, printInvoice } = setupBt(ALL);
+        const sheet = await sheetOf(2);
+        fireEvent.click(await within(sheet).findByRole('button', { name: 'Imprimir cuenta' }));
+        const dialog = await screen.findByRole('alertdialog', { name: 'Imprimir cuenta' });
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Cancelar' }));
+        expect(screen.queryByRole('alertdialog')).toBeNull();
+        expect(preinvoice).not.toHaveBeenCalled();
+        expect(printInvoice).not.toHaveBeenCalled();
+    });
+
+    it('con prefactura ya emitida imprime directo, sin confirmación', async () => {
+        const { preinvoice, printInvoice } = setupBt(ALL, { preInvoiced: true });
+        const sheet = await sheetOf(2);
+        fireEvent.click(await within(sheet).findByRole('button', { name: 'Imprimir cuenta' }));
+        expect(screen.queryByRole('alertdialog')).toBeNull();
+        await waitFor(() => expect(printInvoice).toHaveBeenCalledTimes(1));
+        expect(preinvoice).toHaveBeenCalledWith(102);
     });
 });
