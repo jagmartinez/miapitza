@@ -350,6 +350,7 @@ describe('POST /api/dot-connector/pre-authorizations', () => {
 describe('POST /api/dot-connector/revoke', () => {
     it('revoke → MANUAL y audita DOT_REVOKED', async () => {
         mockTx();
+        const preAuths = jest.spyOn(prisma.oAuthPreAuthorization, 'updateMany').mockResolvedValue({ count: 1 } as never);
         const lock = jest.spyOn(prisma, '$queryRaw').mockResolvedValue([] as never);
         const burn = jest.spyOn(prisma.oAuthAuthorizationCode, 'updateMany').mockResolvedValue({ count: 1 } as never);
         jest.spyOn(prisma.oAuthGrant, 'findMany').mockResolvedValue([{ familyId: 'fam-1' }, { familyId: 'fam-2' }] as never);
@@ -361,6 +362,9 @@ describe('POST /api/dot-connector/revoke', () => {
         expect(r.body).toEqual({ revocadas: 2 });
         expect(lock).toHaveBeenCalled();
         expect((burn.mock.calls[0][0] as any).where).toEqual({ companyId: COMPANY, usedAt: null });
+        // Pre-autorizaciones de la empresa quemadas antes del candado de Company.
+        expect(preAuths).toHaveBeenCalledWith({ where: { companyId: COMPANY, usedAt: null }, data: { usedAt: NOW } });
+        expect(preAuths.mock.invocationCallOrder[0]).toBeLessThan(lock.mock.invocationCallOrder[0]);
         expect((revoke.mock.calls[0][0] as any).data).toEqual({ revokedAt: NOW, revokedReason: 'MANUAL' });
         expect((revoke.mock.calls[0][0] as any).where.companyId).toBe(COMPANY);
         expect((audit.mock.calls[0][0] as any).data).toEqual({
@@ -376,6 +380,7 @@ describe('POST /api/dot-connector/revoke', () => {
 
     it('sin familias activas: revocadas 0 y sin auditoría', async () => {
         mockTx();
+        jest.spyOn(prisma.oAuthPreAuthorization, 'updateMany').mockResolvedValue({ count: 0 } as never);
         jest.spyOn(prisma, '$queryRaw').mockResolvedValue([] as never);
         jest.spyOn(prisma.oAuthAuthorizationCode, 'updateMany').mockResolvedValue({ count: 0 } as never);
         jest.spyOn(prisma.oAuthGrant, 'findMany').mockResolvedValue([] as never);
@@ -388,6 +393,7 @@ describe('POST /api/dot-connector/revoke', () => {
     it('SUPERADMIN también puede revocar', async () => {
         currentUser = SUPER;
         mockTx();
+        jest.spyOn(prisma.oAuthPreAuthorization, 'updateMany').mockResolvedValue({ count: 0 } as never);
         jest.spyOn(prisma, '$queryRaw').mockResolvedValue([] as never);
         jest.spyOn(prisma.oAuthAuthorizationCode, 'updateMany').mockResolvedValue({ count: 0 } as never);
         jest.spyOn(prisma.oAuthGrant, 'findMany').mockResolvedValue([{ familyId: 'fam-9' }] as never);

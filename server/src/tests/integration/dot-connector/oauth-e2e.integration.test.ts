@@ -430,6 +430,60 @@ describe('flujo completo', () => {
     });
 });
 
+describe('/revoke: interruptor de emergencia completo', () => {
+    let clientId = '';
+
+    beforeAll(async () => {
+        const reg = await registerClient(app);
+        expect(reg.status).toBe(201);
+        clientId = reg.body.client_id;
+        clientIds.push(clientId);
+    });
+
+    it('quema las pre-autorizaciones y los códigos sin usar de la empresa; la solicitud abierta ya no emite', async () => {
+        const s = await seedCompany();
+        const admin = await webLogin(app, s.adminUsername, PW);
+        expect((await preAuthorize(admin)).status).toBe(201);
+        // Pre-autorización de otro usuario de la empresa (el SUPERADMIN) y un código sin canjear.
+        await createPreAuth({ userId: s.superId, companyId: s.companyId }, new Date(Date.now() - 1000));
+        const p = pkce();
+        await createCode({
+            codeHash: sha256Hex(newOpaqueToken()), clientId, userId: s.adminId, companyId: s.companyId, scopes: ['dot:read'],
+            codeChallenge: p.challenge, redirectUri: REDIRECT, resource: RESOURCE,
+        }, new Date());
+        const open = await openAuthorize(app, clientId);
+
+        const rev = await admin.agent.post('/api/dot-connector/revoke').set('X-CSRF-Token', admin.csrf).send({});
+        expect(rev.status).toBe(200);
+        expect(rev.body.revocadas).toBe(0);
+        expect(await prisma.oAuthPreAuthorization.count({ where: { companyId: s.companyId, usedAt: null } })).toBe(0);
+        expect(await prisma.oAuthAuthorizationCode.count({ where: { companyId: s.companyId, usedAt: null } })).toBe(0);
+
+        const consent = await submitConsent(app, open.form, { usuario: s.adminUsername, password: PW, codigo: '' });
+        expect(consent.status).toBe(403);
+        expect(consent.headers.location).toBeUndefined();
+        expect(await prisma.oAuthAuthorizationCode.count({ where: { companyId: s.companyId, usedAt: null } })).toBe(0);
+    });
+
+    it('consentimiento y /revoke simultáneos: sin 500 y sin pre-autorización ni código vivos después (5 vueltas)', async () => {
+        const s = await seedCompany();
+        const admin = await webLogin(app, s.adminUsername, PW);
+        for (let i = 0; i < 5; i += 1) {
+            expect((await preAuthorize(admin)).status).toBe(201);
+            const open = await openAuthorize(app, clientId);
+            const jitter = new Promise<void>(resolve => setTimeout(resolve, (i * 7) % 13));
+            const [consent, rev] = await Promise.all([
+                submitConsent(app, open.form, { usuario: s.adminUsername, password: PW, codigo: '' }),
+                jitter.then(() => admin.agent.post('/api/dot-connector/revoke').set('X-CSRF-Token', admin.csrf).send({})),
+            ]);
+            expect([302, 403]).toContain(consent.status);
+            expect(rev.status).toBe(200);
+            expect(await prisma.oAuthPreAuthorization.count({ where: { companyId: s.companyId, usedAt: null } })).toBe(0);
+            expect(await prisma.oAuthAuthorizationCode.count({ where: { companyId: s.companyId, usedAt: null } })).toBe(0);
+        }
+    }, 60_000);
+});
+
 /**
  * Carrera de `revokeDotGrantsForUser` contra un canje de código y un refresh
  * simultáneos de la misma empresa. Usa la app mínima de `test-app.ts` (su

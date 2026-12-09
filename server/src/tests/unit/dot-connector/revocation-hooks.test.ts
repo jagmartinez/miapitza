@@ -11,7 +11,7 @@ const NEW_PASSWORD = 'Nueva!Clave2026x';
 
 function makeTx(grants: Array<{ id: number; familyId: string; companyId: number; userId: number }> = [
     { id: 31, familyId: '11111111-1111-1111-1111-111111111111', companyId: 1, userId: 7 },
-]) {
+], pending: { code?: boolean; preAuth?: boolean } = {}) {
     const updatedUser = { id: 7, companyId: 1, name: 'Ana', role: { id: 2, name: 'ADMIN' }, userRoles: [] };
     return {
         // Primero el bloqueo de Company (sin filas); luego la lectura con bloqueo de familias.
@@ -32,8 +32,17 @@ function makeTx(grants: Array<{ id: number; familyId: string; companyId: number;
             deleteMany: jest.fn().mockResolvedValue({ count: 0 } as never),
             createMany: jest.fn().mockResolvedValue({ count: 0 } as never),
         },
-        oAuthAuthorizationCode: { updateMany: jest.fn().mockResolvedValue({ count: 1 } as never) },
+        oAuthAuthorizationCode: {
+            // Lectura previa sin bloqueo: ¿hay un código sin canjear vigente?
+            findFirst: jest.fn().mockResolvedValue((pending.code ? { id: 1 } : null) as never),
+            updateMany: jest.fn().mockResolvedValue({ count: 1 } as never),
+        },
+        oAuthPreAuthorization: {
+            findFirst: jest.fn().mockResolvedValue((pending.preAuth ? { id: 1 } : null) as never),
+            updateMany: jest.fn().mockResolvedValue({ count: 0 } as never),
+        },
         oAuthGrant: {
+            findFirst: jest.fn().mockResolvedValue((grants.length > 0 ? { id: grants[0].id } : null) as never),
             updateMany: jest.fn().mockResolvedValue({ count: grants.length } as never),
         },
         auditLog: { create: jest.fn().mockResolvedValue({} as never) },
@@ -124,11 +133,22 @@ describe('revokeDotGrantsForUser', () => {
             .toBeLessThan(tx.oAuthGrant.updateMany.mock.invocationCallOrder[0]);
     });
 
-    it('sin familias activas no escribe auditoría pero quema los códigos', async () => {
-        const tx = makeTx([]);
+    it('sin familias activas pero con un código pendiente: no escribe auditoría pero quema los códigos', async () => {
+        const tx = makeTx([], { code: true });
         tx.oAuthGrant.updateMany.mockResolvedValue({ count: 0 } as never);
         await expect(revokeDotGrantsForUser(7, 'CAMBIO_ROL', tx as never)).resolves.toBe(0);
         expect(tx.oAuthAuthorizationCode.updateMany).toHaveBeenCalled();
+        expect(tx.oAuthPreAuthorization.updateMany).toHaveBeenCalled();
+        expect(tx.auditLog.create).not.toHaveBeenCalled();
+    });
+
+    it('sin familia, código ni pre-autorización: devuelve 0 sin candado ni escrituras', async () => {
+        const tx = makeTx([]);
+        await expect(revokeDotGrantsForUser(7, 'CAMBIO_CONTRASENA', tx as never)).resolves.toBe(0);
+        expect(tx.$queryRaw).not.toHaveBeenCalled();
+        expect(tx.oAuthAuthorizationCode.updateMany).not.toHaveBeenCalled();
+        expect(tx.oAuthPreAuthorization.updateMany).not.toHaveBeenCalled();
+        expect(tx.oAuthGrant.updateMany).not.toHaveBeenCalled();
         expect(tx.auditLog.create).not.toHaveBeenCalled();
     });
 });

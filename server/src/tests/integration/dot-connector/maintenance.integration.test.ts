@@ -90,7 +90,10 @@ describe('mantenimiento del conector dot (BD real)', () => {
         const base = { clientId, redirectUri: REDIRECT, scopes: ['dot:read'], codeChallenge: 'c'.repeat(43), resource: RESOURCE, csrfHash: 'f'.repeat(64) };
         await prisma.oAuthAuthorizationRequest.create({ data: { ...base, idHash: reqVieja, createdAt: ago(HOUR), expiresAt: ago(HOUR - 600_000) } });
         await prisma.oAuthAuthorizationRequest.create({ data: { ...base, idHash: reqVigente, createdAt: NOW, expiresAt: new Date(NOW.getTime() + 600_000) } });
-        const codeViejo = await createCode({ codeHash: hash(), clientId, userId: s.userId, companyId: s.companyId, scopes: ['dot:read'], codeChallenge: 'c'.repeat(43), redirectUri: REDIRECT, resource: RESOURCE }, ago(HOUR));
+        // Los códigos se borran 1 h después de vencer: el reúso de uno ya canjeado se detecta sin depender del temporizador.
+        const codeViejo = await createCode({ codeHash: hash(), clientId, userId: s.userId, companyId: s.companyId, scopes: ['dot:read'], codeChallenge: 'c'.repeat(43), redirectUri: REDIRECT, resource: RESOURCE }, ago(2 * HOUR));
+        const codeRecienVencido = await createCode({ codeHash: hash(), clientId, userId: s.userId, companyId: s.companyId, scopes: ['dot:read'], codeChallenge: 'c'.repeat(43), redirectUri: REDIRECT, resource: RESOURCE }, ago(30 * 60_000));
+        await prisma.oAuthAuthorizationCode.update({ where: { id: codeRecienVencido.id }, data: { usedAt: ago(30 * 60_000) } });
         const codeVigente = await createCode({ codeHash: hash(), clientId, userId: s.userId, companyId: s.companyId, scopes: ['dot:read'], codeChallenge: 'c'.repeat(43), redirectUri: REDIRECT, resource: RESOURCE }, NOW);
         const preVieja = await createPreAuth({ userId: s.userId, companyId: s.companyId }, ago(HOUR));
         const preVigente = await createPreAuth({ userId: s.userId, companyId: s.companyId }, NOW);
@@ -102,6 +105,7 @@ describe('mantenimiento del conector dot (BD real)', () => {
         expect(await prisma.oAuthAuthorizationRequest.findUnique({ where: { idHash: reqVigente } })).not.toBeNull();
         expect(await prisma.oAuthAuthorizationCode.findUnique({ where: { id: codeViejo.id } })).toBeNull();
         expect(await prisma.oAuthAuthorizationCode.findUnique({ where: { id: codeVigente.id } })).not.toBeNull();
+        expect(await prisma.oAuthAuthorizationCode.findUnique({ where: { id: codeRecienVencido.id } })).not.toBeNull();
         expect(await prisma.oAuthPreAuthorization.findUnique({ where: { id: preVieja.id } })).toBeNull();
         expect(await prisma.oAuthPreAuthorization.findUnique({ where: { id: preVigente.id } })).not.toBeNull();
     });

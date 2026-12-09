@@ -207,7 +207,13 @@ export function buildDotWebRouter(h: DotConnectorHandle | null, deps: { now?: ()
         const now = clock();
         const { userId, companyId } = req.user!;
         const familyIds = await prisma.$transaction(async tx => {
-            // Primero el candado de Company (dentro de revokeGrantsOfCompany), luego la auditoría.
+            // Pre-autorizaciones sin usar de la empresa antes del candado de Company: el
+            // consentimiento bloquea la pre-autorización y después necesita Company (FK del
+            // código); en este orden no se cruzan. Una solicitud de /authorize abierta ya no
+            // puede emitir: no hay pre-autorización que consumir.
+            await repo.invalidatePreAuthsOfCompany(companyId, now, tx);
+            // Luego el candado de Company y los códigos sin canjear (dentro de
+            // revokeGrantsOfCompany) y, al final, la auditoría.
             const ids = await repo.revokeGrantsOfCompany(companyId, 'MANUAL', now, tx);
             if (ids.length > 0) {
                 await AuditLogService.log({

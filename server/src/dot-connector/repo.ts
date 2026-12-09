@@ -32,6 +32,8 @@ export type Db = Prisma.TransactionClient | PrismaClient;
 
 const REJECTION_DEDUPE_MS = 10 * 60_000;
 const EXPIRED_TOKEN_RETENTION_MS = 24 * 60 * 60_000;
+/** Un código usado sigue 1 h tras vencer: su reúso se detecta (y revoca) sin depender de cuándo corre la purga. */
+const EXPIRED_CODE_RETENTION_MS = 60 * 60_000;
 const VALUE_MAX = 512;
 const NAME_MAX = 191;
 
@@ -117,6 +119,15 @@ export function createPreAuth(
 export async function invalidatePreAuths(userId: number, now: Date, db: Db = prisma): Promise<number> {
     const result = await db.oAuthPreAuthorization.updateMany({
         where: { userId, usedAt: null },
+        data: { usedAt: now },
+    });
+    return result.count;
+}
+
+/** Marca como usadas todas las pre-autorizaciones sin usar de la empresa (interruptor de emergencia). */
+export async function invalidatePreAuthsOfCompany(companyId: number, now: Date, db: Db = prisma): Promise<number> {
+    const result = await db.oAuthPreAuthorization.updateMany({
+        where: { companyId, usedAt: null },
         data: { usedAt: now },
     });
     return result.count;
@@ -570,15 +581,16 @@ export function listRejectionsBetween(since: Date, until: Date, db: Db = prisma)
 // ----------------------------------------------------------- Mantenimiento
 
 /**
- * Borra solicitudes, códigos y pre-autorizaciones vencidos, tokens vencidos
- * hace más de 1 día y rechazos de más de 7 días. Anula `graceEnc` cuando
+ * Borra solicitudes y pre-autorizaciones vencidas, códigos vencidos hace más
+ * de 1 hora, tokens vencidos hace más de 1 día y rechazos de más de 7 días. Anula `graceEnc` cuando
  * `usedAt + refreshGraceMs < now`. Devuelve el total de filas borradas.
  */
 export async function purgeExpired(now: Date, refreshGraceMs: number, db: Db = prisma): Promise<number> {
     const cutoffToken = new Date(now.getTime() - EXPIRED_TOKEN_RETENTION_MS);
     const cutoffRejection = new Date(now.getTime() - REJECTED_RETENTION_MS);
     const requests = await db.oAuthAuthorizationRequest.deleteMany({ where: { expiresAt: { lt: now } } });
-    const codes = await db.oAuthAuthorizationCode.deleteMany({ where: { expiresAt: { lt: now } } });
+    const cutoffCode = new Date(now.getTime() - EXPIRED_CODE_RETENTION_MS);
+    const codes = await db.oAuthAuthorizationCode.deleteMany({ where: { expiresAt: { lt: cutoffCode } } });
     const preAuths = await db.oAuthPreAuthorization.deleteMany({ where: { expiresAt: { lt: now } } });
     const tokens = await db.oAuthToken.deleteMany({ where: { expiresAt: { lt: cutoffToken } } });
     const rejections = await db.dotRejectedAttempt.deleteMany({ where: { createdAt: { lt: cutoffRejection } } });
