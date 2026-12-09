@@ -2,235 +2,290 @@
 
 > **Para agentes:** SUB-SKILL OBLIGATORIA: usar superpowers:subagent-driven-development (recomendado) o superpowers:executing-plans para ejecutar este plan tarea por tarea. Los pasos usan casillas (`- [ ]`) para el seguimiento.
 
-**Goal:** MiaPitza registra en una bandeja propia lo que el dueño debe saber: solicitudes de RH nuevas, descuadres y anomalías de caja, stock bajo mínimo, clientes inconformes, caída del NPS y ocupación alta. El dot la lee con la tool `novedades`, sin repetir lo ya leído y con control de ruido en el servidor. El dueño programa en el dot una revisión periódica, y así los avisos llegan al celular.
+**Goal:** MiaPitza registra en una bandeja propia lo que el dueño debe saber: solicitudes de RH nuevas, descuadres y anomalías de caja, stock bajo mínimo, clientes inconformes, caída del NPS y ocupación alta. El dot la lee con la tool `novedades`. Leer **no consume**: cada aviso se repite hasta que ese mismo usuario lo confirme con `confirmar_novedades` (ids entregados), hasta que vence o hasta agotar sus entregas. El ruido se controla en el servidor. El dueño programa en el dot una revisión periódica, y así los avisos llegan al celular.
 
-**Architecture:** Hay dos formas de generar novedades. Los **ganchos** se llaman después del commit en los puntos de escritura que ya existen (horas extra, permisos, cierre de caja, encuestas). Los **detectores** periódicos cubren lo que no tiene un punto de escritura único (stock, ocupación, caída del NPS, anomalías de caja) y hacen además un **barrido de respaldo** de los ganchos. Las dos escriben en la tabla `DotNovedad`, deduplicada por `(companyId, dedupeKey)`. La tool de lectura `novedades` pagina por `(visibleDesde, id)` con un cursor del servidor por familia de tokens. Filtra cada tipo con el gate de su tool de lectura equivalente, agrupa por tipo lo que pasa del tope y resuelve los nombres al leer, a través de `untrustedFields`. Los servicios de negocio solo importan una fachada sin dependencias, que con el flag apagado vuelve de inmediato.
+**Architecture:** Hay dos formas de generar novedades:
+- **Ganchos desacoplados.** Se disparan después del commit en los puntos de escritura que ya existen (horas extra, permisos, cierre de caja, encuestas). No se esperan y capturan todo.
+- **Detectores periódicos.** Cubren lo que no tiene un punto de escritura único (stock, ocupación, caída del NPS, anomalías de caja) y hacen además un **barrido de respaldo** de los ganchos.
+
+Las dos escriben en `DotNovedad`, deduplicada por `(companyId, dedupeKey)`. Los flancos de los detectores se reclaman en BD con compare-and-set, con número de episodio e histéresis. La entrega es **por usuario**: `DotNovedadEntrega` cuenta las entregas y guarda la confirmación de cada `(novedad, usuario)`. Todos los instantes salen del reloj de la BD (`UTC_TIMESTAMP(3)`). La tool filtra cada tipo con el gate de su tool de lectura equivalente, agrupa lo que pasa del tope y resuelve los nombres al leer, a través de `untrustedFields`.
 
 **Tech Stack:** Node ≥20, Express 4.22, Prisma 5 (MySQL 8 / MariaDB 10.10), `@modelcontextprotocol/sdk@1.32.2` (fijo, `/mcp` sin estado), zod 4, Jest 30 + @swc/jest + supertest (servidor), React + Vitest (cliente).
 
-**Spec:** `docs/superpowers/specs/2026-12-08-conector-dot-chatgpt-design.md`: §5.5 (eventos, plan B), §5.6 (salud del canal), §5.8, §6 Fase 3, §7 y §8. Se construye sobre la Fase 1 (`docs/superpowers/plans/2026-12-09-dot-fase-1-oauth-lectura.md`) y sobre el código real de `server/src/dot-connector/`.
+**Spec:** `docs/superpowers/specs/2026-12-08-conector-dot-chatgpt-design.md`: §5.5 (eventos, plan B), §5.6 (salud del canal), §5.8, §6 Fase 3, §7 y §8.
+- Se construye sobre la Fase 1 (`docs/superpowers/plans/2026-12-09-dot-fase-1-oauth-lectura.md`) y sobre la **Fase 2 revisada** (`docs/superpowers/plans/2026-12-09-dot-fase-2-decisiones.md`, commit `ebfa609`; sección "Interfaces exportadas para Fase 3"), que **se fusiona antes**.
+- Rulings: `.superpowers/sdd/2026-12-09-dot-fase-3-novedades/progress.md` ("Revisión de refutadores").
+- Reportes: `.superpowers/sdd/2026-12-09-dot-fase-3-novedades/refuter-events.md` y `.superpowers/sdd/2026-12-09-dot-fase-2-decisiones/refuter-tenant.md` (I-2 a I-5 y menores de F3).
 
 ## Desviaciones y decisiones (vinculantes)
 
-1. **Sin MCP Events push; se aplica el plan B de §5.5.** `/mcp` no tiene estado (SDK 1.32.2) y la extensión de eventos es un borrador sin probar con ChatGPT real. No hay `McpEventSubscription` ni trabajador de entrega, ni reintentos, ni firma Standard Webhooks, ni secretos `whsec_`, ni guarda anti-SSRF del callback. **Como no hay llamadas salientes, la firma de webhooks y la guarda anti-SSRF no hacen falta en esta fase.** `net/safe-fetch.ts` e `ip-guard.ts` siguen igual, solo para CIMD.
-2. **Bandeja `DotNovedad`** en lugar de `McpEventOutbox`. Sin `status`, `attempts`, `nextAttemptAt` ni `lastError` (eran de la entrega push). Añade `urgente`, `visibleDesde`, `venceEn` y `branchId`. La retención es de 30 días, como en el spec.
-3. **Ganchos después del commit, no en la misma transacción.** Esto se aparta de "dentro de la misma transacción" (§5.5, Generación). La regla del controlador manda: un fallo de la bandeja nunca hace fallar la escritura de negocio. Cada gancho:
-   - se espera con `await`;
-   - nunca lanza;
-   - usa el `prisma` raíz.
-
-   El hueco entre el commit y el gancho (caída del proceso) lo cierra el barrido de respaldo de los detectores (Task 6). La única excepción es el cierre de caja rechazado a un cajero, que no deja nada en BD.
-4. **Solo se generan novedades para empresas con conexión activa** (`findActiveGrantOfCompany`). Sin conexión, ni los ganchos ni los detectores escriben ni consultan nada más.
-5. **Cursor del servidor por familia** (`DotNovedadesCursor`). Una tarea programada del dot no garantiza conservar el cursor entre corridas. `desde` es opcional:
-   - sin `desde`, se lee desde la posición guardada de la familia;
-   - con `desde`, se lee desde ese cursor (sirve para releer).
-
-   La posición guardada solo avanza (`max`). La primera lectura de una familia sin posición empieza 24 h atrás.
-6. **Horario de silencio con horas enteras** (`dot_quiet_start_hour`, `dot_quiet_end_hour`). El registro no tiene un tipo hora y `getNumber` solo maneja números. Cada tipo tiene una política fija:
-   - `siempre`: sale aunque sea horario de silencio;
-   - `retener`: `visibleDesde` = fin del silencio;
-   - `descartar`: no se genera en horario de silencio.
-7. **Ruido: dedupe, tope por hora y agrupación.** Hay tres mecanismos:
-   - al escribir, `dedupeKey` deduplica;
-   - el tope por hora de §5.5 se aplica a todos los tipos no urgentes (no solo a `cliente_inconforme`): pasado `dot_alerts_max_per_type` (3) en la última hora, la fila se guarda con `agrupada: true`;
-   - al leer, cada página devuelve como máximo ese mismo número de ítems detallados por tipo, y el resto, junto con las agrupadas, va en `agrupadas` (tipo, cantidad, ids).
+1. **Sin MCP Events push; se aplica el plan B de §5.5.** `/mcp` no tiene estado (SDK 1.32.2) y la extensión de eventos es un borrador sin probar con ChatGPT real.
+   - No hay `McpEventSubscription`, trabajador de entrega, reintentos, firma Standard Webhooks ni secretos `whsec_`.
+   - **Como no hay llamadas HTTP salientes, la firma de webhooks y la guarda anti-SSRF del callback no hacen falta en esta fase.** Ganchos y detectores solo escriben en BD, y las tools solo leen o marcan lectura. `net/safe-fetch.ts` e `ip-guard.ts` quedan solo para CIMD. Si algún día se añade push (FCM o Events), las guardas de §5.5 vuelven a ser obligatorias.
+   - Como no hay suscripciones, no hay nada que cancelar al revocar (interfaz "Revocaciones" de Fase 2). El estado de entrega es por usuario y no por familia: no lo invalida una revocación y sobrevive a una reconexión del mismo usuario.
+2. **Bandeja `DotNovedad`** en lugar de `McpEventOutbox`. Sin `status`, `attempts`, `nextAttemptAt` ni `lastError` (eran de la entrega push). Añade `urgente`, `agrupada`, `branchId`, `visibleDesde` y `venceEn`. Retención de 30 días.
+3. **Ganchos después del commit, desacoplados y sin espera** (ruling Q5 revertida; refutador de eventos I4; tenant I-2 e I-3).
+   - Cada función de la fachada devuelve `void` de forma síncrona. Todo su cuerpo va en `try/catch`, incluido el `require` diferido.
+   - El trabajo real se agenda con `setImmediate` y se guarda en un conjunto de promesas pendientes, cada una con `.catch(logDot)`. Para las pruebas se exporta `esperarNovedadesPendientes()`.
+   - Nunca va dentro de la transacción del negocio, ni dentro del `try/catch` de P2002 de encuestas.
+   - La operación de negocio no espera nada. Una bandeja lenta o bloqueada no añade latencia y un fallo no cambia el resultado.
+   - Lo que se pierda (caída del proceso o error) lo recupera el barrido de respaldo (Task 6). La excepción es el cierre rechazado a un cajero (ruling Q2: pérdida aceptada).
+   - Cada gancho hace hasta 7 consultas en segundo plano: grant, zona, settings, conteo por hora e insert, más la sucursal en RH y caja.
+4. **Solo se generan novedades para empresas con una conexión utilizable**, según `findActiveGrantOfCompany` y `grantUsable(g, now)` de Fase 2, que excluyen las familias vencidas (ruling Q4; tenant M-3).
+5. **Leer no consume; confirmación explícita por ids entregados, por usuario** (ruling C1+C2). Sustituye al cursor por familia del borrador anterior.
+   - `novedades` devuelve todo lo que ese usuario no ha cerrado: visible, no vencido y con entregas por debajo del tope.
+   - Cada entrega suma en `DotNovedadEntrega (novedadId, userId)`.
+   - `confirmar_novedades({ ids })` cierra **solo** los ids que ya se entregaron a ese usuario y son de su empresa. No existe "todo hasta X".
+   - Reentrega acotada: una novedad sin confirmar se repite hasta `venceEn` o hasta `MAX_ENTREGAS_URGENTE` (12) o `MAX_ENTREGAS_NORMAL` (3) entregas. Al llegar al tope se cierra como `AGOTADA`.
+   - Dos ADMIN de la misma empresa tienen confirmaciones independientes.
+   - **Límite aceptado y documentado:** el modelo puede confirmar sin haber notificado al dueño. La guía del dueño (sección final) y la descripción de `confirmar_novedades` lo prohíben, pero el servidor no lo puede verificar.
+6. **Reloj único: la BD.** `dbNow()` = `SELECT UTC_TIMESTAMP(3)`. De ahí salen `visibleDesde`, el silencio, `venceEn`, los filtros de lectura, las entregas y los detectores. Como la lectura ya no avanza un cursor, una fila que se confirma tarde o que viene de una réplica con el reloj desfasado aparece en la siguiente lectura y no se pierde (refutador de eventos C2).
+7. **Horario de silencio con horas enteras** (`dot_quiet_start_hour`, `dot_quiet_end_hour`). Cada tipo tiene una política: `siempre`, `retener` (`visibleDesde` = fin del silencio) o `descartar`.
+8. **Ruido.** Hay cuatro mecanismos:
+   - dedupe al escribir por `dedupeKey` con episodio;
+   - tope por hora por `(empresa, tipo, sucursal)`: pasado `dot_alerts_max_per_type` en la última hora, la fila se guarda con `agrupada: true` (refutador de eventos I6);
+   - al leer, cada tipo devuelve como máximo `dot_alerts_max_per_type` ítems detallados;
+   - el resto va en `agrupadas`, con desglose por sucursal y, en stock, el total de productos.
 
    Las urgentes nunca se marcan `agrupada`.
-8. **Anomalías de caja** (además del descuadre de §5.5):
-   - `caja_efectivo_alto`: el efectivo esperado de un turno abierto supera `cash.forcedDropAbove`, un setting que ya existe y que hoy no se aplica en ningún lado;
-   - `caja_turno_prolongado`: un turno lleva abierto más de `dot_cash_shift_max_hours`.
+9. **Anomalías de caja** (ruling Q1 enmendada):
+   - `caja_turno_prolongado`: el turno lleva más de `dot_cash_shift_max_hours` (por defecto 14) y no es urgente;
+   - `caja_efectivo_alto`: el efectivo esperado del turno abierto supera `dot_cash_high_amount`. Es un setting propio y **apagado por defecto (0)**, no urgente, y se calcula en lote. Ya no usa `cash.forcedDropAbove`.
 
-   No hay ningún concepto de "cajón" en el código; ver las preguntas abiertas.
-9. **Ocupación alta** (`ocupacion_alta`): un detector cuenta las mesas `OCCUPIED` entre las mesas de cada sucursal, con la misma fórmula que `ReportService.getDashboardStats` (`report.service.ts:232-241`), pero con una consulta agrupada propia. Usa histéresis de 10 puntos y vence a las 2 h.
-10. **Caída del NPS** (`nps_en_baja`): un detector compara cada hora los últimos 7 días locales con los 7 anteriores, con un mínimo de respuestas. Sale como máximo una vez por día por sucursal y por empresa.
-11. **Las novedades de RH usan el gate de `ver_solicitud`** (`hr.workforce.read` + `isCompanyWide`), no el de `listar_pendientes` (`hr.workforce.self`, con respaldo para todos los roles). La novedad señala una solicitud concreta. Esto cumple "permiso de RH" de §5.5.
-12. **Informe diario de ventas: no se añade nada.** `resumen_ventas` ya tiene `periodo: 'hoy'|'ayer'|'semana'|'mes'`, día operativo (turno abierto desde ayer) y desglose por sucursal (`tools/resumen-ventas.ts`). El informe nocturno es una tarea programada del dot que llama `resumen_ventas` con `periodo: 'hoy'` a las 23:00 (§5.8). Los informes no son novedades (§5.5).
-13. **Latido de Fase 3 (`CANAL_CAIDO`).** Con el plan B no hay suscripción ni entrega. La condición de §5.6 se reduce a: hay una conexión activa con más de 24 h y nadie ha llamado `novedades` en 24 h. Se muestra como aviso de banner y `logDot`. No hay correo (decisión D-F1-1 de Fase 1).
-14. **Entrega a lo sumo una vez.** El cursor de la familia se guarda al final de una llamada correcta y dentro del presupuesto. Si la respuesta se pierde después, el dot puede releer con el `cursor` anterior (`desde`).
+   No hay otro concepto de "cajón" en el código.
+10. **Episodios, compare-and-set e histéresis** (refutador de eventos I1-I3). Todo flanco de un detector (stock, ocupación) se reclama con `updateMany … where: { activo: false }`, y emite solo quien obtiene `count === 1`. La `dedupeKey` lleva el episodio, nunca el reloj de la réplica. Hay histéresis de salida, un mínimo de 4 h entre episodios del mismo producto y **un solo** recordatorio diario de stock crónico, también reclamado con compare-and-set.
+11. **Las novedades de RH usan el gate de `ver_solicitud`** (`hr.workforce.read` + `isCompanyWide`) y llevan `enlace` a la lista de la app, `new URL(PROPOSALS_PATH, cfg.webAppUrl)` (Fase 2). Leer el aviso no garantiza poder decidir: hace falta `hr.workforce.approve` (tenant M-9). La descripción no promete acción.
+12. **Primera lectura con "estado actual"** (refutador de eventos I7). Si el usuario no tiene `DotNovedadesLector` o su `leidoEn` es de hace más de 24 h, la respuesta añade `estadoActual`: conteos de pendientes de RH, turnos abiertos, turnos de hoy fuera de tolerancia y productos bajo mínimo, cada uno con su gate.
+13. **Informe diario de ventas: no se añade nada.** `resumen_ventas` ya tiene `periodo: 'hoy'|'ayer'|'semana'|'mes'`, día operativo y desglose por sucursal. El informe nocturno es una tarea programada del dot que llama `resumen_ventas` con `periodo: 'hoy'` a las 23:00 (§5.8).
+14. **Latido `CANAL_CAIDO`.** Sale si hay una conexión utilizable de más de 24 h y su usuario no ha llamado `novedades` en 24 h (`DotNovedadesLector.leidoEn`). Es un aviso de banner más `logDot`, sin correo (D-F1-1). Riesgo aceptado: si el dueño nunca abre MiaPitza, no lo ve (refutador de eventos M6).
+15. **`confirmar_novedades` lleva `readOnlyHint: true`.** No cambia datos del restaurante: solo marca la lectura del propio usuario. Si se anotara como acción, las tareas programadas del dot podrían pedir confirmación (§3, "Custom Rules"). Va en el checklist de encendido.
+16. **Sin el tipo `propuesta_cerrada`** (tenant M-8). El resultado de una propuesta se consulta con `estado_propuesta` (Fase 2). Queda fuera de alcance.
 
 ## Global Constraints
 
-- `DOT_CONNECTOR_ENABLED` apagado ⇒ los ganchos vuelven antes de cualquier `require`, consulta o escritura; los detectores no arrancan; la tool no existe porque el conector no se monta. El flag se lee en cada llamada con `parseDotConnectorFlag(process.env.DOT_CONNECTOR_ENABLED) === true` (`dot-connector/flag.ts`).
-- Ningún gancho cambia el resultado, el status, el mensaje ni el orden de efectos de la operación de negocio. Todos corren **después** del commit, con `try/catch` total y `logDot('novedad_error', { tipo, error: nombre })`, sin datos del negocio en el log.
-- `DotNovedad.datos` guarda **solo ids y números**: nada de nombres, comentarios, motivos ni teléfonos. Los nombres se resuelven al leer con `where: { id, companyId }` y salen por `untrustedFields`. Nunca salen `comment`, `contactPhone`, `reason`, `notes` ni `decisionReason`.
-- `companyId` sale solo del token. El cursor no contiene la empresa, y toda consulta de la bandeja filtra por `companyId` del contexto.
-- `dedupeKey` es `VarChar(191)` y única por `(companyId, dedupeKey)`. Si el insert falla con P2002, cuenta como éxito silencioso.
-- Retención: las novedades se borran a los 30 días de `creadoEn`; los estados de detector, a los 30 días de `actualizadoEn`.
-- Migración nueva y propia: `server/prisma/migrations/20261210000000_dot_novedades/`. SQL escrito a mano y generado con `prisma migrate diff` contra una copia del schema de `HEAD`. **Nunca** correr `migrate dev`, `reset` ni `migrate deploy` contra una BD que no termine en `_test`. **No se alteran tablas de Fase 1 ni de Fase 2** (Fase 2 añade `familyExpiresAt` a `OAuthGrant`); las relaciones nuevas son back-relations en `Company` y `OAuthGrant`.
-- Settings nuevos en `SETTINGS_REGISTRY`, sección `asistente-ia`, grupo `seguridad`. Si Fase 2 ya creó la sección, solo se añaden las claves; si no, la crea esta fase con `{ id: 'asistente-ia', group: 'seguridad', title: 'Asistente IA', description: 'Topes y avisos del asistente de ChatGPT.' }`.
-- Detectores en proceso, como el mantenimiento de Fase 1: una sola instancia, `timer.unref()`, sin solapar ciclos, y el error de un detector no detiene a los demás. Con varias instancias, la unicidad de `dedupeKey` evita duplicados.
-- La tool `novedades` usa `readOnlyHint: true`, `openWorldHint: false`, `datosA` y `AuditLog` `DOT_TOOL_READ`; todo eso sale del wrapper de `registerReadTools`, que no se modifica.
-- Pruebas unitarias en `server/src/tests/unit/dot-connector/**` con `jest.spyOn(prisma.x, 'm')` dentro de `beforeEach` o del `it` (`resetMocks`/`restoreMocks: true`). Pruebas de integración en `server/src/tests/integration/dot-connector/**`, sobre una BD `_test` desechable con `npm run test:integration` (`scripts/run-migrated-integration-tests.ts`).
-- Copy en español; textos fijos exactos donde el plan los da.
+- **Flag apagado** (`DOT_CONNECTOR_ENABLED`):
+  - los ganchos vuelven antes de cualquier `require`, consulta o escritura;
+  - los detectores no arrancan;
+  - las tools no existen.
+
+  El flag se lee en cada llamada con `parseDotConnectorFlag(process.env.DOT_CONNECTOR_ENABLED) === true`.
+- **Ningún gancho** cambia el resultado, el status, el mensaje, el objeto de error ni la latencia de la operación de negocio. Corren después del commit, sin `await` en el sitio de llamada, y nunca lanzan (ni síncrona ni asíncronamente). Sus errores van a `logDot('novedad_error', { tipo, error: nombre })`, sin datos del negocio.
+- **`DotNovedad.datos` guarda solo ids, números y booleanos.** Los nombres se resuelven al leer con `where: { id, companyId }` y salen por `untrustedFields`. Nunca salen `comment`, `contactPhone`, `reason`, `notes` ni `decisionReason`.
+- **Aislamiento.** `companyId` sale solo del token. Toda consulta de la bandeja, de las entregas y de las confirmaciones filtra por `companyId` y `userId` del contexto. `DotNovedad.branchId` no lleva FK; una sucursal ajena o borrada sale como `sucursal: null`.
+- **`dedupeKey`.** Es `VarChar(191)` y única por `(companyId, dedupeKey)`. P2002 cuenta como éxito silencioso. Las claves de detector llevan episodio o fecha local, nunca el reloj de la réplica.
+- **Tiempos.** Solo `dbNow()` (`UTC_TIMESTAMP(3)`). El `now` inyectable de las pruebas sustituye a `dbNow` completo.
+- **Retención.** Novedades (con sus entregas, en cascada) a los 30 días de `creadoEn`; estados de detector, a los 30 días de `actualizadoEn`. Se borra en lotes de 1000.
+- **Migración propia:** `server/prisma/migrations/20261211000000_dot_novedades/`. Va después de `20261210000000_dot_decision_proposals` de Fase 2, y el SQL se genera con `prisma migrate diff` contra una copia del schema de `HEAD`. **Nunca** se corre `migrate dev`, `reset` ni `deploy` contra una BD que no termine en `_test`. No se alteran tablas de Fase 1 ni de Fase 2; solo se añaden back-relations en `Company`, `User` y `OAuthGrant` (si hiciera falta).
+- **Settings.** Se añaden claves a la sección `asistente-ia` que **crea Fase 2** (`group: 'seguridad'`, descripción "Topes y avisos del asistente de ChatGPT."). No se vuelve a crear ni se cambia la descripción.
+- **Compatibilidad de pruebas** (heredada de Fase 2): las listas de tools se comprueban con `expect.arrayContaining`, nunca con conteos fijos; `runDotMaintenance` se comprueba con `toMatchObject`; orden de los avisos: `REVOCADO_POR_SEGURIDAD` > `CONEXION_VENCIDA` > `CANAL_CAIDO` > `CONECTADO` (`INTENTOS_RECHAZADOS` conserva su sitio de Fase 1).
+- **Detectores en proceso**, con el patrón de `startDotMaintenance`: tick de 5 min, `unref`, sin solapar ciclos y con una primera corrida diferida 60 s tras cada arranque (documentado). Un detector corre si `now - ultima ≥ cadaMs - 5 s`. Con varias réplicas, el compare-and-set y las claves por episodio evitan duplicados.
+- **Tools.** `novedades` y `confirmar_novedades` usan el wrapper de `registerReadTools` sin modificarlo (`readOnlyHint: true`, `openWorldHint: false`, `datosA`, `AuditLog` `DOT_TOOL_READ`, presupuesto de 8 s, scope `dot:read`).
+- **Pruebas.** Unitarias en `server/src/tests/unit/dot-connector/**`, con `jest.spyOn(prisma.x, 'm')` dentro de `beforeEach` o del `it`. Integración en `server/src/tests/integration/dot-connector/**` con `npm run test:integration` (BD `_test` desechable). El aislamiento se prueba con **dos empresas con conexión activa**.
+- Copy en español; textos exactos donde el plan los da.
 
 ## Review Focus
 
-1. **Una novedad retenida por el silencio no debe perderse** detrás de una urgente posterior. Ejemplo: stock a las 23:30 (visible a las 07:00) y caja forzada a las 23:45; el dot lee a las 23:50 y a las 07:05. Si el cursor ordenara por id, el stock se saltaría. Prueba en Task 7: `retenida antes de una urgente sale en la lectura de las 07:05`.
-2. **La bandeja falla y la operación de negocio sigue igual.** `prisma.dotNovedad.create` lanza, o tarda y luego lanza, durante `OvertimeService.create`, `LeaveRequestService.submit`, `closeShiftWithArqueo` y `SurveyService.submit`. Se espera el mismo valor devuelto y, en el cierre rechazado, el mismo `CashError` 403 con el mismo código y mensaje. Pruebas en Task 3 y Task 4.
-3. **El silencio cruza la medianoche en la zona de la empresa** (23 → 7 en `America/Managua`, con el servidor en UTC); además, inicio igual a fin desactiva el silencio. Prueba en Task 2: `tabla de silencio`.
-4. **Reintento idempotente de horas extra** (misma `Idempotency-Key`) y `submit` repetido: no hay segunda novedad. Prueba en Task 3: `replay idempotente no duplica`.
-5. **El dot nunca vuelve a leer y el canal muere en silencio.** Debe aparecer el aviso `CANAL_CAIDO`, que desaparece con la siguiente lectura. Prueba en Task 8.
+1. **Un aviso urgente que se lee en una conversación y no se confirma** debe volver a salir en la tarea programada siguiente y no perderse. Prueba en Task 7: `leer sin confirmar → la siguiente lectura lo repite; confirmado → no`.
+2. **La bandeja tarda 5 s o lanza** durante `OvertimeService.create`, `LeaveRequestService.submit`, `closeShiftWithArqueo` y `SurveyService.submit`. La operación responde sin esperar, con el mismo valor y, en el cierre rechazado, la misma instancia de `CashError`. Pruebas en Task 3 y Task 4.
+3. **Dos réplicas corren el mismo detector a la vez,** o una existencia oscila alrededor del mínimo. Se espera una sola novedad por episodio y ninguna por oscilación dentro de la banda. Pruebas en Task 5 y Task 6: `dos correrDetectores concurrentes → una novedad`.
+4. **El silencio cruza la medianoche en la zona de la empresa,** e inicio igual a fin lo desactiva. Prueba en Task 2: `tabla de silencio`.
+5. **Un ADMIN pierde `hr.workforce.read`.** Deja de recibir las de RH sin que se pierdan: vuelven si recupera el permiso antes de que venzan. Prueba en Task 7.
 
 ---
 
-### Task 1: Persistencia de novedades (modelos, migración, repositorio, settings) — *juicio en el modelo; SQL mecánico*
+### Task 1: Persistencia (modelos, migración, reloj de BD, repositorio, settings) — *juicio en el modelo; SQL mecánico*
 
 **Files:**
-- Modify: `server/prisma/schema.prisma` (3 modelos nuevos; back-relations en `Company` y `OAuthGrant`)
-- Create: `server/prisma/migrations/20261210000000_dot_novedades/migration.sql`
+- Modify: `server/prisma/schema.prisma` (4 modelos nuevos y back-relations en `Company` y `User`)
+- Create: `server/prisma/migrations/20261211000000_dot_novedades/migration.sql`
 - Create: `server/src/dot-connector/novedades/constantes.ts`, `server/src/dot-connector/novedades/repo.ts`
-- Modify: `server/src/constants/settings-registry.ts` (sección si falta y 8 claves)
+- Modify: `server/src/constants/settings-registry.ts` (claves en la sección `asistente-ia` de Fase 2)
 - Test: `server/src/tests/unit/dot-connector/novedades-settings.test.ts`, `server/src/tests/integration/dot-connector/novedades-repo.integration.test.ts`
 
 **Interfaces:**
 - Produces:
-  - Modelos Prisma:
-    - `DotNovedad { id Int @id @default(autoincrement()), companyId Int, tipo String @db.VarChar(40), branchId Int?, datos Json, dedupeKey String @db.VarChar(191), urgente Boolean, agrupada Boolean @default(false), creadoEn DateTime @default(now()) @db.DateTime(3), visibleDesde DateTime @db.DateTime(3), venceEn DateTime? @db.DateTime(3); company Company @relation(onDelete: Cascade); @@unique([companyId, dedupeKey]); @@index([companyId, visibleDesde, id]); @@index([creadoEn]) }`. `branchId` no lleva FK: si se borra una sucursal, la novedad sigue y sale con `sucursal: null`.
-    - `DotDetectorEstado { id Int @id @default(autoincrement()), companyId Int, clave String @db.VarChar(191), activo Boolean @default(false), valor Json?, actualizadoEn DateTime @updatedAt @db.DateTime(3); company Company @relation(onDelete: Cascade); @@unique([companyId, clave]); @@index([actualizadoEn]) }`
-    - `DotNovedadesCursor { familyId String @id @db.Char(36), companyId Int, visibleDesde DateTime @db.DateTime(3), ultimoId Int, leidoEn DateTime @db.DateTime(3); grant OAuthGrant @relation(fields: [familyId], references: [familyId], onDelete: Cascade); @@index([companyId, leidoEn]) }`
+  - Modelos Prisma (todos los `DateTime` son `@db.DateTime(3)`):
+    - `DotNovedad { id Int @id @default(autoincrement()), companyId Int, tipo String @db.VarChar(40), branchId Int?, datos Json, dedupeKey String @db.VarChar(191), urgente Boolean, agrupada Boolean @default(false), creadoEn DateTime, visibleDesde DateTime, venceEn DateTime?; company Company @relation(onDelete: Cascade); entregas DotNovedadEntrega[]; @@unique([companyId, dedupeKey]); @@index([companyId, visibleDesde, id]); @@index([companyId, tipo, branchId, creadoEn]); @@index([creadoEn]) }`. `creadoEn` se escribe con `dbNow()`, no con `@default(now())`.
+    - `DotNovedadEntrega { novedadId Int, userId Int, companyId Int, entregas Int @default(0), primeraEn DateTime, ultimaEn DateTime, cerradaEn DateTime?, cierre String? @db.VarChar(12) /* 'CONFIRMADA' | 'AGOTADA' */; novedad DotNovedad @relation(onDelete: Cascade); user User @relation(onDelete: Cascade); @@id([novedadId, userId]); @@index([userId, cerradaEn]) }`
+    - `DotDetectorEstado { id Int @id @default(autoincrement()), companyId Int, clave String @db.VarChar(191), activo Boolean @default(false), episodio Int @default(0), fecha String? @db.Char(10), cambioEn DateTime?, valor Json?, actualizadoEn DateTime @updatedAt; company Company @relation(onDelete: Cascade); @@unique([companyId, clave]); @@index([actualizadoEn]) }`
+    - `DotNovedadesLector { userId Int @id, companyId Int, leidoEn DateTime, confirmadoEn DateTime?; user User @relation(onDelete: Cascade); company Company @relation(onDelete: Cascade); @@index([companyId, leidoEn]) }`
   - `constantes.ts`:
 
     | Constante | Valor |
     |---|---|
     | `DETECTOR_TICK_MS` | 300_000 |
+    | `DETECTOR_PRIMERA_MS` | 60_000 |
+    | `CADENCIA_TOLERANCIA_MS` | 5000 |
     | `BARRIDO_EVERY_MS` | 300_000 |
     | `OCUPACION_EVERY_MS` | 300_000 |
     | `STOCK_EVERY_MS` | 900_000 |
     | `CAJA_EVERY_MS` | 900_000 |
     | `NPS_EVERY_MS` | 3_600_000 |
     | `BARRIDO_VENTANA_MS` | 7_200_000 |
-    | `RETENCION_MS` | 2_592_000_000 (30 días) |
-    | `SETTLE_MS` | 5000 |
-    | `PRIMERA_LECTURA_MS` | 86_400_000 |
+    | `RETENCION_MS` | 2_592_000_000 |
+    | `PURGA_LOTE` | 1000 |
     | `CANAL_CAIDO_MS` | 86_400_000 |
+    | `ESTADO_ACTUAL_MS` | 86_400_000 |
     | `NOVEDADES_DEFAULT` | 25 |
     | `NOVEDADES_MAX` | 50 |
+    | `MAX_ENTREGAS_URGENTE` | 12 |
+    | `MAX_ENTREGAS_NORMAL` | 3 |
     | `OCUPACION_HISTERESIS` | 10 |
-    | `OCUPACION_VENCE_MS` | 7_200_000 |
+    | `STOCK_HISTERESIS_PCT` | 10 |
+    | `STOCK_EPISODIO_MIN_MS` | 14_400_000 |
     | `STOCK_MAX_ITEMS` | 20 |
     | `NPS_VENTANA_DIAS` | 7 |
     | `AGRUPADAS_MAX_IDS` | 50 |
 
-  - `repo.ts`. Todas las funciones aceptan `db = prisma` al final y reciben `now` inyectado.
+  - `repo.ts`. Todas las funciones aceptan `db = prisma` al final.
 
     | Función | Contrato |
     |---|---|
-    | `insertNovedad(row: NovedadNueva, db?): Promise<'creada' \| 'duplicada'>` | `create`; P2002 → `'duplicada'`; cualquier otro error se relanza (lo atrapa `emit`) |
-    | `leerPagina(companyId, desde: { visibleDesde: Date; id: number }, now, limite): Promise<DotNovedad[]>` | `where: { companyId, visibleDesde: { lte: now - SETTLE_MS }, OR: [{ visibleDesde: { gt: desde.visibleDesde } }, { visibleDesde: desde.visibleDesde, id: { gt: desde.id } }] }`, `orderBy: [{ visibleDesde: 'asc' }, { id: 'asc' }]`, `take: limite` |
-    | `leerCursor(familyId)` / `guardarCursor(familyId, companyId, pos, now)` | `guardarCursor` hace upsert con `leidoEn = now`; la posición solo avanza (si `pos` es menor que la guardada, conserva la guardada) |
-    | `leerEstado(companyId, clave)` / `guardarEstado(companyId, clave, activo, valor)` | upsert por `(companyId, clave)` |
-    | `listarEstados(companyId, prefijo): Promise<Map<string, DotDetectorEstado>>` | `where: { companyId, clave: { startsWith: prefijo } }`; una consulta, sin N+1 |
-    | `contarRecientes(companyId, tipo, desde: Date): Promise<number>` | `count` de `DotNovedad` por `{ companyId, tipo, creadoEn ≥ desde }` (tope por hora, Task 2) |
-    | `empresasConConexion(now): Promise<number[]>` | `companyId` distintos de `OAuthGrant` con `revokedAt: null` |
-    | `ultimaLecturaDeEmpresa(companyId): Promise<Date \| null>` | `max(leidoEn)` de los cursores de familias activas de la empresa |
-    | `purgarNovedades(now): Promise<number>` | borra `DotNovedad.creadoEn < now - RETENCION_MS` y `DotDetectorEstado.actualizadoEn < now - RETENCION_MS` |
+    | `dbNow(db?): Promise<Date>` | `$queryRaw\`SELECT UTC_TIMESTAMP(3) AS n\`` |
+    | `insertNovedad(row: NovedadNueva, db?): Promise<'creada' \| 'duplicada'>` | `create`; P2002 → `'duplicada'`; los demás errores se relanzan |
+    | `contarRecientes(companyId, tipo, branchId: number \| null, desde): Promise<number>` | `count` por `(companyId, tipo, branchId, creadoEn ≥ desde)` |
+    | `pendientesDeUsuario(companyId, userId, now, limite, tipos: TipoNovedad[]): Promise<{ filas: DotNovedad[]; hayMas: boolean }>` | `where: { companyId, tipo: { in: tipos }, visibleDesde: { lte: now }, OR: [{ venceEn: null }, { venceEn: { gt: now } }], entregas: { none: { userId, cerradaEn: { not: null } } } }`, `orderBy: [{ urgente: 'desc' }, { visibleDesde: 'asc' }, { id: 'asc' }]`, `take: limite + 1` |
+    | `registrarEntregas(companyId, userId, filas: { id: number; urgente: boolean }[], now)` | `createMany(skipDuplicates)` con `entregas: 0` + `updateMany` `{ entregas: { increment: 1 }, ultimaEn: now }`. Después cierra como `AGOTADA` (`cerradaEn = now`) las que llegaron a `MAX_ENTREGAS_*` según `urgente`. Todo en una transacción. |
+    | `confirmarEntregas(companyId, userId, ids: number[], now): Promise<{ confirmadas: number; ignoradas: number }>` | `updateMany({ where: { userId, companyId, novedadId: { in: ids }, cerradaEn: null }, data: { cerradaEn: now, cierre: 'CONFIRMADA' } })`. Los ids no entregados, ajenos o ya cerrados cuentan como ignorados. |
+    | `tocarLector(userId, companyId, now, campo: 'leidoEn' \| 'confirmadoEn')` / `leerLector(userId)` / `ultimaLecturaDeUsuario(userId)` | upsert de `DotNovedadesLector` |
+    | `asegurarEstado(companyId, claves: string[])` | `createMany(skipDuplicates)` con `activo: false` |
+    | `reclamarFlanco(companyId, clave, now, opts?: { cambioAntesDe?: Date; fecha?: string }): Promise<number \| null>` | `updateMany({ where: { companyId, clave, activo: false, ...(cambioAntesDe ? { OR: [{ cambioEn: null }, { cambioEn: { lt } }] } : {}) }, data: { activo: true, episodio: { increment: 1 }, cambioEn: now, ...(fecha ? { fecha } : {}) } })`; si `count === 1`, devuelve el `episodio` nuevo (se relee); si no, `null` |
+    | `activarSinEpisodio(companyId, clave, now)` | `updateMany where activo:false → activo:true` sin tocar el episodio (reactivación dentro de las 4 h) |
+    | `soltarFlanco(companyId, clave, now): Promise<boolean>` | `updateMany where activo:true → activo:false, cambioEn: now` |
+    | `reclamarRecordatorio(companyId, clave, hoy): Promise<boolean>` | `updateMany({ where: { companyId, clave, activo: true, OR: [{ fecha: null }, { fecha: { not: hoy } }] }, data: { fecha: hoy } })`; `count === 1` |
+    | `listarEstados(companyId, prefijo): Promise<DotDetectorEstado[]>` | `clave: { startsWith: prefijo }` |
+    | `leerEstado`/`avanzarEpisodioHasta(companyId, clave, valor: number)` | `updateMany where episodio < valor → episodio = valor` (avance monótono; lo usa el barrido de encuestas como `ultimoId`) |
+    | `empresasConConexion(now): Promise<number[]>` | `companyId` distintos de `OAuthGrant` utilizables: `revokedAt: null` y (`familyExpiresAt: null` o `> now`), la misma regla que `grantUsable` |
+    | `purgarNovedades(now): Promise<number>` | por lotes de `PURGA_LOTE`: ids de `DotNovedad.creadoEn < now - RETENCION_MS` → `deleteMany({ id: { in } })` (las entregas caen en cascada) y lo mismo con `DotDetectorEstado.actualizadoEn` |
 
-    `NovedadNueva = { companyId; tipo: TipoNovedad; branchId: number | null; datos: Record<string, number | boolean | null | number[] | Array<Record<string, number>>>; dedupeKey; urgente; agrupada: boolean; visibleDesde; venceEn: Date | null }`. `TipoNovedad` se define en Task 2; aquí basta un `string` con el tipo importado después.
-  - Settings (`D({...})`; todas `type: 'integer'`):
+    `NovedadNueva = { companyId; tipo: TipoNovedad; branchId: number | null; datos: Record<string, number | boolean | null | number[] | Array<Record<string, number>>>; dedupeKey; urgente; agrupada; creadoEn; visibleDesde; venceEn: Date | null }`.
+  - Settings, añadidos a la sección `asistente-ia` (`group: 'seguridad'`, `type: 'integer'`):
 
     | Clave | Default | min–max | branchable | Etiqueta / descripción |
     |---|---|---|---|---|
     | `dot_quiet_start_hour` | 23 | 0–23 | no | "Inicio del silencio" / "Hora local desde la que los avisos no urgentes esperan. Igual al fin = sin silencio." |
     | `dot_quiet_end_hour` | 7 | 0–23 | no | "Fin del silencio" / "Hora local a la que salen los avisos retenidos." |
-    | `dot_alerts_max_per_type` | 3 | 1–20 | no | "Avisos por tipo" / "Máximo de avisos detallados por tipo, por hora y por revisión; los demás se resumen en uno solo." |
+    | `dot_alerts_max_per_type` | 3 | 1–20 | no | "Avisos por tipo" / "Máximo de avisos detallados por tipo y sucursal por hora y por revisión; los demás se resumen." |
+    | `dot_alert_expiry_hours` | 24 | 1–168 | no | "Vigencia de un aviso" / "Horas que un aviso sin confirmar se sigue repitiendo." |
+    | `dot_occupancy_alert_expiry_minutes` | 120 | 30–1440 | no | "Vigencia del aviso de ocupación" / "Al menos el doble de la frecuencia de revisión del asistente." |
     | `dot_nps_low_score` | 6 | 0–9 | no | "Calificación de cliente inconforme" / "Una encuesta con NPS igual o menor genera aviso." |
     | `dot_nps_drop_points` | 15 | 0–200 | no | "Caída de NPS que avisa" / "Puntos de caída de 7 días contra los 7 anteriores. 0 = apagado." |
     | `dot_nps_min_responses` | 10 | 1–1000 | no | "Respuestas mínimas para comparar NPS" / "En cada periodo." |
     | `dot_occupancy_high_pct` | 90 | 0–100 | sí | "Ocupación alta" / "Porcentaje de mesas ocupadas que genera aviso. 0 = apagado." (`suffix: '%'`) |
     | `dot_cash_shift_max_hours` | 14 | 0–72 | sí | "Turno de caja prolongado" / "Horas abierto que generan aviso. 0 = apagado." (`suffix: 'h'`) |
+    | `dot_cash_high_amount` | 0 | 0–100000000 | sí | "Efectivo alto en caja" / "Efectivo esperado en un turno abierto que genera aviso. 0 = apagado." |
 
 - [ ] **Step 1: Escribir las pruebas que fallan**
 
 `novedades-settings.test.ts`:
-- `las 8 claves existen con sus defaults`: `SettingsScopeService.getNumber(1, null, k)`, con las filas de settings simuladas vacías, devuelve el default de la tabla.
-- `la sección asistente-ia existe una sola vez`.
+- `las 11 claves existen en la sección asistente-ia con sus defaults` (`getNumber` con filas vacías).
+- `la sección asistente-ia sigue apareciendo una sola vez`.
 
-`novedades-repo.integration.test.ts` (empresas A y B sembradas, cada una con un `OAuthGrant` activo):
-- `insertNovedad duplicada → 'duplicada' y una sola fila`.
-- `la misma dedupeKey en A y en B → dos filas`.
-- `leerPagina ordena por (visibleDesde, id) y excluye visibleDesde > now - 5 s`.
-- `leerPagina de A nunca devuelve filas de B, aunque el cursor sea anterior a todas`.
-- `guardarCursor no retrocede`.
-- `borrar el grant borra el cursor (cascade)`.
-- `purgarNovedades borra solo lo de más de 30 días`.
-- `empresasConConexion excluye las revocadas`.
+`novedades-repo.integration.test.ts` (empresas A y B, **las dos** con grant activo; usuarios U1 y U2 ADMIN de A):
+- `insertNovedad duplicada → 'duplicada'; la misma clave en A y B → dos filas`.
+- `pendientesDeUsuario: urgentes primero, luego (visibleDesde, id); excluye vencidas, futuras, tipos fuera de la lista y cerradas por ese usuario`.
+- `confirmación de U1 no afecta a U2`.
+- `confirmarEntregas ignora ids no entregados, de B o ya cerrados`.
+- `registrarEntregas: la 3ª entrega de una normal la cierra AGOTADA; una urgente sigue hasta la 12ª`.
+- `pendientesDeUsuario de A nunca devuelve filas de B`.
+- `reclamarFlanco concurrente (Promise.all de 2) → exactamente un episodio`.
+- `reclamarFlanco con cambioAntesDe dentro de las 4 h → null`.
+- `reclamarRecordatorio dos veces el mismo día → true y luego false`.
+- `avanzarEpisodioHasta no retrocede`.
+- `dbNow devuelve UTC` (comparado con `Date.now()` ± 5 s).
+- `empresasConConexion excluye las revocadas y las de familyExpiresAt vencido`.
+- `purgarNovedades borra por lotes lo de más de 30 días con sus entregas`.
 
 - [ ] **Step 2:** `cd server && npx jest --config jest.unit.config.cjs src/tests/unit/dot-connector/novedades-settings` → FAIL.
 - [ ] **Step 3: Implementar.**
   1. Escribir los modelos.
-  2. Generar el SQL sin tocar ninguna BD: copiar `git show HEAD:server/prisma/schema.prisma` al scratchpad y correr `npx prisma migrate diff --from-schema-datamodel <copia> --to-schema-datamodel prisma/schema.prisma --script > prisma/migrations/20261210000000_dot_novedades/migration.sql`. Revisar que solo cree las 3 tablas, sus índices y sus FKs.
+  2. `git show HEAD:server/prisma/schema.prisma` al scratchpad; `npx prisma migrate diff --from-schema-datamodel <copia> --to-schema-datamodel prisma/schema.prisma --script > prisma/migrations/20261211000000_dot_novedades/migration.sql`. Revisar que solo cree las 4 tablas, sus índices y sus FKs.
   3. `npx prisma generate`.
-- [ ] **Step 4:** `cd server && npx jest --config jest.unit.config.cjs src/tests/unit/dot-connector/novedades-settings && npm run typecheck` → PASS. `cd server && npm run test:integration -- src/tests/integration/dot-connector/novedades-repo` → `verify-restored-database` sin drift y suite PASS.
-- [ ] **Step 5: Commit** — `feat(dot): bandeja de novedades, estado de detectores, cursor por familia y settings de avisos`
+- [ ] **Step 4:** `cd server && npx jest --config jest.unit.config.cjs src/tests/unit/dot-connector/novedades-settings && npm run typecheck` → PASS; `cd server && npm run test:integration -- src/tests/integration/dot-connector/novedades-repo` → `verify-restored-database` sin drift y suite PASS.
+- [ ] **Step 5: Commit** — `feat(dot): bandeja de novedades con entregas por usuario, estado de detectores y settings de avisos`
 
 ---
 
-### Task 2: Catálogo de tipos, horario de silencio y `emitirNovedad` con fachada inerte — *juicio*
+### Task 2: Catálogo, silencio, `emitirNovedad` y fachada desacoplada — *juicio*
 
 **Files:**
-- Create: `server/src/dot-connector/novedades/catalogo.ts`, `silencio.ts`, `emit.ts`, `server/src/dot-connector/novedades/ganchos.ts` (fachada)
+- Create: `server/src/dot-connector/novedades/catalogo.ts`, `silencio.ts`, `emit.ts`, `ganchos.ts`
 - Test: `server/src/tests/unit/dot-connector/novedades-silencio.test.ts`, `novedades-emit.test.ts`
 
 **Interfaces:**
-- Consumes: `repo.ts` y las constantes (Task 1); `findActiveGrantOfCompany` (`dot-connector/repo.ts`); `parseDotConnectorFlag`; `SettingsScopeService.getNumber`; `SettingService.getTimezone`; `getZonedParts` (`utils/timezone.ts`); `logDot`.
+- Consumes: Task 1, `findActiveGrantOfCompany` (excluye vencidas, Fase 2), `parseDotConnectorFlag`, `SettingsScopeService.getNumber`, `SettingService.getTimezone`, `getZonedParts`, `logDot`.
 - Produces:
 ```ts
 // catalogo.ts
 export type TipoNovedad = 'solicitud_rh_nueva' | 'caja_descuadrada' | 'caja_efectivo_alto' | 'caja_turno_prolongado'
   | 'stock_critico' | 'cliente_inconforme' | 'nps_en_baja' | 'ocupacion_alta';
 export type PoliticaSilencio = 'siempre' | 'retener' | 'descartar';
-export interface DefTipo { tipo: TipoNovedad; titulo: string; urgente: boolean; silencio: PoliticaSilencio; venceMs: number | null; tool: string }
+export interface DefTipo { tipo: TipoNovedad; titulo: string; urgente: boolean; silencio: PoliticaSilencio; vence: 'general' | 'ocupacion'; tool: string }
 export const CATALOGO: Record<TipoNovedad, DefTipo>;
 // silencio.ts
 export function enSilencio(now: Date, tz: string, inicio: number, fin: number): boolean;
-export function finDelSilencio(now: Date, tz: string, inicio: number, fin: number): Date; // próximo instante local fin:00 ≥ now
+export function finDelSilencio(now: Date, tz: string, inicio: number, fin: number): Date;
 // emit.ts (solo se carga con el flag encendido)
-export async function emitirNovedad(e: { companyId: number; tipo: TipoNovedad; branchId: number | null; datos: NovedadNueva['datos']; dedupeKey: string }, now?: Date): Promise<'creada' | 'duplicada' | 'omitida' | 'error'>;
-// ganchos.ts: fachada; solo importa ../flag y ../log
+export async function emitirNovedad(e: { companyId: number; tipo: TipoNovedad; branchId: number | null; datos: NovedadNueva['datos']; dedupeKey: string }, deps?: { now?: () => Promise<Date> }): Promise<'creada' | 'duplicada' | 'omitida' | 'error'>;
+export async function emitirSolicitudRh(companyId: number, tipo: 'HORAS_EXTRA' | 'PERMISO', id: number): Promise<void>;
+export async function emitirCajaDescuadrada(companyId: number, turnoId: number, d: { diferencia: number; tolerancia: number; forzado: boolean }): Promise<void>;
+export async function emitirClienteInconforme(companyId: number, encuestaId: number, branchId: number, nps: number): Promise<void>;
+// ganchos.ts (fachada; solo importa ../flag y ../log)
 export const dotNovedades: {
-  solicitudRh(companyId: number, tipo: 'HORAS_EXTRA' | 'PERMISO', id: number): Promise<void>; // la sucursal la resuelve emit.ts
-  cajaDescuadrada(companyId: number, turnoId: number, d: { diferencia: number; tolerancia: number; forzado: boolean }): Promise<void>;
-  clienteInconforme(companyId: number, encuestaId: number, branchId: number, nps: number): Promise<void>;
+  solicitudRh(companyId: number, tipo: 'HORAS_EXTRA' | 'PERMISO', id: number): void;
+  cajaDescuadrada(companyId: number, turnoId: number, d: { diferencia: number; tolerancia: number; forzado: boolean }): void;
+  clienteInconforme(companyId: number, encuestaId: number, branchId: number, nps: number): void;
 };
+export function llamarSinFallo(fn: () => void): void;   // try/catch de una línea para los sitios de llamada
+export function esperarNovedadesPendientes(): Promise<void>;
+export const claveRh: (tipo: 'HORAS_EXTRA' | 'PERMISO', id: number) => string;               // rh:<tipo>:<id>
+export const claveCaja: (turnoId: number, motivo: 'FORZADO' | 'RECHAZADO' | 'PROLONGADO') => string; // caja:<id>:<motivo>
+export const claveEncuesta: (id: number) => string;                                            // nps:resp:<id>
 ```
 
 **`CATALOGO`** (títulos exactos):
 
-| tipo | titulo | urgente | silencio | venceMs | tool (gate) |
+| tipo | titulo | urgente | silencio | vence | tool (gate) |
 |---|---|---|---|---|---|
-| `solicitud_rh_nueva` | "Solicitud de RH nueva" | sí | siempre | null | `ver_solicitud` |
-| `caja_descuadrada` | "Caja descuadrada" | sí | siempre | null | `estado_cajas` |
-| `caja_efectivo_alto` | "Mucho efectivo en caja" | sí | siempre | null | `estado_cajas` |
-| `caja_turno_prolongado` | "Turno de caja abierto demasiado tiempo" | no | retener | null | `estado_cajas` |
-| `stock_critico` | "Productos bajo el mínimo" | no | retener | null | `alertas_inventario` |
-| `cliente_inconforme` | "Cliente inconforme" | no | retener | null | `resumen_nps` |
-| `nps_en_baja` | "El NPS bajó" | no | retener | null | `resumen_nps` |
-| `ocupacion_alta` | "Ocupación alta" | no | descartar | `OCUPACION_VENCE_MS` | `ocupacion` |
+| `solicitud_rh_nueva` | "Solicitud de RH nueva" | sí | siempre | general | `ver_solicitud` |
+| `caja_descuadrada` | "Caja descuadrada" | sí | siempre | general | `estado_cajas` |
+| `caja_efectivo_alto` | "Mucho efectivo en caja" | no | retener | general | `estado_cajas` |
+| `caja_turno_prolongado` | "Turno de caja abierto demasiado tiempo" | no | retener | general | `estado_cajas` |
+| `stock_critico` | "Productos bajo el mínimo" | no | retener | general | `alertas_inventario` |
+| `cliente_inconforme` | "Cliente inconforme" | no | retener | general | `resumen_nps` |
+| `nps_en_baja` | "El NPS bajó" | no | retener | general | `resumen_nps` |
+| `ocupacion_alta` | "Ocupación alta" | no | descartar | ocupacion | `ocupacion` |
 
-Reglas de **`emitirNovedad`**. Nunca lanza.
-1. Si no hay `findActiveGrantOfCompany(companyId)`, devuelve `'omitida'`.
-2. Lee `tz = SettingService.getTimezone(companyId)`, y también `inicio` y `fin` con `getNumber(companyId, null, …)`.
-3. `now` (inyectable) solo decide el silencio y el vencimiento. **`visibleDesde` nunca es anterior al reloj real del insert** (`ahora = new Date()` justo antes de `insertNovedad`). Un detector que tarda más que `SETTLE_MS` no puede escribir detrás de un cursor ya guardado. La visibilidad depende de la política del tipo:
-   - `siempre`: `visibleDesde = ahora`;
-   - `retener`: `enSilencio(now)` ? `max(ahora, finDelSilencio)` : `ahora`;
-   - `descartar` en silencio: devuelve `'omitida'`.
-4. `venceEn = venceMs ? now + venceMs : null`.
-5. **Tope por hora** (§5.5, "máx. 3/hora por empresa", aplicado a todos los tipos no urgentes): si `contarRecientes(companyId, tipo, now - 1 h) ≥ dot_alerts_max_per_type`, la fila se inserta con `agrupada: true`. No se pierde: la tool la resume en `agrupadas`.
-6. `insertNovedad`.
-7. Cualquier error da `logDot('novedad_error', { tipo, error: error.name })` y devuelve `'error'`.
+**Reglas de `emitirNovedad`.** Nunca lanza.
+1. `now = await dbNow()` (o `deps.now`).
+2. Sin `findActiveGrantOfCompany(companyId)` utilizable → `'omitida'`.
+3. Lee `tz`, `inicio`, `fin`, `max = dot_alerts_max_per_type` y la vigencia (`dot_alert_expiry_hours` o `dot_occupancy_alert_expiry_minutes`).
+4. Visibilidad:
+   - `siempre` → `now`;
+   - `retener` → `enSilencio` ? `finDelSilencio` : `now`;
+   - `descartar` en silencio → `'omitida'`.
+5. `venceEn = visibleDesde + vigencia`. La vigencia cuenta desde que la novedad es visible, no desde que se creó.
+6. Si no es urgente y `contarRecientes(companyId, tipo, branchId, now - 1 h) ≥ max`, se guarda con `agrupada: true`.
+7. `insertNovedad({ …, creadoEn: now })`.
+8. Cualquier error → `logDot('novedad_error', { tipo, error: nombre })` y `'error'`.
 
-**`ganchos.ts`**:
-- Solo importa `../flag` y `../log`; nunca `prisma` ni servicios.
-- Cada función empieza con `if (parseDotConnectorFlag(process.env.DOT_CONNECTOR_ENABLED) !== true) return;`.
-- Después hace `require('./emit')` (carga diferida) dentro de `try/catch` total y delega en una función de `emit.ts`. Esa función hace las consultas que falten y arma `dedupeKey` y `datos`:
-  - `solicitudRh`: `claveRh(tipo, id)` = `rh:<tipo>:<id>`, datos `{ id, permiso: tipo === 'PERMISO' }`.
-  - `cajaDescuadrada`: `claveCaja(turnoId, forzado ? 'FORZADO' : 'RECHAZADO')` = `caja:<turnoId>:<motivo>`, datos `{ turnoId, diferencia, tolerancia, forzado }`. El `branchId` se busca en `emit.ts` con `prisma.cashShift.findFirst({ where: { id, companyId }, select: { cashRegister: { select: { branchId: true } } } })`.
-  - `clienteInconforme`: solo si `nps <= getNumber(companyId, null, 'dot_nps_low_score')`. `claveEncuesta(id)` = `nps:resp:<id>`, datos `{ encuestaId, nps }`.
-- `ganchos.ts` exporta además las funciones puras `claveRh`, `claveCaja` y `claveEncuesta`, que reutiliza el barrido de Task 5.
+**Funciones `emitir*`** (en `emit.ts`; consultas siempre con `where: { id, companyId }`; si la entidad no existe, no emiten nada):
+- `emitirSolicitudRh`. La sucursal sale con la regla de `listar_pendientes`: horas extra → `dailySummary.branchId ?? user.branchId`; permiso → `leaveRequest.branchId`. `datos: { id, permiso: tipo === 'PERMISO' }`.
+- `emitirCajaDescuadrada`. La sucursal sale de `cashShift.cashRegister.branchId`. `datos: { turnoId, diferencia, tolerancia, forzado }` y clave `claveCaja(id, forzado ? 'FORZADO' : 'RECHAZADO')`.
+- `emitirClienteInconforme`. Solo si `nps ≤ dot_nps_low_score`. `datos: { encuestaId, nps }`.
+
+**`ganchos.ts`.** Cada función:
+1. `try {`;
+2. si el flag no está encendido → `return`;
+3. `const p = new Promise<void>(r => setImmediate(r)).then(() => (require('./emit') as typeof import('./emit')).emitirX(...))`;
+4. `pendientes.add(p)`; `p.catch(e => logDot('novedad_error', …)).finally(() => pendientes.delete(p))`;
+5. `} catch (e) { logDot('novedad_error', …) }`.
+
+Nunca devuelve la promesa. `esperarNovedadesPendientes` espera hasta que el conjunto queda vacío (`Promise.allSettled` en bucle).
 
 - [ ] **Step 1: Escribir las pruebas que fallan**
 
-`novedades-silencio.test.ts`, `tabla de silencio` (`it.each`, tz `America/Managua` = UTC−6):
+`novedades-silencio.test.ts`, `tabla de silencio` (`America/Managua` = UTC−6):
 
 | Hora local | inicio–fin | `enSilencio` | `finDelSilencio` |
 |---|---|---|---|
@@ -240,28 +295,29 @@ Reglas de **`emitirNovedad`**. Nunca lanza.
 | 22:59 | 23–7 | false | — |
 | 03:00 | 1–5 | true | — |
 | 06:00 | 1–5 | false | — |
-| cualquier hora | 7–7 | false (silencio desactivado) | — |
+| cualquier hora | 7–7 | false | — |
 
-- `tz inválida → se usa UTC, no lanza`.
+- `tz inválida → UTC sin lanzar`.
 
 `novedades-emit.test.ts`:
-- `flag apagado: ningún gancho llama prisma ni requiere ./emit`. Con `jest.isolateModules`, `jest.doMock('../../../dot-connector/novedades/emit', () => { throw new Error('no debe cargarse') })` y espías en `prisma.dotNovedad.create`, `prisma.oAuthGrant.findFirst` y `prisma.cashShift.findFirst`: ninguno se llama y las tres funciones resuelven `undefined`.
-- `sin conexión activa → 'omitida' sin insert`.
-- `retener en silencio → visibleDesde = fin del silencio, urgente false`.
+- `flag apagado: los tres ganchos devuelven undefined, no llaman prisma y no requieren ./emit`. Con `jest.isolateModules` y `jest.doMock('…/novedades/emit', () => { throw new Error('no') })`.
+- `el gancho devuelve antes de que empiece el trabajo`: espía en `emitirSolicitudRh` sin llamar todavía al volver; llamado tras `esperarNovedadesPendientes()`.
+- `require('./emit') que lanza síncronamente → el gancho no lanza y queda logDot`.
+- `emitirX que rechaza → no hay rechazo sin manejar` (espía en `process.on('unhandledRejection')`).
+- `sin conexión utilizable (familyExpiresAt pasado) → 'omitida'`.
+- `retener en silencio → visibleDesde = fin del silencio y venceEn = visibleDesde + 24 h`.
 - `siempre en silencio → visibleDesde = now`.
 - `descartar en silencio → 'omitida'`.
-- `ocupacion_alta → venceEn = now + 2 h`.
-- `now inyectado 10 min en el pasado y fuera de silencio → visibleDesde = reloj real, no now`.
-- `cuarta cliente_inconforme de la hora con tope 3 → agrupada: true; una caja_descuadrada urgente nunca se agrupa`.
-- `P2002 → 'duplicada'`.
-- `create lanza → 'error', logDot('novedad_error') sin datos del negocio, y el gancho resuelve sin lanzar`.
-- `getNumber lanza → el gancho resuelve sin lanzar`.
+- `ocupacion_alta → venceEn = visibleDesde + 120 min`.
+- `cuarta cliente_inconforme de la misma sucursal en la hora → agrupada; la primera de otra sucursal → no; caja_descuadrada nunca`.
+- `P2002 → 'duplicada'`; `create lanza → 'error' con logDot sin datos del negocio`.
 - `clienteInconforme con nps 7 y umbral 6 → sin insert`.
+- `emitirSolicitudRh con id de otra empresa → no inserta nada`.
 
 - [ ] **Step 2:** `cd server && npx jest --config jest.unit.config.cjs dot-connector/novedades-silencio dot-connector/novedades-emit` → FAIL.
-- [ ] **Step 3: Implementar.** `finDelSilencio`: con `getZonedParts(now, tz)`, si la hora local es menor que `fin`, el destino es `fin:00` de hoy; si no, de mañana. Se convierte a UTC con el mismo helper que usa `parseZonedDateStart` (`utils/timezone.ts:191`) más `fin` horas.
+- [ ] **Step 3: Implementar.**
 - [ ] **Step 4:** el mismo comando → PASS; `npm run typecheck` → PASS.
-- [ ] **Step 5: Commit** — `feat(dot): catálogo de novedades, horario de silencio y fachada de ganchos inerte con el flag apagado`
+- [ ] **Step 5: Commit** — `feat(dot): catálogo de novedades, silencio y ganchos desacoplados inertes con el flag apagado`
 
 ---
 
@@ -269,38 +325,37 @@ Reglas de **`emitirNovedad`**. Nunca lanza.
 
 **Files:**
 - Modify: `server/src/services/hr-workforce.service.ts`:
-  - `OvertimeService.create` (:1433-1495): `const value = await idempotent({...}); await dotNovedades.solicitudRh(companyId, 'HORAS_EXTRA', value.id); return value;`. `overtimeApi` (:245) expone `id`.
-  - `LeaveRequestService.submit` (:1866-1888): `const result = await prisma.$transaction(...)`; después, `await dotNovedades.solicitudRh(companyId, 'PERMISO', id); return result;`.
-  - La sucursal no se pasa (`leaveRequestApi` no expone `branchId`). La resuelve `emit.ts` con la regla de `listar_pendientes`: horas extra → `dailySummary.branchId ?? user.branchId`; permiso → `leaveRequest.branchId`, siempre con `where: { id, companyId }`.
-- Modify: `server/src/services/survey.service.ts:362-382` (`submit`): después del `create` correcto y antes del `return` con `created: true`, `await dotNovedades.clienteInconforme(actor.companyId, row.id, order.branchId, input.nps)`. El camino `created: false` (incluido P2002) no llama nada.
+  - `OvertimeService.create` (:1433-1495): `const value = await idempotent({...}); llamarSinFallo(() => dotNovedades.solicitudRh(companyId, 'HORAS_EXTRA', value.id)); return value;` (`overtimeApi` :245 expone `id`).
+  - `LeaveRequestService.submit` (:1866-1888): `const result = await prisma.$transaction(...); llamarSinFallo(() => dotNovedades.solicitudRh(companyId, 'PERMISO', id)); return result;`.
+- Modify: `server/src/services/survey.service.ts:362-389` (`submit`), reestructurado. `let creada: { id: number } | null = null;` y dentro del `try` solo `creada = await prisma.surveyResponse.create(...)`. El `catch` de P2002 queda igual y devuelve `created: false`. **Después** del bloque `try/catch`: `llamarSinFallo(() => dotNovedades.clienteInconforme(actor.companyId, creada.id, order.branchId, input.nps)); return { id: creada.id, orderId: order.id, created: true };`. Ningún gancho queda dentro del `try` (tenant I-3).
 - Test: `server/src/tests/unit/dot-connector/ganchos-rh-encuestas.test.ts`, `server/src/tests/integration/dot-connector/ganchos-rh-encuestas.integration.test.ts`
 
 **Interfaces:**
-- Consumes: `dotNovedades` (Task 2).
-- Produces: nada nuevo; Fase 2 no depende de esto.
+- Consumes: `dotNovedades`, `llamarSinFallo`, `esperarNovedadesPendientes` (Task 2).
 
 - [ ] **Step 1: Escribir las pruebas que fallan**
 
-Unitarias (`dotNovedades` simulado con `jest.spyOn`):
-- `OvertimeService.create llama solicitudRh después de idempotent con el id creado`.
-- `si solicitudRh rechaza (simulado), create devuelve el mismo valor`. La fachada no lanza, pero se prueba el contrato.
-- `LeaveRequestService.submit llama solicitudRh con branchId de la solicitud`.
+Unitarias (`dotNovedades.*` espiados):
+- `OvertimeService.create llama solicitudRh(companyId, 'HORAS_EXTRA', id) después de idempotent`.
+- `si solicitudRh lanza síncronamente (mockImplementation(() => { throw })), create devuelve el mismo valor`.
+- `LeaveRequestService.submit llama solicitudRh(companyId, 'PERMISO', id)`.
+- `SurveyService.submit: el gancho lanza un PrismaClientKnownRequestError P2002 → sigue devolviendo created:true` (el gancho ya no está dentro del `catch` de P2002).
 - `SurveyService.submit con created=false no llama clienteInconforme`.
 
-Integración (BD real, empresas A y B, A con grant activo, `DOT_CONNECTOR_ENABLED='true'` fijado en el `it`):
-- `horas extra creada → una DotNovedad solicitud_rh_nueva de A con datos { id, permiso: false } y sin texto`.
-- `replay idempotente no duplica`: el mismo `idempotencyKey` dos veces → 1 fila.
-- `permiso enviado → solicitud_rh_nueva con permiso: true`.
+Integración (BD real, A y B **con conexión**, flag encendido en el `it`, `await esperarNovedadesPendientes()` antes de comprobar):
+- `horas extra en A → una solicitud_rh_nueva de A { id, permiso: false } sin texto; ninguna en B`.
+- `replay idempotente no duplica`.
+- `permiso enviado → solicitud_rh_nueva con permiso: true y branchId del permiso`.
 - `encuesta nps 3 → cliente_inconforme; nps 8 → nada`.
-- `encuesta con createdAt atrasado (order.closedAt de ayer) → visibleDesde = ahora, no ayer`.
-- `empresa B sin grant → ninguna fila`.
-- `flag apagado → la operación funciona igual y no hay filas`.
-- `bandeja rota`: `jest.spyOn(prisma.dotNovedad, 'create').mockRejectedValue(new Error('x'))`. `OvertimeService.create`, `submit` y `SurveyService.submit` devuelven lo mismo que con la bandeja sana, y la solicitud o la encuesta queda guardada.
+- `encuesta con createdAt atrasado → creadoEn y visibleDesde del reloj de BD`.
+- `flag apagado → sin filas y mismo resultado`.
+- `bandeja lenta`: `jest.spyOn(prisma.dotNovedad, 'create')` con una promesa que se resuelve a los 5 s. `OvertimeService.create`, `submit` y `SurveyService.submit` resuelven en menos de 1 s, medido con `performance.now()`.
+- `bandeja rota` (`create` rechaza) → mismos valores y datos guardados.
 
 - [ ] **Step 2:** `cd server && npx jest --config jest.unit.config.cjs dot-connector/ganchos-rh-encuestas` → FAIL.
 - [ ] **Step 3: Implementar.**
-- [ ] **Step 4:** el comando unitario → PASS; `cd server && npm run test:integration -- src/tests/integration/dot-connector/ganchos-rh-encuestas` → PASS. `cd server && npx jest --config jest.unit.config.cjs hr-workforce survey` → PASS sin cambios en las pruebas existentes.
-- [ ] **Step 5: Commit** — `feat(dot): novedades de solicitudes de RH y clientes inconformes, después del commit`
+- [ ] **Step 4:** el comando unitario → PASS; `cd server && npm run test:integration -- src/tests/integration/dot-connector/ganchos-rh-encuestas` → PASS; `cd server && npx jest --config jest.unit.config.cjs hr-workforce survey` → PASS sin tocar las pruebas existentes.
+- [ ] **Step 5: Commit** — `feat(dot): novedades de RH y clientes inconformes, desacopladas del commit`
 
 ---
 
@@ -311,29 +366,29 @@ Integración (BD real, empresas A y B, A con grant activo, `DOT_CONNECTOR_ENABLE
 - Test: `server/src/tests/unit/dot-connector/ganchos-caja.test.ts`, `server/src/tests/integration/dot-connector/ganchos-caja.integration.test.ts`
 
 **Interfaces:**
-- Consumes: `dotNovedades.cajaDescuadrada` (Task 2), `classifyCashDifference`.
+- Consumes: `dotNovedades.cajaDescuadrada`, `llamarSinFallo` (Task 2).
 
 Reglas:
-- **Forzado.** Guardar el resultado de `prisma.$transaction(...)` en `updatedShift`. Si `updatedShift.forceClosed === true`: `await dotNovedades.cajaDescuadrada(companyId, shiftId, { diferencia: Number(updatedShift.difference), tolerancia: preview.tolerance, forzado: true })`. Después, `return updatedShift`.
-- **Rechazado a un cajero.** Solo cuenta si `!isAdminOverride` y el error es el `CashError` 403 `CASH_DIFF_EXCEEDS_TOLERANCE`, en sus dos sitios (antes de la transacción, :375, y dentro, :417). Un ADMIN sin `forceClose` no genera novedad: es el paso previo a forzar.
-  - Implementación: declarar `let rechazo: { diferencia: number; tolerancia: number } | null = null` **antes** del `try`. Fijarlo solo justo antes de los dos `throw` del cajero (`if (!isAdminOverride) { rechazo = { diferencia: preview.difference | currentSummary.difference, tolerancia: preview.tolerance }; throw … }`). Luego: `catch (e) { if (rechazo) await dotNovedades.cajaDescuadrada(companyId, shiftId, { ...rechazo, forzado: false }); throw e; }`. El `catch` no usa variables declaradas dentro del `try`.
-  - El gancho corre fuera de la transacción porque el `throw` interno ya la revirtió. Lo que se relanza es **el mismo objeto** de error.
-- "Uno por turno" del spec: como mucho una novedad `RECHAZADO` y una `FORZADO` por turno (`dedupeKey`). Los intentos rechazados repetidos no se duplican.
+- **Forzado.** `const updatedShift = await prisma.$transaction(...)`. Si `updatedShift.forceClosed === true`: `llamarSinFallo(() => dotNovedades.cajaDescuadrada(companyId, shiftId, { diferencia: Number(updatedShift.difference), tolerancia: preview.tolerance, forzado: true }))`. Después, `return updatedShift`.
+- **Rechazado a un cajero.** Cuenta solo si `!isAdminOverride`, en los dos `throw` de `CASH_DIFF_EXCEEDS_TOLERANCE` (:375 y :417). Un ADMIN sin `forceClose` no genera novedad.
+  - `let rechazo: { diferencia: number; tolerancia: number } | null = null` se declara **antes** del `try` que envuelve el cuerpo. Se fija solo justo antes de esos dos `throw`.
+  - `catch (e) { if (rechazo) { const r = rechazo; llamarSinFallo(() => dotNovedades.cajaDescuadrada(companyId, shiftId, { ...r, forzado: false })); } throw e; }`. Se relanza **la misma instancia**.
+- Como mucho una `RECHAZADO` y una `FORZADO` por turno (`claveCaja`).
 
 - [ ] **Step 1: Escribir las pruebas que fallan**
 
-Unitarias (`dotNovedades.cajaDescuadrada` espiado; `previewClose` y Prisma simulados):
-- `cajero fuera de tolerancia → rechaza con el mismo CashError (code, status 403, message BLIND_EXCEEDS_MESSAGE) y llama cajaDescuadrada forzado:false`.
-- `el error relanzado es la misma instancia` (`toBe`).
-- `ADMIN sin forceClose fuera de tolerancia → 403 igual y sin llamada`.
-- `ADMIN con forceClose → llama con forzado:true después de la transacción`.
-- `cierre cuadrado → sin llamada`.
-- `CASH_NOTE_REQUIRED → sin llamada`.
+Unitarias:
+- `cajero fuera de tolerancia → el mismo CashError (toBe), code, 403, BLIND_EXCEEDS_MESSAGE, y cajaDescuadrada forzado:false`.
+- `el fallo dentro de la transacción (sitio :417) también notifica`.
+- `ADMIN sin forceClose → 403 igual y sin llamada`.
+- `ADMIN con forceClose → llamada con forzado:true después de la transacción`.
+- `cuadrado o CASH_NOTE_REQUIRED → sin llamada`.
+- `cajaDescuadrada lanza → el cierre forzado devuelve updatedShift y el rechazo sigue siendo el mismo CashError`.
 
-Integración (BD real, A con grant):
-- `cierre forzado → caja_descuadrada { forzado: true, diferencia }`.
-- `dos rechazos del cajero y luego el forzado del ADMIN → 2 filas (RECHAZADO, FORZADO)`.
-- `bandeja rota → el cierre forzado queda guardado y la respuesta es igual; el rechazo sigue siendo el mismo 403`.
+Integración (A y B con conexión):
+- `cierre forzado → caja_descuadrada { forzado: true, diferencia } en A y nada en B`.
+- `dos rechazos del cajero y luego el forzado → 2 filas`.
+- `bandeja lenta (5 s) → el cierre responde en menos de 1 s`.
 - `flag apagado → sin filas`.
 
 - [ ] **Step 2:** `cd server && npx jest --config jest.unit.config.cjs dot-connector/ganchos-caja` → FAIL.
@@ -343,197 +398,217 @@ Integración (BD real, A con grant):
 
 ---
 
-### Task 5: Motor de detectores, barrido de respaldo y stock crítico — *juicio*
+### Task 5: Motor de detectores y stock crítico (episodios, compare-and-set, histéresis) — *juicio*
 
 **Files:**
-- Create: `server/src/dot-connector/novedades/detectores/index.ts` (motor), `barrido.ts`, `stock.ts`
-- Modify: `server/src/index.ts:119-123` (junto a `startDotMaintenance`: `stopDotDetectors = startDotDetectors(dotConnector)`; detenerlo en `:142`)
-- Test: `server/src/tests/unit/dot-connector/detectores-motor.test.ts`, `server/src/tests/integration/dot-connector/detectores-barrido-stock.integration.test.ts`
+- Create: `server/src/dot-connector/novedades/detectores/index.ts`, `stock.ts`
+- Modify: `server/src/index.ts` (junto a `startDotMaintenance`, dentro de `if (dotConnector)`: `stopDotDetectors = startDotDetectors(dotConnector)` y detenerlo en el apagado)
+- Test: `server/src/tests/unit/dot-connector/detectores-motor.test.ts`, `server/src/tests/integration/dot-connector/detectores-stock.integration.test.ts`
 
 **Interfaces:**
-- Consumes: `emitirNovedad`, `repo.ts` (Task 1-2), `StockAlertService.getLowStockProductsPaged` (`stock-alert.service.ts:76`, la misma regla que `alertas_inventario`), `SettingService.getTimezone`, `zonedDateKey`, `sha256Hex`.
+- Consumes: Task 1-2, `StockAlertService.getLowStockProductsPaged` (la misma regla que `alertas_inventario`), `SettingService.getTimezone`, `zonedDateKey`, `enSilencio`.
 - Produces:
 ```ts
-export interface Detector { nombre: string; cadaMs: number; correr(companyId: number, now: Date): Promise<number> } // devuelve las novedades creadas
-export const DETECTORES: Detector[]; // barrido, stock (Task 5) + ocupacion, nps, caja (Task 6)
-export async function correrDetectores(now: Date, deps?: { detectores?: Detector[]; ultimaCorrida?: Map<string, number> }): Promise<Record<string, number>>;
-export function startDotDetectors(h: DotConnectorHandle, deps?: { now?: () => Date }): () => void;
+export interface Detector { nombre: string; cadaMs: number; correr(companyId: number, now: Date): Promise<number> }
+export const DETECTORES: Detector[];
+export async function correrDetectores(deps?: { now?: () => Promise<Date>; detectores?: Detector[]; ultimaCorrida?: Map<string, number> }): Promise<Record<string, number>>;
+export function startDotDetectors(h: DotConnectorHandle, deps?: { now?: () => Promise<Date> }): () => void;
 ```
 
 Reglas:
 - **Motor.**
-  - `correrDetectores` toma `empresasConConexion(now)`. Por cada detector cuya `cadaMs` ya se cumplió (la `ultimaCorrida` vive en memoria) y por cada empresa, corre `correr` dentro de `try/catch`; un error da `logDot('detector_error', { detector, companyId, error: nombre })`.
-  - `startDotDetectors` sigue el patrón de `startDotMaintenance`: tick cada `DETECTOR_TICK_MS`, `unref`, sin solapar y con una primera corrida diferida 60 s para no cargar el arranque. Devuelve la función que lo detiene.
-- **Barrido** (`cadaMs` = `BARRIDO_EVERY_MS`), red de seguridad de los ganchos:
-  - `overtimeRequest` con `{ companyId, status: 'PENDING', createdAt ≥ now - BARRIDO_VENTANA_MS }` y `leaveRequest` con `{ companyId, status: 'PENDING', submittedAt ≥ … }`: `emitirNovedad` con la misma `dedupeKey` que el gancho (`rh:HORAS_EXTRA:<id>` / `rh:PERMISO:<id>`). El `branchId` se resuelve igual que `listar_pendientes`: `dailySummary.branchId ?? user.branchId` y `leaveRequest.branchId`.
-  - `cashShift` con `{ companyId, forceClosed: true, endDate ≥ now - BARRIDO_VENTANA_MS }` → `caja:<id>:FORZADO`. La tolerancia sale de `CashArqueoService.resolveTolerance`.
-  - Encuestas: estado `barrido:encuestas` con `valor: { ultimoId }`. La primera vez se inicializa con el `max(id)` actual sin emitir nada. Después, `surveyResponse` con `{ companyId, id > ultimoId, nps ≤ dot_nps_low_score }` → `nps:resp:<id>`, y se guarda el nuevo `ultimoId` (por id, no por `createdAt`, que puede venir atrasado).
-  - Las claves deben ser idénticas a las de los ganchos de Task 2: deben vivir como funciones exportadas de `ganchos.ts` (`claveRh`, `claveCaja`, `claveEncuesta`) para no duplicarlas a mano.
-- **Stock** (`cadaMs` = `STOCK_EVERY_MS`):
-  1. `getLowStockProductsPaged(companyId, { skip: 0, take: 500 })`. Si `total > 500`, se registra en log y se trabaja con los 500.
-  2. `hoy = zonedDateKey(now, tz)`.
-  3. Por producto bajo mínimo, el estado `stock:<productId>` (`valor: { fecha }`) decide si es nuevo: no había estado, `activo` era false o `valor.fecha !== hoy`.
-  4. Los productos que salieron del mínimo pasan a `activo: false`. Se recorren los estados `stock:%` activos de la empresa que no están en la lista.
-  5. Si hay nuevos: **una** novedad `stock_critico` con `datos: { productos: [{ productoId, existencia, minimo }] (≤ STOCK_MAX_ITEMS), total: nuevos.length }`, `branchId: null` y `dedupeKey = stock:<hoy>:<sha256Hex(ids ordenados).slice(0,16)>`.
-  6. Se marcan los nuevos como `activo: true, valor: { fecha: hoy }` **solo si** la emisión no dio `'error'`.
+  - `now = await dbNow()`.
+  - Un detector corre si `now - ultima ≥ cadaMs - CADENCIA_TOLERANCIA_MS`.
+  - Recorre `empresasConConexion(now)`. Cada `(detector, empresa)` va en su propio `try/catch` con `logDot('detector_error', { detector, companyId, error: nombre })`.
+  - `startDotDetectors`: primera corrida a los `DETECTOR_PRIMERA_MS`, luego cada `DETECTOR_TICK_MS`, `unref` y sin solapar.
+- **Stock** (`STOCK_EVERY_MS`), estado por producto `stock:<productId>`:
+  1. `bajos = getLowStockProductsPaged(companyId, { skip: 0, take: 500 })`. Si `total > 500`, `logDot` y se trabaja con los 500.
+  2. `hoy = zonedDateKey(now, tz)`; `asegurarEstado(companyId, bajos.map(clave))`.
+  3. Por cada bajo, `reclamarFlanco(companyId, clave, now, { cambioAntesDe: now - STOCK_EPISODIO_MIN_MS, fecha: hoy })`:
+     - con episodio → es nuevo; `fecha: hoy` evita que el mismo producto se recuerde ese día;
+     - si da `null` y el estado sigue inactivo (por la ventana de 4 h) → `activarSinEpisodio` sin avisar.
+  4. **Recordatorio diario único** (refutador de eventos I2a). Solo fuera del silencio, por cada bajo que no fue nuevo en esta corrida, `reclamarRecordatorio(companyId, clave, hoy)`. Los productos que lo ganan se juntan en una novedad aparte, que no se mezcla con los nuevos.
+  5. **Histéresis de salida** (I2b). Para los estados activos (`listarEstados(companyId, 'stock:')`) que ya no están bajo mínimo, se consulta la existencia total (un agregado de `stock` por esos productos) y se llama `soltarFlanco` solo si `existencia > minimo + max(1, minimo * STOCK_HISTERESIS_PCT / 100)`.
+  6. Emisión, una novedad `stock_critico` por grupo (nuevos y recordatorio). `datos: { productos: [{ productoId, existencia, minimo }] (≤ STOCK_MAX_ITEMS), total, recordatorio: boolean }`, `branchId: null`. Claves:
+     - nuevos: `stock:ep:<sha256Hex(productoId.episodio ordenados).slice(0,16)>`, única porque cada episodio se reclama una sola vez;
+     - recordatorio: `stock:rec:<hoy>`.
+  7. Si la emisión da `'error'`: los nuevos se devuelven con `soltarFlanco`, que además resta 1 al episodio con `updateMany` condicionado a ese mismo episodio, y el recordatorio se anula con `fecha = null`. Así se reintenta en la siguiente corrida.
 
 - [ ] **Step 1: Escribir las pruebas que fallan**
 
-`detectores-motor.test.ts` (detectores falsos, reloj inyectado):
-- `respeta cadaMs: stock no corre dos veces en 15 min`.
+`detectores-motor.test.ts`:
+- `respeta cadaMs con 5 s de tolerancia: tick a 299,998 s → corre ocupación`.
+- `stock no corre dos veces en 15 min`.
 - `un detector que lanza no impide a los demás ni a otras empresas`.
-- `sin empresas con conexión no corre ningún detector`.
-- `startDotDetectors no solapa ciclos y stop() detiene`.
+- `sin empresas con conexión no corre nada`.
+- `startDotDetectors: primera corrida a los 60 s, no solapa y stop() detiene`.
 
-`detectores-barrido-stock.integration.test.ts` (A con grant, B sin grant):
-- `barrido crea la novedad de una horas extra PENDING sin novedad y no duplica la del gancho`.
-- `barrido ignora solicitudes ya decididas y de más de 2 h`.
-- `barrido de encuestas: la primera corrida no emite; una detractora nueva sí`.
-- `stock: dos productos bajo mínimo → una novedad con 2; segunda corrida igual → nada; un tercero → una novedad con 1`.
-- `stock: un producto que sube y vuelve a bajar el mismo día → vuelve a avisar` (estado inactivo de por medio).
-- `stock: el mismo producto bajo mínimo al día siguiente → vuelve a avisar`.
-- `emisión con error → el estado no se marca y la siguiente corrida reintenta`.
-- `B sin grant → nada`.
+`detectores-stock.integration.test.ts` (A y B **con conexión**):
+- `dos productos bajo mínimo → una novedad con 2; segunda corrida → nada`.
+- `cae, sube por encima de la banda, vuelve a caer a las 5 h → avisa otra vez (episodio 2, clave distinta)` (I1).
+- `oscila dentro de la banda (mínimo 10: 9 → 10.5 → 9) → un solo aviso` (I2b).
+- `cae, se repone y vuelve a caer en menos de 4 h → sin segundo aviso`.
+- `crónico: al día siguiente a las 00:10 (silencio) → nada; a las 07:05 → un recordatorio; a las 07:20 → nada` (I2a).
+- `dos correrDetectores concurrentes (Promise.all) → una sola novedad` (I3).
+- `emisión con error → se reintenta en la siguiente corrida`.
+- `ningún producto ni id de B aparece en las novedades de A`.
 
 - [ ] **Step 2:** `cd server && npx jest --config jest.unit.config.cjs dot-connector/detectores-motor` → FAIL.
 - [ ] **Step 3: Implementar.**
-- [ ] **Step 4:** el comando unitario → PASS; `cd server && npm run test:integration -- src/tests/integration/dot-connector/detectores-barrido-stock` → PASS; `npm run typecheck` → PASS.
-- [ ] **Step 5: Commit** — `feat(dot): motor de detectores, barrido de respaldo de los ganchos y stock crítico`
+- [ ] **Step 4:** el comando unitario → PASS; `cd server && npm run test:integration -- src/tests/integration/dot-connector/detectores-stock` → PASS; `npm run typecheck` → PASS.
+- [ ] **Step 5: Commit** — `feat(dot): motor de detectores y stock crítico con episodios, compare-and-set e histéresis`
 
 ---
 
-### Task 6: Detectores de ocupación, caída del NPS y anomalías de caja — *juicio en umbrales; consultas mecánicas*
+### Task 6: Barrido de respaldo, ocupación, caída del NPS y anomalías de caja — *juicio en umbrales; consultas mecánicas*
 
 **Files:**
-- Create: `server/src/dot-connector/novedades/detectores/ocupacion.ts`, `nps.ts`, `caja.ts`; Modify: `detectores/index.ts` (`DETECTORES`)
+- Create: `server/src/dot-connector/novedades/detectores/barrido.ts`, `ocupacion.ts`, `nps.ts`, `caja.ts`; Modify: `detectores/index.ts` (`DETECTORES`)
 - Test: `server/src/tests/unit/dot-connector/detectores-umbrales.test.ts`, `server/src/tests/integration/dot-connector/detectores-umbrales.integration.test.ts`
 
 **Interfaces:**
-- Consumes: Task 5 (`Detector`), `npsSummary` (`utils/nps.ts:11`), `CashArqueoService.getShiftDetails(shiftId, companyId)` (`amounts.expectedEndAmount`), `SettingsScopeService.getNumber(companyId, branchId, key)`, `parseZonedDateStart` y `addDaysKey`.
-- Produces: `export function tasaOcupacion(ocupadas: number, total: number): number`, con la misma fórmula que `report.service.ts:241`.
+- Consumes: Tasks 1, 2 y 5; `claveRh`/`claveCaja`/`claveEncuesta`; `npsSummary` (`utils/nps.ts:11`); `CashArqueoService.resolveTolerance`; `SettingsScopeService.getNumber(companyId, branchId, key)`; `parseZonedDateStart`/`End`; `addDaysKey`.
+- Produces: `export function tasaOcupacion(ocupadas: number, total: number): number`, con la fórmula de `report.service.ts:241`.
 
 Reglas:
-- **Ocupación** (`OCUPACION_EVERY_MS`):
-  - En horario de silencio solo se actualiza el estado.
-  - `prisma.table.groupBy({ by: ['branchId', 'status'], where: { companyId }, _count: { _all: true } })`, solo sucursales activas de la empresa.
-  - Por sucursal: `umbral = getNumber(companyId, branchId, 'dot_occupancy_high_pct')`; 0 = apagado. Estado `ocup:<branchId>`.
-  - Si `tasa ≥ umbral` y el estado no está activo: emite `ocupacion_alta { porcentaje, umbral, ocupadas, mesas }` con `dedupeKey = ocup:<branchId>:<now ISO al minuto>` y marca `activo`.
-  - Si `tasa < umbral - OCUPACION_HISTERESIS`: `activo: false`.
-- **NPS** (`NPS_EVERY_MS`). Si `dot_nps_drop_points` es 0, no corre.
-  - `hoy` local. Actual = `[hoy-6, hoy]`, anterior = `[hoy-13, hoy-7]` (límites con `parseZonedDateStart/End` en la zona de la empresa).
-  - Una consulta por periodo: `surveyResponse.findMany({ where: { companyId, createdAt: rango }, select: { nps, branchId } })`.
-  - Se agrupa por empresa (`branchId null`, clave `0`) y por sucursal.
-  - Emite `nps_en_baja { npsActual, npsAnterior, respuestasActual, respuestasAnterior, dias: 7 }` si ambos periodos tienen `≥ dot_nps_min_responses` y `npsAnterior - npsActual ≥ dot_nps_drop_points`. `dedupeKey = nps:baja:<branchId|0>:<hoy>`.
-- **Caja** (`CAJA_EVERY_MS`). Turnos abiertos: `cashShift.findMany({ where: { companyId, endDate: null }, select: { id, startDate, cashRegister: { select: { branchId } } }, take: 100 })`.
-  - **Turno prolongado.** `max = getNumber(companyId, branchId, 'dot_cash_shift_max_hours')`. Si es mayor que 0 y `now - startDate > max h`: `caja_turno_prolongado { turnoId, horasAbierto }` con `dedupeKey = caja:<id>:PROLONGADO`.
-  - **Efectivo alto.** `tope = getNumber(companyId, branchId, 'cash.forcedDropAbove')`. Si es mayor que 0 y `getShiftDetails(id, companyId).amounts.expectedEndAmount > tope`: `caja_efectivo_alto { turnoId, efectivoEsperado, tope }` con `dedupeKey = caja:<id>:EFECTIVO:<floor(efectivo / tope)>`. Avisa al cruzar 1×, 2×… el tope, no en cada corrida.
+- **Barrido** (`BARRIDO_EVERY_MS`). Primero busca las `dedupeKey` que ya existen (`findMany` por `companyId` y `dedupeKey: { in }`) y emite **solo las que faltan** (refutador de eventos M3):
+  - `overtimeRequest` PENDING con `createdAt ≥ now - BARRIDO_VENTANA_MS` → `claveRh('HORAS_EXTRA', id)`;
+  - `leaveRequest` PENDING con `submittedAt ≥ …` → `claveRh('PERMISO', id)`;
+  - `cashShift` con `forceClosed: true` y `endDate ≥ …` → `claveCaja(id, 'FORZADO')`, con la tolerancia de `resolveTolerance`;
+  - encuestas, con estado `barrido:encuestas`, cuyo `episodio` hace de `ultimoId`:
+    - la primera vez se inicializa con `max(id)` y no emite nada;
+    - después recorre en orden de id las que tienen `id > ultimoId` y `nps ≤ umbral`;
+    - avanza con `avanzarEpisodioHasta` **solo hasta la última emisión correcta** (M3).
+- **Ocupación** (`OCUPACION_EVERY_MS`). Estado `ocup:<branchId>`.
+  - `table.groupBy({ by: ['branchId','status'], where: { companyId, branch: { active: true } }, _count: { _all: true } })`.
+  - `umbral = getNumber(companyId, branchId, 'dot_occupancy_high_pct')`; 0 = apagado.
+  - Si `tasa ≥ umbral`: `reclamarFlanco`. Solo con episodio y fuera de silencio, emite `ocupacion_alta { porcentaje, umbral, ocupadas, mesas }` con clave `ocup:<branchId>:<episodio>`. En silencio, el flanco se reclama pero no se emite.
+  - Si `tasa ≤ max(0, umbral - OCUPACION_HISTERESIS)`: `soltarFlanco` (M4).
+- **NPS** (`NPS_EVERY_MS`). No corre si `dot_nps_drop_points` es 0.
+  - Actual = `[hoy-6, hoy]`, anterior = `[hoy-13, hoy-7]` locales; una consulta por periodo, agrupada por empresa (clave `0`) y por sucursal.
+  - Emite `nps_en_baja { npsActual, npsAnterior, respuestasActual, respuestasAnterior, dias: 7 }` si ambos periodos tienen `≥ dot_nps_min_responses` y la caída es `≥ dot_nps_drop_points`. Clave `nps:baja:<branchId|0>:<hoy>`.
+- **Caja** (`CAJA_EVERY_MS`). Turnos abiertos: `cashShift.findMany({ where: { companyId, endDate: null }, select: { id, startDate, startAmount, cashRegister: { select: { branchId } } }, take: 100 })`.
+  - **Prolongado.** `max = dot_cash_shift_max_hours` de la sucursal. Si `max > 0` y `now - startDate > max h`: `caja_turno_prolongado { turnoId, horasAbierto }` con `claveCaja(id, 'PROLONGADO')`.
+  - **Efectivo alto.** `tope = dot_cash_high_amount` de la sucursal; 0 = apagado y no se consulta nada (I5).
+    - Efectivo esperado **en lote**, con la misma fórmula que `closeShiftWithArqueo` (:400-409, incluye el fondo inicial): `startAmount + Σ IN − Σ OUT` con un solo `cashMovement.groupBy({ by: ['shiftId','type'], where: { shiftId: { in } }, _sum: { amount: true } })`.
+    - Si supera el tope: `caja_efectivo_alto { turnoId, efectivoEsperado, tope }` con clave `caja:<id>:EFECTIVO:<floor(efectivo / tope)>`.
 
 - [ ] **Step 1: Escribir las pruebas que fallan**
 
 `detectores-umbrales.test.ts`:
-- `tasaOcupacion(9,10)=90; (0,0)=0` (paridad con `getDashboardStats` sobre el mismo fixture de mesas).
-- `histéresis: 92 → avisa; 85 → nada; 79 → rearma; 91 → avisa`.
-- `umbral 0 → nunca`.
-- `en silencio: actualiza el estado, no emite`.
-- `nps: 80 → 60 con 10/10 respuestas y caída 15 → avisa; con 9 respuestas → no`.
-- `nps: drop 0 → no consulta`.
+- `tasaOcupacion(9,10)=90; (0,0)=0` (paridad con `getDashboardStats` sobre el mismo fixture).
+- `histéresis 90: 92 avisa, 85 nada, 80 rearma, 91 avisa`.
+- `umbral 5: rearma en 0, no se queda trabado`.
+- `en silencio: reclama el flanco y no emite; al salir del silencio no avisa hasta un nuevo episodio`.
+- `nps: 80 → 60 con 10/10 respuestas y caída 15 → avisa; con 9 → no; drop 0 → sin consulta`.
 - `caja: 15 h con máximo 14 → avisa una vez; 0 → apagado`.
-- `efectivo 31000 con tope 30000 → avisa; 45000 → nada nuevo; 61000 → avisa`.
+- `efectivo: tope 0 → sin consulta; 31000 con tope 30000 → avisa; 45000 → nada; 61000 → avisa; usa una sola groupBy`.
+- `barrido: solo emite las claves que faltan`.
+- `barrido de encuestas: un error en la 2ª de 3 → ultimoId queda en la 1ª`.
 
-`detectores-umbrales.integration.test.ts` (A y B, sucursales con zona `America/Managua`):
-- `ocupación por sucursal usa el umbral de la sucursal (override) y no mezcla mesas de B`.
-- `nps por sucursal y global con encuestas sembradas en los dos periodos`.
-- `turno abierto de ayer 08:00 → caja_turno_prolongado de A, nada de B`.
+`detectores-umbrales.integration.test.ts` (A y B **con conexión**, zona `America/Managua`):
+- `ocupación por sucursal con override y sin mezclar mesas de B`.
+- `dos correrDetectores concurrentes con ocupación al 95 % → una sola ocupacion_alta`.
+- `nps por sucursal y global`.
+- `turno abierto desde ayer 08:00 → caja_turno_prolongado de A y nada de B`.
+- `barrido: horas extra PENDING sin novedad → la crea; ya con novedad → no duplica; decidida o de más de 2 h → nada; nada de B en A`.
+- `barrido de encuestas y cierres forzados con A y B conectadas → cada uno en su empresa`.
 
 - [ ] **Step 2:** `cd server && npx jest --config jest.unit.config.cjs dot-connector/detectores-umbrales` → FAIL.
 - [ ] **Step 3: Implementar.**
 - [ ] **Step 4:** el comando unitario → PASS; `cd server && npm run test:integration -- src/tests/integration/dot-connector/detectores-umbrales` → PASS.
-- [ ] **Step 5: Commit** — `feat(dot): detectores de ocupación alta, caída del NPS y anomalías de caja`
+- [ ] **Step 5: Commit** — `feat(dot): barrido de respaldo y detectores de ocupación, caída del NPS y anomalías de caja`
 
 ---
 
-### Task 7: Tool `novedades` (cursor, visibilidad, agrupación, texto no confiable) — *juicio (aislamiento)*
+### Task 7: Tools `novedades` y `confirmar_novedades` — *juicio (aislamiento y entrega)*
 
 **Files:**
-- Create: `server/src/dot-connector/tools/novedades.ts`, `server/src/dot-connector/novedades/describir.ts`, `server/src/dot-connector/novedades/cursor.ts`
+- Create: `server/src/dot-connector/tools/novedades.ts` (las dos tools, con fábrica), `server/src/dot-connector/novedades/describir.ts`, `server/src/dot-connector/novedades/estado-actual.ts`
 - Modify:
   - `server/src/dot-connector/tools/registry.ts`: exportar `deniedBy` como `gateDenegado`, sin cambiar su lógica.
-  - `server/src/dot-connector/tools/index.ts`: `READ_TOOLS` incluye `novedades`.
-  - `server/src/dot-connector/instructions.ts`: añadir al final la frase exacta ` Para avisos usa novedades: no repite lo ya leído.`
-  - Listas de nombres de tools en `server/src/tests/integration/dot-connector/oauth-e2e.integration.test.ts:37` y `server/src/tests/unit/dot-connector/tools-salida.test.ts:41`, y los casos de `tools-permisos.test.ts` y `tools-salida.test.ts` para la tool nueva.
+  - `server/src/dot-connector/index.ts` (`createDotConnector`): `tools: deps.tools ?? [...READ_TOOLS, ...crearToolsNovedades(cfg)]`, junto a las tools de decisión de Fase 2 tal como Fase 2 las cablea.
+  - `server/src/dot-connector/instructions.ts`: añadir al final la frase exacta ` Para avisos usa novedades y, tras avisar al dueño, confirmar_novedades.` La prueba de longitud ≤512 de Fase 2 sigue vigente. Si no cabe junto con el texto de Fase 2, se acorta esta frase, nunca la de Fase 2.
+  - Las pruebas de Fase 1 o Fase 2 que todavía listen nombres de tools exactos (`oauth-e2e.integration.test.ts`, `tools-salida.test.ts`, `registry.test.ts`, `mcp-router.test.ts`, `decisiones-e2e`) pasan a `expect.arrayContaining`. Fase 2 ya fijó esa regla; aquí solo se comprueba.
+  - `tools-salida.test.ts` y `tools-permisos.test.ts`: casos para las dos tools nuevas.
 - Test: `server/src/tests/unit/dot-connector/novedades-tool.test.ts`, `server/src/tests/integration/dot-connector/novedades-aislamiento.integration.test.ts`
 
 **Interfaces:**
-- Consumes: `ReadToolDef`, `ToolCtx`, `DotToolError`, `untrustedFields`, `branchNames`/`sucursalOf`, `localDateTime` (`tools/common.ts`); `repo.ts` (Task 1); `CATALOGO` (Task 2); `isCompanyWide`. Los gates salen de un mapa `GATE_POR_TOOL` armado con `verSolicitud.gate`, `estadoCajas.gate`, `alertasInventario.gate`, `resumenNps.gate` y `ocupacion.gate`, importados de sus archivos. No se importa `tools/index.ts`, que crearía una dependencia circular.
+- Consumes:
+  - `ReadToolDef`, `ToolCtx`, `DotToolError`, `untrustedFields`, `branchNames`/`sucursalOf`, `localDateTime`;
+  - Task 1 (`pendientesDeUsuario`, `registrarEntregas`, `confirmarEntregas`, `tocarLector`, `leerLector`, `dbNow`) y `CATALOGO`;
+  - `PROPOSALS_PATH` (Fase 2) y `DotConfig.webAppUrl`;
+  - los gates de `verSolicitud`, `estadoCajas`, `alertasInventario`, `resumenNps` y `ocupacion`, importados de sus archivos (`GATE_POR_TOOL`). No se importa `tools/index.ts`, para no crear una dependencia circular.
 - Produces:
 ```ts
-export function codificarCursor(p: { visibleDesde: Date; id: number }): string;   // `v1.<ms>.<id>`
-export function decodificarCursor(s: string): { visibleDesde: Date; id: number }; // formato inválido → DotToolError('Cursor no válido')
-export async function describir(t: ToolCtx, filas: DotNovedad[]): Promise<ItemNovedad[]>;
-export const novedades: ReadToolDef<typeof shape>;
+export function crearToolsNovedades(cfg: DotConfig): ReadToolDef<any>[]; // [novedades, confirmar_novedades]
+export async function describir(t: ToolCtx, filas: DotNovedad[], cfg: DotConfig): Promise<ItemNovedad[]>;
+export async function estadoActual(t: ToolCtx, tiposVisibles: Set<TipoNovedad>, cfg: DotConfig): Promise<Record<string, unknown>>;
 ```
 
-**Contrato de `novedades`:**
+**`novedades`**
 - **Gate:** `{ tipo: 'autenticado', requiereEmpresa: true }`.
-- **Descripción (exacta):** "Devuelve los avisos nuevos del restaurante desde la última revisión: solicitudes de RH, caja, inventario, clientes inconformes, NPS y ocupación. No repite lo ya leído. Úsala en revisiones programadas y avisa al dueño solo si hay algo."
-- **Entrada:** `{ desde?: string (≤40), limite?: 1..NOVEDADES_MAX = NOVEDADES_DEFAULT }`.
+- **Descripción (exacta):** "Devuelve los avisos del restaurante que aún no confirmaste: solicitudes de RH, caja, inventario, clientes inconformes, NPS y ocupación. Leer no los marca como vistos; repite cada aviso hasta que llames confirmar_novedades con sus ids. Úsala en revisiones programadas y avisa al dueño solo si hay algo."
+- **Entrada:** `{ limite?: 1..NOVEDADES_MAX = NOVEDADES_DEFAULT }`.
 - **Algoritmo:**
-  1. Calcular el inicio:
-     - con `desde`: `decodificarCursor(desde)`;
-     - sin `desde`: `leerCursor(familyId)`, y si no hay, `{ visibleDesde: now - PRIMERA_LECTURA_MS, id: 0 }`.
-  2. `filas = leerPagina(ctx.companyId, inicio, now, limite)`.
-  3. Por fila, se oculta si pasa cualquiera de estas condiciones:
-     - `venceEn ≤ now`;
-     - `gateDenegado(GATE_POR_TOOL[CATALOGO[tipo].tool], ctx)` no es `null`;
-     - `!isCompanyWide(ctx) && fila.branchId !== null && fila.branchId !== ctx.branchId`.
+  1. `now = dbNow()`.
+  2. Tipos visibles = los de `CATALOGO` cuyo `gateDenegado(GATE_POR_TOOL[tool], ctx)` es `null`.
+  3. `pendientesDeUsuario(companyId, userId, now, limite, visibles)`. Lo oculto por permiso no se entrega ni se cierra: vuelve si se recupera el permiso antes de `venceEn` (tenant I-5).
+  4. Agrupar por tipo, y por sucursal dentro del tipo:
+     - las `agrupada: true` van siempre a `agrupadas`;
+     - del resto, las primeras `dot_alerts_max_per_type` de cada tipo van a `novedades` y las demás a `agrupadas`;
+     - formato: `agrupadas: [{ tipo, titulo, cantidad, ids (≤ AGRUPADAS_MAX_IDS), porSucursal: [{ sucursal, cantidad }], productosTotal? }]`.
+  5. `describir` resuelve con consultas por lote filtradas por `companyId`:
+     - RH: `textoNoConfiable { empleado }` + `puesto` + `siguePendiente` + `enlace = new URL(PROPOSALS_PATH, cfg.webAppUrl).href` + `nota: 'Decídela en MiaPitza › Asistente IA › Propuestas o en RH.'`;
+     - caja: `{ cajero }` + `caja`;
+     - stock: `productos[]` con `untrustedFields`;
+     - inconforme: sin texto.
 
-     El gate se evalúa una vez por tipo y por llamada.
-  4. `fin` = posición de la última fila **leída** (visible u oculta), o `inicio` si no hubo filas.
-  5. Agrupar las visibles por tipo, en orden de `(visibleDesde, id)`. Las filas con `agrupada: true` (tope por hora, Task 2) van siempre a `agrupadas`. De las demás, las primeras `dot_alerts_max_per_type` de cada tipo van a `novedades` y el resto a `agrupadas`. Formato: `agrupadas: [{ tipo, titulo, cantidad, ids (≤ AGRUPADAS_MAX_IDS) }]`.
-  6. `describir` resuelve, con consultas por lote filtradas por `companyId`:
-     - RH: `{ empleado }` + `siguePendiente: status === 'PENDING'` + `puesto`;
-     - caja: `{ cajero }` + `caja` (nombre de la caja, catálogo);
-     - stock: `{ productos: string[] }` como `untrustedFields` por producto;
-     - inconforme: sin texto (ni comentario ni mesero).
+     Una entidad que ya no existe sale con `null`. Un `branchId` ajeno o borrado sale como `sucursal: null`. No hay filtro por sucursal del usuario: solo un ADMIN company-wide es elegible.
+  6. Si `leerLector(userId)` no existe o `leidoEn < now - ESTADO_ACTUAL_MS`: añadir `estadoActual` con `{ pendientesRh: { horasExtra, permisos, enlace } (si ve RH), turnosAbiertos, turnosFueraDeToleranciaHoy (si ve caja), productosBajoMinimo (si ve inventario) }`.
+  7. **Al final**, si `Date.now() - inicio ≤ TOOL_BUDGET_MS - 500`: `registrarEntregas` de **todos los ids devueltos** (detallados y agrupados) y `tocarLector(userId, 'leidoEn')`. Si se pasó del presupuesto, no se registra nada y el dot vuelve a recibir lo mismo.
+- **Salida:** `{ novedades: ItemNovedad[], agrupadas, hayMas, estadoActual? }`.
+  - `ItemNovedad = { id, tipo, titulo, urgente, visibleEn: localDateTime(visibleDesde), ocurrioEn: localDateTime(creadoEn) (M1), entregas, sucursal, datos, textoNoConfiable?, enlace?, siguePendiente? }`.
+  - `resumen`: "Sin novedades." o "N novedades: <conteo por título>." Si `hayMas`, se añade ", hay más; confirma estas y vuelve a llamar".
+- Las urgentes van primero en la página (M2).
 
-     Una entidad que ya no existe sale con nombres `null` (y `siguePendiente: false`).
-  7. **Al final**, después de `describir`: `guardarCursor(familyId, companyId, fin, now)`. Se guarda también sin filas, porque es el latido. **No** se guarda si `Date.now() - inicioDeLaLlamada > TOOL_BUDGET_MS - 500`, porque el wrapper ya respondió "tardó demasiado" y el dot no recibió nada. Entrega a lo sumo una vez: si la respuesta se pierde después de guardar, el dot puede releer con el `cursor` anterior.
-- **Salida:** `{ novedades: ItemNovedad[], agrupadas, cursor: codificarCursor(fin), hayMas: filas.length === limite }`.
-  - `ItemNovedad = { id, tipo, titulo, urgente, en: localDateTime(visibleDesde, tz), sucursal: {id,nombre}|null, datos, textoNoConfiable? }`.
-  - `datos` se copia de la fila; son solo números.
-  - `resumen`: "Sin novedades." o "N novedades: <conteo por título>." Más ", hay más; vuelve a llamar con el cursor" si `hayMas`.
+**`confirmar_novedades`**
+- **Gate:** `{ tipo: 'autenticado', requiereEmpresa: true }`.
+- **Descripción (exacta):** "Marca como vistos los avisos que ya le diste al dueño, por id (los que devolvió novedades). Llámala solo después de avisarle; si no le avisaste, no la llames."
+- **Entrada:** `{ ids: number[] (1..100, enteros positivos ≤ MAX_ID) }`.
+- `confirmarEntregas(companyId, userId, ids, dbNow())` + `tocarLector(userId, 'confirmadoEn')`. Salida `{ confirmadas, ignoradas }`. `resumen`: "Confirmadas N." Si `ignoradas > 0`, se añade " Se ignoraron M ids que no te entregué o ya estaban cerrados."
 
 - [ ] **Step 1: Escribir las pruebas que fallan**
 
 `novedades-tool.test.ts` (arnés `tools-harness.ts`; repo y Prisma simulados):
-- `cursor ida y vuelta; 'abc', 'v1.x.1' y 'v2.1.1' → 'Cursor no válido'`.
-- `sin desde y sin cursor guardado → lee desde now - 24 h`.
-- `sin desde usa el cursor guardado; con desde usa el dado`.
-- `avanza el cursor también sin filas (latido)`.
-- `describir lento (más de 7,5 s con timers falsos) → no guarda el cursor`.
-- `describir lanza → no guarda el cursor`.
-- `una fila con agrupada:true va a agrupadas aunque haya cupo en la página`.
-- `avanza sobre las filas ocultas`.
-- `CAJERO sin hr.workforce.read no ve solicitud_rh_nueva pero sí stock_critico`.
-- `ctx no company-wide no ve las novedades de otra sucursal`.
-- `vencida no sale`.
-- `5 cliente_inconforme con tope 3 → 3 detalladas + agrupadas { cantidad: 2, ids }`.
-- `nombres con INJ salen solo en textoNoConfiable y sin URLs`.
-- `no expone claves prohibidas` (con `CLAVES_PROHIBIDAS` del arnés).
-- `MCP_INSTRUCTIONS.length ≤ 512`.
+- `leer no cierra: dos lecturas devuelven lo mismo y entregas sube a 2`.
+- `confirmar los ids devueltos → la siguiente lectura no los trae`.
+- `confirmar ids no entregados o de otra empresa → ignorados`.
+- `describir lento (más de 7,5 s con timers falsos) → no registra entregas`.
+- `urgentes primero aunque sean más recientes`.
+- `5 cliente_inconforme de 2 sucursales con tope 3 → 3 detalladas + agrupadas con porSucursal`.
+- `fila agrupada:true → siempre en agrupadas`.
+- `RH lleva enlace https://web.test/configuracion/asistente-ia/propuestas`.
+- `primera lectura → estadoActual; segunda → sin estadoActual`.
+- `nombres con INJ solo en textoNoConfiable y sin URLs`; `no expone claves prohibidas`.
+- `visibleEn y ocurrioEn distintos para una retenida`.
 
-`novedades-aislamiento.integration.test.ts` (A y B con novedades sembradas de todos los tipos; los nombres de A llevan `EMPRESA_A_VISIBLE` y los de B, `EMPRESA_B_SECRETO`; token de A por el cliente MCP de `mcp-client.ts`):
-- `control positivo: novedades trae las de A con EMPRESA_A_VISIBLE`.
-- `aislamiento: nunca EMPRESA_B_SECRETO ni ids de B, ni con desde = cursor de una fila de B`.
-- `segunda llamada sin desde → Sin novedades`.
-- `retenida antes de una urgente sale en la lectura de las 07:05`: stock con `visibleDesde` a las 07:00 e id menor, caja a las 23:45 con id mayor; lecturas a las 23:50 y a las 07:05 (reloj inyectado).
-- `dos familias (reconexión) tienen cursores independientes`.
-- `cada llamada deja un AuditLog DOT_TOOL_READ con tool 'novedades'`.
+`novedades-aislamiento.integration.test.ts` (A y B **con conexión**; ADMIN U1 y U2 en A; novedades sembradas de todos los tipos; nombres `EMPRESA_A_VISIBLE` y `EMPRESA_B_SECRETO`; un `branchId` de B guardado a propósito en una novedad de A; llamadas por el cliente MCP de `mcp-client.ts`, a través del registro real):
+- `control positivo: novedades de U1 trae lo de A`.
+- `aislamiento: nunca EMPRESA_B_SECRETO ni ids de B; la novedad con branchId de B sale con sucursal null`.
+- `confirmar_novedades con ids de B → ignoradas, y las filas de B siguen sin cerrar para el ADMIN de B`.
+- `leer sin confirmar → la siguiente lectura lo repite; confirmado → no` (Review Focus 1).
+- `U1 confirma; U2 sigue viéndolas`.
+- `normal sin confirmar → a la 4ª lectura ya no sale (AGOTADA); urgente sigue`.
+- `reconexión del mismo usuario (familia nueva) → conserva sus confirmaciones`.
+- `ADMIN al que se le quita hr.workforce.read por RolePermission → no recibe solicitud_rh_nueva; se le devuelve → vuelve a recibirla mientras no venza` (Review Focus 5).
+- `fila insertada con creadoEn y visibleDesde 8 s antes de la última lectura → sale en la siguiente` (C2).
+- `cada llamada deja AuditLog DOT_TOOL_READ con la tool`.
 
 - [ ] **Step 2:** `cd server && npx jest --config jest.unit.config.cjs dot-connector/novedades-tool` → FAIL.
 - [ ] **Step 3: Implementar.**
-- [ ] **Step 4:** `cd server && npx jest --config jest.unit.config.cjs dot-connector` (suite completa del conector, incluidas `tools-salida` y `tools-permisos` con la tool nueva) → PASS; `cd server && npm run test:integration -- src/tests/integration/dot-connector/novedades-aislamiento` → PASS; `npm run typecheck` → PASS.
-- [ ] **Step 5: Commit** — `feat(dot): tool novedades con cursor por familia, permisos por tipo y agrupación`
+- [ ] **Step 4:** `cd server && npx jest --config jest.unit.config.cjs dot-connector` → PASS; `cd server && npm run test:integration -- src/tests/integration/dot-connector/novedades-aislamiento` → PASS; `npm run typecheck` → PASS.
+- [ ] **Step 5: Commit** — `feat(dot): tools novedades y confirmar_novedades con entrega por usuario, permisos por tipo y agrupación`
 
 ---
 
@@ -541,36 +616,34 @@ export const novedades: ReadToolDef<typeof shape>;
 
 **Files:**
 - Modify: `server/src/dot-connector/maintenance.ts`:
-  - `runDotMaintenance` también llama `purgarNovedades(now)` y devuelve `novedadesPurgadas`.
-  - `logDotAlerts` registra `logDot('dot_alerta', { tipo: 'CANAL_CAIDO', companyId })` una vez por cada transición a caído, con el estado `canal_caido` de `DotDetectorEstado`.
-- Modify: `server/src/dot-connector/web-routes.ts`:
-  - `TipoAviso` añade `'CANAL_CAIDO'`.
-  - `/status` añade `conexion.ultimaRevisionNovedades` (`ultimaLecturaDeEmpresa`) y el aviso.
-- Modify: `client/src/services/dotConnector.ts` (`DotTipoAviso` y `ultimaRevisionNovedades: string | null`), `client/src/pages/settings/AsistenteIA.tsx` (fila "Última revisión de novedades" y enlace "Configurar avisos" a `/settings`)
-- Test: `server/src/tests/unit/dot-connector/web-routes.test.ts` (casos nuevos), `server/src/tests/integration/dot-connector/maintenance.integration.test.ts` (casos nuevos), `client/src/pages/settings/AsistenteIA.test.tsx` (casos nuevos)
+  - `runDotMaintenance` añade `novedadesPurgadas` a la forma de Fase 2 (`{ purgados, clientesBorrados, vencidas, canceladas, reconciliadas, propuestasPurgadas, novedadesPurgadas }`).
+  - `logDotAlerts` registra `logDot('dot_alerta', { tipo: 'CANAL_CAIDO', companyId })` una vez por transición, con `reclamarFlanco` y `soltarFlanco` sobre la clave `canal_caido`.
+- Modify: `server/src/dot-connector/web-routes.ts`: `TipoAviso` + `'CANAL_CAIDO'`; `/status` añade `conexion.ultimaRevisionNovedades` (`ultimaLecturaDeUsuario(activa.userId)`) y el aviso, en el orden de Fase 2.
+- Modify: `client/src/services/dotConnector.ts` (`DotTipoAviso` + `'CANAL_CAIDO'`, `ultimaRevisionNovedades: string | null`), `client/src/pages/settings/AsistenteIA.tsx` (fila "Última revisión de novedades" y enlace "Configurar avisos" a `/settings`)
+- Test: casos nuevos en `server/src/tests/unit/dot-connector/web-routes.test.ts`, `server/src/tests/integration/dot-connector/maintenance.integration.test.ts` y `client/src/pages/settings/AsistenteIA.test.tsx`
 
 **Interfaces:**
-- Consumes: `ultimaLecturaDeEmpresa`, `purgarNovedades`, `leerEstado`/`guardarEstado` (Task 1).
 - Produces: `export const MENSAJE_CANAL_CAIDO = 'El asistente IA no ha revisado novedades en 24 horas. Revisa en ChatGPT la tarea programada del dot.'`
 
-Regla del aviso `CANAL_CAIDO`. Lo ven ADMIN y SUPERADMIN. Sale si se cumplen las tres condiciones:
-- hay conexión activa;
+Regla del aviso (ADMIN/SUPERADMIN). Sale si se cumplen las tres condiciones:
+- hay una conexión utilizable;
 - `now - activa.createdAt > CANAL_CAIDO_MS`;
-- `ultimaLecturaDeEmpresa` es `null` o está a más de `CANAL_CAIDO_MS` de `now`.
+- la última lectura del usuario de esa conexión es `null` o tiene más de `CANAL_CAIDO_MS`.
 
-`en` = la última lectura o `activa.createdAt`. Va después de `REVOCADO_POR_SEGURIDAD` y antes de `CONECTADO`.
+`en` = esa lectura o `activa.createdAt`. Orden: `REVOCADO_POR_SEGURIDAD` > `CONEXION_VENCIDA` > `CANAL_CAIDO` > `CONECTADO`.
 
 - [ ] **Step 1: Escribir las pruebas que fallan**
 - `web-routes.test.ts`:
   - `conexión de 25 h sin lecturas → CANAL_CAIDO`;
   - `lectura hace 2 h → sin aviso`;
-  - `conexión de 3 h sin lecturas → sin aviso`;
-  - `ultimaRevisionNovedades en conexion`.
-- `maintenance.integration.test.ts`:
-  - `purga novedades de 31 días y conserva las de 29`;
-  - `CANAL_CAIDO se registra una vez por transición y se rearma tras una lectura`.
+  - `conexión de 3 h → sin aviso`;
+  - `orden con CONEXION_VENCIDA y CONECTADO`;
+  - `ultimaRevisionNovedades presente`.
+- `maintenance.integration.test.ts` (`toMatchObject`):
+  - `purga novedades de 31 días con sus entregas y conserva las de 29`;
+  - `CANAL_CAIDO una vez por transición y se rearma tras una lectura`.
 - `AsistenteIA.test.tsx`:
-  - `muestra Última revisión de novedades o 'Sin revisiones todavía'`;
+  - `Última revisión de novedades o 'Sin revisiones todavía'`;
   - `enlace Configurar avisos a /settings`.
 - [ ] **Step 2:** `cd server && npx jest --config jest.unit.config.cjs dot-connector/web-routes` y `cd client && npx vitest run src/pages/settings/AsistenteIA.test.tsx` → FAIL.
 - [ ] **Step 3: Implementar.**
@@ -579,7 +652,7 @@ Regla del aviso `CANAL_CAIDO`. Lo ven ADMIN y SUPERADMIN. Sale si se cumplen las
 
 ---
 
-### Task 9: Extremo a extremo e inercia con el flag apagado — *verificación*
+### Task 9: Extremo a extremo, inercia y checklist de encendido — *verificación*
 
 **Files:**
 - Create: `server/src/tests/integration/dot-connector/novedades-e2e.integration.test.ts`
@@ -587,38 +660,64 @@ Regla del aviso `CANAL_CAIDO`. Lo ven ADMIN y SUPERADMIN. Sale si se cumplen las
 
 - [ ] **Step 1: Escribir las pruebas.**
 
-`novedades-e2e.integration.test.ts` (app real, `DOT_CONNECTOR_ENABLED='true'`; flujo de conexión con los helpers de `oauth-e2e`):
+`novedades-e2e.integration.test.ts` (app real, flag encendido, helpers de `oauth-e2e`):
 1. Conectar A.
-2. Crear horas extra por el servicio y forzar un cierre de caja.
-3. `correrDetectores(now)` con stock bajo mínimo sembrado.
-4. `tools/call novedades` → 3 ítems (RH, caja, stock), `siguePendiente: true`.
-5. Segunda llamada → "Sin novedades".
-6. Revocar → `/mcp` da 401. Reconectar → la nueva familia lee desde 24 h atrás y vuelve a ver las 3 (la reconexión es explícita del dueño).
+2. Crear horas extra, forzar un cierre de caja y `correrDetectores()` con stock bajo mínimo; `esperarNovedadesPendientes()`.
+3. `novedades` → 3 ítems (RH con `enlace`, caja y stock) y `estadoActual`.
+4. Otra vez → los mismos 3, sin `estadoActual`.
+5. `confirmar_novedades` con esos ids → la siguiente da "Sin novedades.".
+6. Revocar y reconectar al mismo usuario → sigue "Sin novedades." (las confirmaciones son por usuario).
 
 `app-mount.test.ts`:
-- `apagado: cargar app y llamar los tres ganchos no carga emit ni los detectores`. Con `jest.isolateModules`: `require('../../../app')`, se llama `dotNovedades.*`, y `Object.keys(require.cache)` no contiene `dot-connector/novedades/emit` ni `dot-connector/novedades/detectores`.
-- [ ] **Step 2:** `cd server && npm run test:integration -- src/tests/integration/dot-connector/novedades-e2e` → FAIL hasta cablear lo que falte; corregir solo cableado, no reglas.
-- [ ] **Step 3:** el mismo comando + `cd server && npx jest --config jest.unit.config.cjs` (suite completa) + `npm run test:integration -- src/tests/integration/dot-connector` → PASS.
-- [ ] **Step 4: MCP Inspector (manual)**, con el mismo procedimiento de Fase 1 Task 10 Step 4. Solo contra una BD cuyo nombre termine en `_test`.
-  1. Pulsar Conectar.
-  2. Crear una horas extra desde la web.
-  3. Llamar `novedades` dos veces. La primera trae la solicitud; la segunda dice "Sin novedades".
-
-  Anotarlo en la descripción del PR.
-- [ ] **Step 5: Commit** — `test(dot): novedades de extremo a extremo e inercia con el conector apagado`
+- `apagado: cargar app y llamar los tres ganchos no carga emit ni los detectores` (`require.cache` sin `dot-connector/novedades/emit` ni `…/detectores`).
+- [ ] **Step 2:** `cd server && npm run test:integration -- src/tests/integration/dot-connector/novedades-e2e` → FAIL hasta cablear; corregir solo cableado.
+- [ ] **Step 3:** ese comando + `cd server && npx jest --config jest.unit.config.cjs` + `npm run test:integration -- src/tests/integration/dot-connector` → PASS.
+- [ ] **Step 4: MCP Inspector (manual).** Mismo procedimiento que Fase 1 Task 10 Step 4, solo con una BD `_test`. Probar `novedades` dos veces (repite), `confirmar_novedades` y una tercera lectura (vacía). Anotarlo en el PR.
+- [ ] **Step 5: Checklist previo a encender el flag** (refutador de eventos I7; va en la descripción del PR y lo ejecuta la Fase 4 con ChatGPT real):
+  1. Una tarea programada del dot puede llamar `novedades` del conector personal.
+  2. La frecuencia mínima real de las tareas programadas. Anotarla y fijar `dot_occupancy_alert_expiry_minutes` ≥ 2 × frecuencia.
+  3. La notificación llega al celular solo cuando la tarea tiene contenido.
+  4. `confirmar_novedades` (`readOnlyHint: true`) no pide aprobación dentro de la tarea programada. Si la pide, se reabre la decisión 15.
+  5. El modelo llama `confirmar_novedades` después de avisar y no antes (limitación aceptada de la decisión 5).
+- [ ] **Step 6: Commit** — `test(dot): novedades de extremo a extremo, inercia con el conector apagado y checklist de encendido`
 
 ---
 
 ## Configuración del dot para el dueño (Fase 4, §5.8)
 
-- "Cada 15 minutos llama `novedades` de MiaPitza; avísame solo si trae algo, y nunca repitas un aviso."
+- "Cada 15 minutos (o la frecuencia mínima que permita ChatGPT) llama `novedades` de MiaPitza. Si trae algo, avísame con un mensaje corto y **después** llama `confirmar_novedades` con los ids que me avisaste. Si no trae nada, no me escribas."
+- "Si te pregunto en el chat qué hay de nuevo, usa `novedades`, pero no confirmes nada a menos que yo lo diga."
 - "Cada noche a las 23:00 dame el resumen de ventas de hoy (`resumen_ventas`, periodo hoy) por sucursal."
 - "Nunca propongas una decisión sin mostrarme antes el detalle con `ver_solicitud`" (Fase 2).
 
+## Resolución de hallazgos
+
+| Hallazgo | Resolución |
+|---|---|
+| Eventos C1 (la lectura consume) | Decisión 5; Task 1 (`DotNovedadEntrega`, `pendientesDeUsuario`, `confirmarEntregas`); Task 7 (dos tools, pruebas de repetición, por usuario, agotada); guía del dueño |
+| Eventos C2 (reloj frente al commit) | Decisión 6; Task 1 `dbNow`; Task 7, prueba "8 s antes de la última lectura" |
+| Eventos I1 (clave de stock sin episodio) | Decisión 10; Task 5 (claves `stock:ep:` y `stock:rec:`, prueba de episodio 2) |
+| Eventos I2 (madrugada y oscilación) | Task 5 pasos 4 y 5 (recordatorio único fuera de silencio, banda +10 %, mínimo de 4 h) |
+| Eventos I3 (réplicas) | Task 1 `reclamarFlanco`; Tasks 5 y 6, claves por episodio y pruebas concurrentes |
+| Eventos I4 y tenant I-2 (ganchos esperados) | Decisión 3 (ruling Q5 revertida); Task 2 fachada con `setImmediate`; Tasks 3 y 4, pruebas de "bandeja lenta"; índice `(companyId, tipo, branchId, creadoEn)` |
+| Eventos I5 (efectivo alto encendido y urgente) | Decisión 9 (ruling Q1 enmendada); Task 1 `dot_cash_high_amount` = 0; catálogo no urgente; Task 6, cálculo en lote con fondo inicial |
+| Eventos I6 (la agrupación esconde la sucursal) | Decisión 8; tope por `(empresa, tipo, sucursal)` en Task 2; `porSucursal` y `productosTotal` en Task 7 |
+| Eventos I7 (supuesto de sondeo y estado inicial) | Decisión 12 (`estadoActual`); vigencias como settings (Task 1); checklist en Task 9 Step 5 |
+| Eventos M1 | Task 7 `ocurrioEn` |
+| Eventos M2 | Task 1 orden con urgentes primero; Task 7 |
+| Eventos M3 | Task 6 barrido (solo claves faltantes; `ultimoId` hasta la última correcta) |
+| Eventos M4 | Task 6, rearme en `≤ max(0, umbral−10)` |
+| Eventos M5 | Global Constraints (tolerancia de 5 s, primera corrida a los 60 s documentada); prueba en Task 5 |
+| Eventos M6 | Decisión 14 (riesgo aceptado); purga por lotes en Task 1 |
+| Tenant I-3 (contrato de error del gancho y P2002 de encuestas) | Task 3 (gancho fuera del `try`, `llamarSinFallo`, firma sin `branchId`); Task 4 (misma instancia de error) |
+| Tenant I-4 (convivencia con Fase 2) | Global Constraints (migración `20261211000000`, sección de Fase 2, `arrayContaining`, `toMatchObject`, orden de avisos); Task 7 (listas de tools, instrucciones); Task 8 (forma de `runDotMaintenance`) |
+| Tenant I-5 (pruebas inalcanzables, dos empresas) | Task 7 sin pruebas de CAJERO ni filtro de sucursal (código quitado); ADMIN sin permiso por `RolePermission`; `branchId` ajeno → `null`; Tasks 1, 3, 4, 5 y 6 con A y B conectadas |
+| Tenant M-3 (`familyExpiresAt`) | Decisión 4; Task 1 `empresasConConexion`; Task 2 prueba "familyExpiresAt pasado" |
+| Tenant M-8 | Decisión 16 (fuera de alcance) |
+| Tenant M-9 | Decisión 11; nota y enlace de RH en Task 7 |
+| Ruling "avisos de RH a la lista en la app" | Decisión 11; Task 7 `enlace` con `PROPOSALS_PATH` |
+
 ## Open questions for the controller
 
-1. **Qué son las "anomalías del cajón de caja".** En el código no existe un evento de apertura de cajón. Recomendación: en esta fase, `caja_efectivo_alto` (usa el `cash.forcedDropAbove` que ya existe) y `caja_turno_prolongado`. Si el dueño quería otra cosa (retiros grandes, aperturas sin venta), se añade como detector aparte después.
-2. **Pérdida del aviso de cierre rechazado a un cajero si el proceso cae entre el 403 y el gancho.** No deja rastro en BD y el barrido no puede recuperarlo. Recomendación: aceptarlo; todo lo demás tiene barrido de respaldo.
-3. **Sección de settings `asistente-ia` y orden de migraciones compartidos con Fase 2.** Recomendación: la fase que se fusione primero crea la sección y la otra solo añade claves. Esta migración es `20261210000000_dot_novedades`; si choca de nombre con la de Fase 2, se renombra la que se fusione segunda, siempre con un timestamp posterior a `20261209000000_dot_connector_oauth`.
-4. **Generar solo con conexión activa** (desviación 4): las novedades anteriores a conectar no existen. Recomendación: mantenerlo; `listar_pendientes` y las demás tools cubren el estado actual al conectar.
-5. **Ganchos en el camino de la petición.** Añaden 2-4 consultas por operación (grant, settings, insert) solo con el flag encendido. Recomendación: aceptarlo y no usar fire-and-forget, para que las pruebas sean deterministas y no queden promesas sueltas.
+1. **`confirmar_novedades` con `readOnlyHint: true`** (decisión 15). Solo marca la lectura del propio usuario, pero no es estrictamente de solo lectura. **Recomendación:** mantenerlo, porque si se anota como acción una tarea programada podría pedir aprobación y romper el flujo. Se verifica en el punto 4 del checklist; si ChatGPT no pide nada con `readOnlyHint: false`, se cambia a `false`.
+2. **Topes de reentrega como constantes** (12 urgentes, 3 normales), no como settings. **Recomendación:** dejarlos fijos hasta la semana de observación de Fase 4 y convertirlos en settings solo si el dueño los quiere ajustar.
