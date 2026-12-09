@@ -23,6 +23,11 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -35,6 +40,16 @@ public class BluetoothPrinterPlugin extends Plugin {
     private static final UUID SPP = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB");
     private static final int CHUNK = 512;
     private static final long TIMEOUT_MS = 10000;
+    private static final ExecutorService SEND_QUEUE = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "bt-printer-send");
+        t.setDaemon(true);
+        return t;
+    });
+    private static final ScheduledExecutorService WATCHDOG = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "bt-printer-watchdog");
+        t.setDaemon(true);
+        return t;
+    });
 
     private boolean hasPermission() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true;
@@ -148,16 +163,33 @@ public class BluetoothPrinterPlugin extends Plugin {
             return;
         }
 
-        // Exactly one of worker / watchdog settles the call.
+        // Exactly one of worker / watchdog settles the call. Sends run one at a time on a single thread.
         final AtomicBoolean settled = new AtomicBoolean(false);
         final AtomicReference<BluetoothSocket> socketRef = new AtomicReference<>();
 
-        final Thread worker = new Thread(() -> {
+        SEND_QUEUE.execute(() -> {
+            // The timeout starts when this job actually begins, not while it waits in the queue.
+            final ScheduledFuture<?> watchdog = WATCHDOG.schedule(() -> {
+                if (settled.compareAndSet(false, true)) {
+                    BluetoothSocket s = socketRef.get();
+                    if (s != null) {
+                        try {
+                            s.close();
+                        } catch (Exception ignored) {
+                        }
+                    }
+                    call.reject("Impresora apagada o fuera de alcance", "IO");
+                }
+            }, TIMEOUT_MS, TimeUnit.MILLISECONDS);
+
             BluetoothSocket socket = null;
-            String code = null;
-            String msg = null;
             try {
-                a.cancelDiscovery();
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                    try {
+                        a.cancelDiscovery();
+                    } catch (Exception ignored) {
+                    }
+                }
                 socket = device.createRfcommSocketToServiceRecord(SPP);
                 socketRef.set(socket);
                 socket.connect();
@@ -166,52 +198,23 @@ public class BluetoothPrinterPlugin extends Plugin {
                     out.write(data, off, Math.min(CHUNK, data.length - off));
                 }
                 out.flush();
-                Thread.sleep(300);
+                if (settled.compareAndSet(false, true)) call.resolve();
+                Thread.sleep(300); // let the printer drain before closing
             } catch (SecurityException e) {
-                code = "PERMISSION";
-                msg = "Sin permiso de Bluetooth";
+                if (settled.compareAndSet(false, true)) call.reject("Sin permiso de Bluetooth", "PERMISSION");
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                code = "IO";
-                msg = "Impresion interrumpida";
-            } catch (IOException e) {
-                code = "IO";
-                msg = "Impresora apagada o fuera de alcance";
+            } catch (Exception e) {
+                if (settled.compareAndSet(false, true)) call.reject("Impresora apagada o fuera de alcance", "IO");
             } finally {
+                watchdog.cancel(false);
                 if (socket != null) {
                     try {
                         socket.close();
-                    } catch (IOException ignored) {
+                    } catch (Exception ignored) {
                     }
                 }
             }
-            if (settled.compareAndSet(false, true)) {
-                if (code == null) call.resolve();
-                else call.reject(msg, code);
-            }
-        }, "bt-printer-send");
-        worker.setDaemon(true);
-
-        Thread watchdog = new Thread(() -> {
-            try {
-                worker.join(TIMEOUT_MS);
-            } catch (InterruptedException ignored) {
-            }
-            if (worker.isAlive() && settled.compareAndSet(false, true)) {
-                BluetoothSocket s = socketRef.get();
-                if (s != null) {
-                    try {
-                        s.close();
-                    } catch (IOException ignored) {
-                    }
-                }
-                worker.interrupt();
-                call.reject("Impresora apagada o fuera de alcance", "IO");
-            }
-        }, "bt-printer-watchdog");
-        watchdog.setDaemon(true);
-
-        worker.start();
-        watchdog.start();
+        });
     }
 }
