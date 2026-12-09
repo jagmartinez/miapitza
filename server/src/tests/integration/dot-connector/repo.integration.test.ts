@@ -218,12 +218,14 @@ describe('dot-connector repo (BD real)', () => {
         await rotateRefresh(recent.refreshHash, at(80_000), { tokens: pair(at(80_000)), graceEnc: 'v1.reciente' });
         const expiredRequestCode = await codeFor(s);
 
-        const purged = await purgeExpired(at(100_000), 60_000);
+        await purgeExpired(at(100_000), 60_000);
 
         expect((await findToken(old.refreshHash))?.graceEnc).toBeNull();
         expect((await findToken(recent.refreshHash))?.graceEnc).toBe('v1.reciente');
+        // Un código vencido sigue 1 h más (detección de reúso sin depender del temporizador).
+        expect(await prisma.oAuthAuthorizationCode.findUnique({ where: { codeHash: expiredRequestCode.codeHash } })).not.toBeNull();
+        expect(await purgeExpired(at(60_000 + 3_600_000 + 1), 60_000)).toBeGreaterThanOrEqual(1);
         expect(await prisma.oAuthAuthorizationCode.findUnique({ where: { codeHash: expiredRequestCode.codeHash } })).toBeNull();
-        expect(purged).toBeGreaterThanOrEqual(1);
     });
 
     it('revokeGrantsOfCompany no toca otras empresas', async () => {

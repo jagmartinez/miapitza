@@ -492,6 +492,23 @@ describe('2FA y conexiÃ³n activa: el reemplazo se confirma antes de gastar el cÃ
     });
 });
 
+describe('Cancelar en la app real', () => {
+    it('POST /authorize/cancel salta CORS/CSRF globales: 302 con access_denied, state e iss', async () => {
+        const reg = await registerClient(app);
+        expect(reg.status).toBe(201);
+        clientIds.push(reg.body.client_id);
+        const a = await openAuthorize(app, reg.body.client_id);
+        const res = await request(app).post('/authorize/cancel').type('form').set('Origin', BASE).send(a.form);
+        expect(res.status).toBe(302);
+        const loc = new URL(res.headers.location);
+        expect(`${loc.origin}${loc.pathname}`).toBe(REDIRECT);
+        expect(loc.searchParams.get('error')).toBe('access_denied');
+        expect(loc.searchParams.get('state')).toBe('st-e2e');
+        expect(loc.searchParams.get('iss')).toBe(`${BASE}/`);
+        expect((await findRequest(a.form.req))?.usedAt).not.toBeNull();
+    });
+});
+
 describe('/revoke: interruptor de emergencia completo', () => {
     let clientId = '';
 

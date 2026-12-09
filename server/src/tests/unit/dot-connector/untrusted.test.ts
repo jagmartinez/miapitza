@@ -121,6 +121,7 @@ describe('isDotConnectorPath', () => {
         '/mcp/',
         '/authorize',
         '/authorize/consent',
+        '/authorize/cancel',
         '/token',
         '/register',
         '/revoke',
