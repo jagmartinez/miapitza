@@ -180,7 +180,8 @@ export default function Menu() {
   const [onlyMissingRecipe, setOnlyMissingRecipe] = useState(false);
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [branches, setBranches] = useState<Branch[]>([]);
-  const [selectedBranch, setSelectedBranch] = useState<string>('all');
+  /** Con sucursal activa, el filtro arranca en esa sucursal (sus platos + los globales); se puede cambiar. */
+  const [selectedBranch, setSelectedBranch] = useState<string>(() => (user?.branchId ? String(user.branchId) : 'all'));
   const [brands, setBrands] = useState<MenuBrand[]>([]);
   const [selectedBrand, setSelectedBrand] = useState<string>('all');
   // Inactive dishes (e.g. imported without price) must stay reachable so they

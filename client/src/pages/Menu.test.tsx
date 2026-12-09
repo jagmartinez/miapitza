@@ -6,11 +6,12 @@ import Menu from './Menu';
 
 const mocks = vi.hoisted(() => ({
   role: 'ADMIN',
+  branchId: null as number | null,
   getAll: vi.fn(),
   engineering: vi.fn(),
 }));
 
-vi.mock('../hooks/useAuth', () => ({ useAuth: () => ({ user: { id: 1, role: mocks.role, roles: [mocks.role] } }) }));
+vi.mock('../hooks/useAuth', () => ({ useAuth: () => ({ user: { id: 1, role: mocks.role, roles: [mocks.role], branchId: mocks.branchId } }) }));
 vi.mock('../context/ConfirmContext', () => ({ useConfirmDialog: () => ({ confirm: vi.fn() }) }));
 vi.mock('../context/ToastContext', () => ({ useAppToast: () => ({ error: vi.fn(), warning: vi.fn(), success: vi.fn() }) }));
 vi.mock('../services/api', () => {
@@ -40,6 +41,7 @@ describe('Menu', () => {
   beforeEach(() => {
     localStorage.setItem('view_mode_menu', 'table');
     mocks.role = 'ADMIN';
+    mocks.branchId = null;
     mocks.getAll.mockReset();
     mocks.engineering.mockReset();
     mocks.getAll.mockResolvedValue({ data: { data: [
@@ -87,5 +89,22 @@ describe('Menu', () => {
     const table = await screen.findByRole('table', { name: 'Platos del menú' });
     expect(within(table).queryByText('Food cost')).toBeNull();
     expect(mocks.engineering).not.toHaveBeenCalled();
+  });
+
+  it('con sucursal activa arranca filtrado en esa sucursal (más los globales) y deja cambiarla', async () => {
+    mocks.branchId = 2;
+    mocks.engineering.mockResolvedValue({ data: { data: { items: [] } } });
+    mocks.getAll.mockResolvedValue({ data: { data: [
+      { ...dish(1, 'Pizza', 100, 2), branchId: null },
+      { ...dish(2, 'Pasta', 50, 2), branchId: 2 },
+      { ...dish(3, 'Tacos', 120, 2), branchId: 3 },
+    ] } });
+    render(<MemoryRouter><Menu /></MemoryRouter>);
+    const table = await screen.findByRole('table', { name: 'Platos del menú' });
+    expect(within(table).getByText('Pizza')).toBeInTheDocument();
+    expect(within(table).getByText('Pasta')).toBeInTheDocument();
+    expect(within(table).queryByText('Tacos')).toBeNull();
+    expect(screen.getByLabelText('Filtrar por sucursal')).toBeInTheDocument();
+    await waitFor(() => expect(mocks.engineering).toHaveBeenCalledWith(expect.objectContaining({ branchId: '2' })));
   });
 });

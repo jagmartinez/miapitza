@@ -1,12 +1,14 @@
 /*
  * Carga el menú de Italian Food Hall (SUC4) usando la API de la app, desde una sesión de SUPERADMIN/ADMIN abierta en el navegador.
- * Fuente: artifact "Menú La Mia Pitza – Template" (8 páginas), transcrito el 2026-12-08.
+ * Fuente: artifact "Menú La Mia Pitza – Template", transcrito el 2026-12-08 y actualizado el 2026-12-09
+ *   (postres y cocteles con precios nuevos, aguas importadas y clásicos con precio, extras renombrados).
  * Idempotente. Reglas:
  *  - Plato que ya existe en el catálogo global (branchId null) → solo se fija su precio para SUC4 (MenuItemBranchPrice).
  *    No cambia nombre, receta ni precio de las otras sucursales.
- *  - Plato que ya existe solo en SUC4 → se ajusta el precio si cambió.
+ *  - Plato que ya existe solo en SUC4 → se ajusta el precio y la descripción si cambiaron.
  *  - Plato nuevo → se crea exclusivo de SUC4 e INACTIVO (la app exige receta para activarlo).
  *  - Precios "000" del template → no se cargan.
+ *  - Modificador con nombre anterior (MODIFIER_RENAMES) → se renombra en lugar de duplicarse.
  *  - Extras y "Agrega proteína" → grupos de modificadores propios de IFH, asignados solo a platos exclusivos de SUC4
  *    (asignarlos a un plato global los mostraría en todas las sucursales).
  * Uso: pegar en la consola de la web con sesión iniciada y llamar  await loadItalianFoodHallMenu({ apiBase: '/api', dryRun: true })
@@ -56,25 +58,26 @@ async function loadItalianFoodHallMenu({ apiBase = '/api', dryRun = true, branch
             ['Polpette della Nonna', 485, 'Albóndigas de res y cerdo en salsa de tomate natural, con stracciatella, ensalada verde y focaccia.'],
         ] },
         { category: 'Postres', type: 'PREPARED', items: [
-            ['Panna Cotta de Fresas', 168, null],
-            ['Salame de Chocolate', 230, null],
+            ['Panna Cotta de Fresas', 258, null],
+            ['Salame de Chocolate', 276, null],
         ] },
         { category: 'Bebidas y Vinos', type: 'DIRECT', items: [
             ['Coca-Cola', 52], ['Coca-Cola Zero', 52], ['Fanta Naranja', 52], ['Fanta Roja', 52], ['Fresca', 52],
             ['Sprite', 52], ['Ginger Ale', 52], ['Agua Luna', 40],
-            ['Acqua Panna', 0], ['San Pellegrino', 0], ['Agua de soda', 0],
+            ['Acqua Panna', 180], ['San Pellegrino', 180],
             ['Té helado de la casa', 60, null, 'PREPARED'], ['Limonada natural', 60, null, 'PREPARED'],
             ['Limonada Passion', 60, null, 'PREPARED'], ['Limonada Blood', 60, null, 'PREPARED'],
         ] },
         { category: 'Cocteles', type: 'PREPARED', items: [
-            ['Fiery Julia', 380, 'Tequila, sandía, pepino, limón y sirope.'],
-            ['Potenza', 425, 'Tequila, calala, limón, sirope, albahaca y pepino.'],
-            ['Sardegna', 340, 'Tequila, limón, sirope y pepino.'],
-            ['Basilicata', 230, 'Cristalino, albahaca, limón, pepino y sirope.'],
-            ['Limoncello Spritz', 350, 'Limoncello, prosecco y soda.'],
-            ['Lacio', 305, 'Prosecco, calala, sirope y limón.'],
-            ['Veneto', 305, 'Vodka, toronja, sirope y soda.'],
-            ['Negroni', 0], ['Aperol Spritz', 0], ['Martini', 0], ['Old Fashioned', 0], ['Cosmopolitan', 0], ['Gin Tonic', 0],
+            ['Fiery Julia', 435, "Vodka Tito's, sandía, pepino, limón y sirope."],
+            ['Potenza', 575, 'Tequila Maestro Dobel, maracuyá, limón, sirope, albahaca y pepino.'],
+            ['Sardegna', 490, 'Tequila Maestro Dobel, limón, sirope y pepino.'],
+            ['Basilicata', 380, 'Flor de Caña 12 cristalino, albahaca, limón, pepino y sirope.'],
+            ['Limoncello Spritz', 500, 'Limoncello di Capri, prosecco Canti y soda.'],
+            ['Lacio', 455, 'Prosecco Canti, maracuyá, sirope y limón.'],
+            ['Veneto', 455, "Vodka Tito's, toronja, sirope y soda."],
+            ['Negroni', 420, "Hendrick's"], ['Martini', 420, "Hendrick's"], ['Cosmopolitan', 420, "Tito's"],
+            ['Aperol Spritz', 420, null], ['Gin Tonic', 420, "Hendrick's"], ['Old Fashioned', 420, "Jack Daniel's"],
         ] },
         { category: 'Bebidas y Vinos', type: 'DIRECT', suffix: BOTELLA, items: [
             ['Canti Prosecco', 1090, 'Veneto · Prosecco DOC'],
@@ -102,18 +105,20 @@ async function loadItalianFoodHallMenu({ apiBase = '/api', dryRun = true, branch
         'Pepperoni': 'Pitza Pepperoni', 'Caprese': 'Capresse', 'La Sussanna': 'La Sussana',
         '4 Quesos & Hongos': '4 Quesos y Hongos', 'La Pedroni': 'La Pedronni',
     };
+    // Nombre nuevo del modificador → nombre con que se cargó antes (se renombra, no se duplica).
+    const MODIFIER_RENAMES = { 'Milanesa de pollo': 'Pollo empanizado', 'Ragú de Ossobuco': 'Ossobuco' };
     const MODIFIER_GROUPS = [
         { key: 'extras', name: 'Extras pizza (Italian Food Hall)', maxSelect: 21, modifiers: [
             ['Pepperoni', 78], ['Chorizo italiano de res', 78], ['Jamón Selva Negra', 72], ['Prosciutto crudo', 165],
-            ['Prosciutto cotto', 140], ['Mortadella', 225], ['Pollo a la parrilla', 200], ['Pollo empanizado', 215],
-            ['Ossobuco', 200], ['Anchoas', 185], ['Mozzarella fresca', 60], ['Ricotta', 60], ['Gorgonzola', 85],
+            ['Prosciutto cotto', 140], ['Mortadella', 225], ['Pollo a la parrilla', 200], ['Milanesa de pollo', 215],
+            ['Ragú de Ossobuco', 200], ['Anchoas', 185], ['Mozzarella fresca', 60], ['Ricotta', 60], ['Gorgonzola', 85],
             ['Stracciatella', 198], ['Hongos frescos', 72], ['Rúcula marinada', 102], ['Aceitunas negras', 78],
             ['Cebolla caramelizada', 72], ['Cebolla', 24], ['Jalapeño', 24], ['Piña golden', 42],
         ] },
         { key: 'protein', name: 'Agrega proteína (Italian Food Hall)', maxSelect: 10, modifiers: [
             ['Salami', 82], ['Chorizo italiano de res', 78], ['Jamón Selva Negra', 72], ['Prosciutto crudo', 165],
-            ['Prosciutto cotto', 140], ['Mortadella', 225], ['Pollo a la parrilla', 200], ['Pollo empanizado', 215],
-            ['Ossobuco', 200], ['Anchoas', 185],
+            ['Prosciutto cotto', 140], ['Mortadella', 225], ['Pollo a la parrilla', 200], ['Milanesa de pollo', 215],
+            ['Ragú de Ossobuco', 200], ['Anchoas', 185],
         ] },
     ];
 
@@ -164,7 +169,7 @@ async function loadItalianFoodHallMenu({ apiBase = '/api', dryRun = true, branch
     };
 
     const ownedForGroup = { extras: [], protein: [] };
-    const counts = { precioSucursal: 0, sinCambio: 0, ajustado: 0, creado: 0, omitido: 0 };
+    const counts = { precioSucursal: 0, sinCambio: 0, ajustado: 0, descripcion: 0, creado: 0, omitido: 0 };
     for (const section of MENU) {
         for (const [baseName, price, description, typeOverride] of section.items) {
             const name = baseName + (section.suffix || '');
@@ -191,6 +196,10 @@ async function loadItalianFoodHallMenu({ apiBase = '/api', dryRun = true, branch
             if (owned) {
                 if (money(owned.price) === money(price)) { counts.sinCambio++; log.push(`Sin cambio: ${owned.name} (#${owned.id})`); }
                 else { counts.ajustado++; await write(`Precio ajustado: ${owned.name} (#${owned.id}) ${money(owned.price)} → ${price}`, 'PUT', `/menu-items/${owned.id}`, { price }); }
+                if (description && (owned.description || '') !== description) {
+                    counts.descripcion++;
+                    await write(`Descripción: ${owned.name} (#${owned.id}) "${owned.description || ''}" → "${description}"`, 'PUT', `/menu-items/${owned.id}`, { description });
+                }
                 if (section.extras) ownedForGroup.extras.push(owned);
                 if (section.protein) ownedForGroup.protein.push(owned);
                 continue;
@@ -215,7 +224,13 @@ async function loadItalianFoodHallMenu({ apiBase = '/api', dryRun = true, branch
                 || { id: `nuevo:${spec.name}`, modifiers: [] };
         } else log.push(`Grupo existente "${group.name}" (#${group.id})`);
         for (const [modName, extraPrice] of spec.modifiers) {
-            const existing = (group.modifiers || []).find((m) => norm(m.name) === norm(modName));
+            const mods = group.modifiers || [];
+            const existing = mods.find((m) => norm(m.name) === norm(modName));
+            const previous = !existing && MODIFIER_RENAMES[modName] && mods.find((m) => norm(m.name) === norm(MODIFIER_RENAMES[modName]));
+            if (previous) {
+                await write(`  ~ ${previous.name} → ${modName} ${extraPrice}`, 'PUT', `/modifiers/modifiers/${previous.id}`, { name: modName, extraPrice });
+                continue;
+            }
             if (!existing) await write(`  + ${modName} ${extraPrice}`, 'POST', '/modifiers/modifiers', { groupId: group.id, name: modName, extraPrice });
             else if (money(existing.price) !== money(extraPrice)) await write(`  ~ ${modName} ${money(existing.price)} → ${extraPrice}`, 'PUT', `/modifiers/modifiers/${existing.id}`, { name: modName, extraPrice });
         }
@@ -225,7 +240,7 @@ async function loadItalianFoodHallMenu({ apiBase = '/api', dryRun = true, branch
     }
 
     const others = groups.filter((g) => !MODIFIER_GROUPS.some((s) => norm(s.name) === norm(g.name))).map((g) => g.name);
-    log.push(`Resumen: ${counts.precioSucursal} precios de sucursal, ${counts.ajustado} ajustados, ${counts.creado} nuevos, ${counts.sinCambio} sin cambio, ${counts.omitido} omitidos (000).`);
+    log.push(`Resumen: ${counts.precioSucursal} precios de sucursal, ${counts.ajustado} ajustados, ${counts.descripcion} descripciones, ${counts.creado} nuevos, ${counts.sinCambio} sin cambio, ${counts.omitido} omitidos (000).`);
     if (pending.length) log.push(`Quedan INACTIVOS hasta cargarles receta (${pending.length}): ${pending.join(', ')}`);
     if (others.length) log.push(`Otros grupos de modificadores existentes (no se tocan): ${others.join(', ')}`);
     return log;
