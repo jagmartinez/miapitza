@@ -4,7 +4,7 @@ import { metadataHandler } from '@modelcontextprotocol/sdk/server/auth/handlers/
 import { createOAuthMetadata, mcpAuthRouter } from '@modelcontextprotocol/sdk/server/auth/router.js';
 import type { OAuthMetadata } from '@modelcontextprotocol/sdk/shared/auth.js';
 import type { DotConfig } from './config';
-import { consentCsp, handleConsentPost, renderRedirectRejected } from './consent';
+import { consentCsp, handleConsentCancel, handleConsentPost, renderRedirectRejected } from './consent';
 import { READ_SCOPE } from './constants';
 import { logDot } from './log';
 import { esc, sendMessagePage, setAuthorizeHeaders } from './pages';
@@ -17,6 +17,32 @@ const REGISTER_LIMIT = 10;
 /** No más laxo que el limitador de autorización del SDK (100 cada 15 min). */
 const AUTHORIZE_WINDOW_MS = 15 * 60_000;
 const AUTHORIZE_LIMIT = 100;
+
+const STATE_MAX = 2048;
+
+/**
+ * Agrega `iss` a una redirección de respuesta de autorización (con `code` o
+ * `error`). Las de error del SDK no traen `state` cuando falla la validación
+ * de parámetros (lo lee solo si todos son válidos): se copia el de la
+ * solicitud original si es texto acotado (RFC 6749 §4.1.2.1).
+ */
+export function withAuthorizationResponseParams(url: string, issuer: string, req: { method: string; query: unknown; body: unknown }): string {
+    let parsed: URL;
+    try {
+        parsed = new URL(url);
+    } catch {
+        return url;
+    }
+    const isError = parsed.searchParams.has('error');
+    if (!isError && !parsed.searchParams.has('code')) return url;
+    parsed.searchParams.set('iss', issuer);
+    if (isError && !parsed.searchParams.has('state')) {
+        const source = req.method === 'POST' ? req.body : req.query;
+        const state = source && typeof source === 'object' ? (source as Record<string, unknown>).state : undefined;
+        if (typeof state === 'string' && state.length > 0 && state.length <= STATE_MAX) parsed.searchParams.set('state', state);
+    }
+    return parsed.toString();
+}
 
 export interface OAuthRouterOptions {
     /** Limitador por IP de todo `/authorize*` (GET y POST, incluido el consentimiento). */
@@ -33,9 +59,31 @@ export function buildOAuthRouter(provider: DotOAuthProvider, cfg: DotConfig, opt
     const issuerUrl = new URL(cfg.publicBaseUrl);
     const scopesSupported = [READ_SCOPE];
 
-    // Headers de toda respuesta de /authorize*, también las del SDK.
-    router.use('/authorize', (_req, res, next) => {
+    // Metadatos propios (se sirven en el paso 1); su `issuer` es el `iss` de RFC 9207.
+    const metadata: OAuthMetadata & {
+        client_id_metadata_document_supported?: boolean;
+        authorization_response_iss_parameter_supported: boolean;
+    } = {
+        ...createOAuthMetadata({ provider, issuerUrl, scopesSupported }),
+        token_endpoint_auth_methods_supported: ['none'],
+        revocation_endpoint_auth_methods_supported: ['none'],
+        scopes_supported: scopesSupported,
+        authorization_response_iss_parameter_supported: true,
+        ...(cfg.cimdHostAllowlist.length > 0 ? { client_id_metadata_document_supported: true } : {}),
+    };
+    const issuer = metadata.issuer;
+
+    // Headers de toda respuesta de /authorize*, también las del SDK. Toda
+    // redirección de /authorize* es una respuesta de autorización: lleva `iss`
+    // (RFC 9207), también las de error que el SDK arma por su cuenta.
+    router.use('/authorize', (req, res, next) => {
         setAuthorizeHeaders(res, csp);
+        const redirect = res.redirect.bind(res) as (status: number, url: string) => void;
+        res.redirect = ((a: unknown, b?: unknown) => {
+            const status = typeof a === 'number' ? a : typeof b === 'number' ? b : 302;
+            const url = typeof a === 'string' ? a : String(b);
+            redirect(status, withAuthorizationResponseParams(url, issuer, req));
+        }) as typeof res.redirect;
         next();
     });
 
@@ -54,13 +102,6 @@ export function buildOAuthRouter(provider: DotOAuthProvider, cfg: DotConfig, opt
     }));
 
     // 1. Metadatos propios, antes de los del SDK.
-    const metadata: OAuthMetadata & { client_id_metadata_document_supported?: boolean } = {
-        ...createOAuthMetadata({ provider, issuerUrl, scopesSupported }),
-        token_endpoint_auth_methods_supported: ['none'],
-        revocation_endpoint_auth_methods_supported: ['none'],
-        scopes_supported: scopesSupported,
-        ...(cfg.cimdHostAllowlist.length > 0 ? { client_id_metadata_document_supported: true } : {}),
-    };
     router.use('/.well-known/oauth-authorization-server', metadataHandler(metadata));
 
     // 2. Envío del consentimiento.
@@ -79,6 +120,16 @@ export function buildOAuthRouter(provider: DotOAuthProvider, cfg: DotConfig, opt
         express.urlencoded({ extended: false, limit: '4kb' }),
         (req, res) => {
             void handleConsentPost(req, res, provider.consentDeps);
+        },
+    );
+
+    // Botón Cancelar del consentimiento: redirige con access_denied (e iss).
+    router.post(
+        '/authorize/cancel',
+        consentLimiter,
+        express.urlencoded({ extended: false, limit: '4kb' }),
+        (req, res) => {
+            void handleConsentCancel(req, res, provider.consentDeps);
         },
     );
 

@@ -217,6 +217,8 @@ describe('flujo completo', () => {
         expect(res.body.code_challenge_methods_supported).toEqual(['S256']);
         expect(res.body.token_endpoint_auth_methods_supported).toEqual(['none']);
         expect(res.body.scopes_supported).toEqual(['dot:read']);
+        expect(res.body.issuer).toBe('https://dot.test/');
+        expect(res.body.authorization_response_iss_parameter_supported).toBe(true);
         expect(res.body).not.toHaveProperty('client_id_metadata_document_supported');
     });
 
@@ -427,6 +429,49 @@ describe('flujo completo', () => {
         expect((await mcp.listTools()).status).toBe(401);
         mcp.useToken(tok.body.access_token);
         expect((await mcp.listTools()).status).toBe(200);
+    });
+});
+
+describe('2FA y conexión activa: el reemplazo se confirma antes de gastar el código', () => {
+    it('contraseña + TOTP sin casilla → casilla sin fallo ni código gastado; con casilla y el mismo TOTP → 302 y la anterior REEMPLAZADA', async () => {
+        const reg = await registerClient(app);
+        expect(reg.status).toBe(201);
+        const clientId = reg.body.client_id as string;
+        clientIds.push(clientId);
+        const secret = generateSecret();
+        const u = await seed2faUser(secret);
+
+        // Conexión vigente de la empresa, creada directo con un código ya consentido.
+        const p0 = pkce();
+        const code0 = newOpaqueToken();
+        await createCode({
+            codeHash: sha256Hex(code0), clientId, userId: u.userId, companyId: u.companyId, scopes: ['dot:read'],
+            codeChallenge: p0.challenge, redirectUri: REDIRECT, resource: RESOURCE,
+        }, new Date());
+        const first = await tokenReq(app, codeBody(clientId, code0, p0.verifier));
+        expect(first.status).toBe(200);
+        const previous = (await familyOfToken(first.body.access_token))!;
+
+        await createPreAuth({ userId: u.userId, companyId: u.companyId }, new Date(Date.now() - 1000));
+        const a = await openAuthorize(app, clientId);
+        const totp = await generate({ secret });
+        const fields = { usuario: u.username, password: PW, codigo: totp };
+        const ask = await submitConsent(app, a.form, fields);
+        expect(ask.status).toBe(200);
+        expect(ask.text).toContain('name="reemplazar"');
+        expect(ask.text).toContain('name="codigo"');
+        expect(ask.text).not.toContain(totp);
+        // Ni fallo de login, ni intento de la solicitud, ni código 2FA consumido.
+        expect(await prisma.loginAttempt.count({ where: { userId: u.userId, failedCount: { gt: 0 } } })).toBe(0);
+        expect((await findRequest(a.form.req))?.attempts).toBe(0);
+        expect((await prisma.user.findUnique({ where: { id: u.userId } }))?.twoFactorLastTimeStep).toBeNull();
+
+        const ok = await submitConsent(app, a.form, { ...fields, reemplazar: '1' });
+        expect(ok.status).toBe(302);
+        const tok = await tokenReq(app, codeBody(clientId, codeFrom(ok).code, a.verifier));
+        expect(tok.status).toBe(200);
+        expect((await grantOf(previous))?.revokedReason).toBe('REEMPLAZADA');
+        expect((await prisma.user.findUnique({ where: { id: u.userId } }))?.twoFactorLastTimeStep).not.toBeNull();
     });
 });
 

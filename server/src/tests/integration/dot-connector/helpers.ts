@@ -64,6 +64,8 @@ export function submitConsent(app: Express, form: ConsentForm, fields: Record<st
 export function codeFrom(res: { headers: Record<string, string> }): { code: string; state: string | null } {
     const loc = new URL(res.headers.location);
     expect(`${loc.origin}${loc.pathname}`).toBe(REDIRECT);
+    // RFC 9207: toda respuesta de autorización lleva el emisor exacto de los metadatos.
+    expect(loc.searchParams.get('iss')).toBe(`${BASE}/`);
     const code = loc.searchParams.get('code');
     if (!code) throw new Error('Location sin code');
     return { code, state: loc.searchParams.get('state') };

@@ -248,7 +248,9 @@ describe('GET /authorize (startAuthorization)', () => {
         const res = await start(t.app);
         expect(res.text).toContain('ChatGPT (chatgpt.com)');
         expect(res.text).toContain('Leer informes y pendientes');
-        expect(res.text).toContain('Si no iniciaste esto tú desde ChatGPT, cancela');
+        expect(res.text).toContain('Si no iniciaste esto tú desde ChatGPT, pulsa Cancelar');
+        expect(res.text).not.toContain('cierra esta ventana');
+        expect(res.text).toContain('action="/authorize/cancel"');
         expect(res.text).toContain('Código de verificación (si tienes 2FA)');
         for (const name of ['usuario', 'password', 'codigo', 'req', 'csrf']) {
             expect(res.text).toContain(`name="${name}"`);
@@ -585,5 +587,103 @@ describe('POST /authorize/consent: flujo correcto', () => {
         const req = await findRequest(f.req);
         expect(req?.usedAt).not.toBeNull();
         expect(req?.preAuthId).not.toBeNull();
+    });
+});
+
+const ISSUER = 'https://dot.test/';
+
+function cancel(app: Express, fields: Record<string, string>, headers: Record<string, string> = { Origin: ORIGIN }) {
+    let r = request(app).post('/authorize/cancel').type('form');
+    for (const [k, v] of Object.entries(headers)) r = r.set(k, v);
+    return r.send(fields);
+}
+
+describe('RFC 9207: iss en cada respuesta de autorización', () => {
+    it('metadatos: issuer y authorization_response_iss_parameter_supported', async () => {
+        const res = await request(t.app).get('/.well-known/oauth-authorization-server');
+        expect(res.body.issuer).toBe(ISSUER);
+        expect(res.body.authorization_response_iss_parameter_supported).toBe(true);
+    });
+
+    it('éxito: el 302 del consentimiento lleva code, state e iss', async () => {
+        const s = await seedUser();
+        await preAuth(s);
+        const f = await begin(t.app);
+        const res = await post(t.app, { ...f, ...creds(s) });
+        expect(res.status).toBe(302);
+        const loc = new URL(res.headers.location);
+        expect(loc.searchParams.get('code')).toBeTruthy();
+        expect(loc.searchParams.get('state')).toBe('st1');
+        expect(loc.searchParams.get('iss')).toBe(ISSUER);
+    });
+
+    it('error del SDK en /authorize (code_challenge_method=plain): la redirección de error lleva iss', async () => {
+        const res = await start(t.app, { code_challenge_method: 'plain' });
+        expect(res.status).toBe(302);
+        const loc = new URL(res.headers.location);
+        expect(`${loc.origin}${loc.pathname}`).toBe(REDIRECT);
+        expect(loc.searchParams.get('error')).toBe('invalid_request');
+        expect(loc.searchParams.get('state')).toBe('st1');
+        expect(loc.searchParams.get('iss')).toBe(ISSUER);
+    });
+
+    it('error del SDK sin code_challenge (POST /authorize): también lleva iss', async () => {
+        const res = await request(t.app).post('/authorize').type('form').send({
+            response_type: 'code', client_id: CLIENT, redirect_uri: REDIRECT, code_challenge_method: 'S256', state: 'st2',
+        });
+        expect(res.status).toBe(302);
+        const loc = new URL(res.headers.location);
+        expect(loc.searchParams.get('error')).toBe('invalid_request');
+        expect(loc.searchParams.get('iss')).toBe(ISSUER);
+    });
+});
+
+describe('POST /authorize/cancel', () => {
+    it('Cancelar → 302 al cliente con access_denied, state e iss; la solicitud queda usada sin contar intento', async () => {
+        const s = await seedUser();
+        await preAuth(s);
+        const failure = jest.spyOn(t.deps.loginAttempts, 'recordFailure');
+        const f = await begin(t.app);
+        const res = await cancel(t.app, f);
+        expect(res.status).toBe(302);
+        const loc = new URL(res.headers.location);
+        expect(`${loc.origin}${loc.pathname}`).toBe(REDIRECT);
+        expect(loc.searchParams.get('error')).toBe('access_denied');
+        expect(loc.searchParams.get('state')).toBe('st1');
+        expect(loc.searchParams.get('iss')).toBe(ISSUER);
+        expect(loc.searchParams.get('code')).toBeNull();
+        const row = await findRequest(f.req);
+        expect(row?.usedAt).not.toBeNull();
+        expect(row?.attempts).toBe(0);
+        expect(failure).not.toHaveBeenCalled();
+        // La pre-autorización sigue disponible para otro intento.
+        expect(await prisma.oAuthPreAuthorization.count({ where: { userId: s.userId, usedAt: null } })).toBe(1);
+
+        // Ya usada: ni otro Cancelar ni el consentimiento redirigen.
+        const again = await cancel(t.app, f);
+        expect(again.status).toBe(400);
+        expect(again.headers.location).toBeUndefined();
+        const consent = await post(t.app, { ...f, ...creds(s) });
+        expect(consent.status).toBe(400);
+    });
+
+    it('sin Origin, con Origin ajeno o con csrf incorrecto → 403 sin redirección y la solicitud sigue viva', async () => {
+        const f = await begin(t.app);
+        for (const res of [
+            await cancel(t.app, f, {}),
+            await cancel(t.app, f, { Origin: 'https://evil.example' }),
+            await cancel(t.app, { req: f.req, csrf: 'x'.repeat(43) }),
+        ]) {
+            expect(res.status).toBe(403);
+            expect(res.headers.location).toBeUndefined();
+        }
+        expect((await findRequest(f.req))?.usedAt).toBeNull();
+    });
+
+    it('cuerpo con claves de más → 400', async () => {
+        const f = await begin(t.app);
+        const res = await cancel(t.app, { ...f, redirect_uri: 'https://evil.example/cb' });
+        expect(res.status).toBe(400);
+        expect(res.headers.location).toBeUndefined();
     });
 });

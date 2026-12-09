@@ -67,7 +67,7 @@ export function sendConsentForm(res: Response, status: number, csp: string, view
     const body = '<h1>Conectar con MiaPitza</h1>'
         + `<p><strong>${esc(view.displayName)}</strong> quiere acceso a tu empresa para:</p>`
         + '<ul><li>Leer informes y pendientes</li></ul>'
-        + '<p class="aviso">Si no iniciaste esto tú desde ChatGPT, cancela. Para cancelar, cierra esta ventana.</p>'
+        + '<p class="aviso">Si no iniciaste esto tú desde ChatGPT, pulsa Cancelar.</p>'
         + (view.error ? `<p class="error" role="alert">${esc(view.error)}</p>` : '')
         + (view.info ? `<p role="status">${esc(view.info)}</p>` : '')
         + '<form method="post" action="/authorize/consent" autocomplete="off">'
@@ -80,6 +80,11 @@ export function sendConsentForm(res: Response, status: number, csp: string, view
         + '<label for="codigo">Código de verificación (si tienes 2FA)</label>'
         + '<input type="text" id="codigo" name="codigo" autocomplete="one-time-code" inputmode="numeric" maxlength="32">'
         + replace
-        + '<button type="submit">Autorizar</button></form>';
+        + '<button type="submit">Autorizar</button></form>'
+        // Formulario aparte: sin campos obligatorios, solo la solicitud y su csrf.
+        + '<form method="post" action="/authorize/cancel">'
+        + `<input type="hidden" name="req" value="${esc(view.req)}">`
+        + `<input type="hidden" name="csrf" value="${esc(view.csrf)}">`
+        + '<button type="submit">Cancelar</button></form>';
     sendPage(res, status, csp, 'Conectar con MiaPitza', body);
 }

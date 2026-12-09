@@ -96,6 +96,14 @@ export function buildRedirect(redirectUri: string, code: string, state?: string)
     return url.toString();
 }
 
+/** Respuesta de error de autorización (RFC 6749 §4.1.2.1): `error` y `state`, conservando la query previa. */
+export function buildErrorRedirect(redirectUri: string, error: string, state?: string): string {
+    const url = new URL(redirectUri);
+    url.searchParams.set('error', error);
+    if (state !== undefined) url.searchParams.set('state', state);
+    return url.toString();
+}
+
 // ------------------------------------------------------------- Auxiliares
 
 function errorText(error: unknown): string {
@@ -310,8 +318,11 @@ async function consentPost(req: Request, res: Response, deps: ConsentDeps, csp: 
     }
 
     const displayName = displayNameFor(request.redirectUri);
-    const form = (status: number, extra: { error?: string; info?: string; replaceSince?: string }) =>
-        sendConsentForm(res, status, csp, { displayName, req: body.req, csrf: body.csrf, usuario: body.usuario, ...extra });
+    // Solo se fija tras verificar la contraseña: a partir de ahí cada página del
+    // formulario mantiene la casilla de reemplazo mientras haya conexión activa.
+    let replaceSince: string | undefined;
+    const form = (status: number, extra: { error?: string; info?: string }) =>
+        sendConsentForm(res, status, csp, { displayName, req: body.req, csrf: body.csrf, usuario: body.usuario, replaceSince, ...extra });
     const fail = async (texto: string) => {
         await bumpAuthRequestAttempts(idHash);
         form(401, { error: texto });
@@ -358,7 +369,20 @@ async function consentPost(req: Request, res: Response, deps: ConsentDeps, csp: 
         return fail(GENERIC);
     }
 
-    // 8. Segundo factor.
+    // 8. Elegibilidad dot y conexión activa, ANTES del segundo factor: si hace
+    // falta confirmar el reemplazo, el formulario vuelve sin gastar el código 2FA
+    // (ni un código de recuperación) y sin contar un fallo. La negativa por
+    // elegibilidad sí espera al segundo factor (paso 10).
+    const eligibility = assertDotEligible(await deps.buildAuthContext(user.id));
+    if (eligibility.ok) {
+        const active = await findActiveGrantOfCompany(eligibility.ctx.companyId);
+        if (active) replaceSince = formatDate(active.createdAt, eligibility.ctx.timezone);
+        if (active && !body.reemplazar) {
+            return form(200, user.twoFactorEnabled ? { info: 'Escribe tu código de verificación' } : {});
+        }
+    }
+
+    // 9. Segundo factor.
     if (user.twoFactorEnabled) {
         if (!body.codigo) {
             return form(200, { info: 'Escribe tu código de verificación' });
@@ -371,22 +395,13 @@ async function consentPost(req: Request, res: Response, deps: ConsentDeps, csp: 
         }
     }
 
-    // 9. Elegibilidad dot.
-    const eligibility = assertDotEligible(await deps.buildAuthContext(user.id));
+    // 10. Elegibilidad dot (calculada en el paso 8).
     if (!eligibility.ok) {
         await consumeAuthRequest(idHash, now);
         logDot('consentimiento_rechazado', { causa: 'no_elegible', motivo: eligibility.motivo, user_id: user.id });
         return message(403, 'No se puede conectar', esc(eligibility.mensaje));
     }
     const { ctx } = eligibility;
-
-    // 10. Una sola conexión por empresa: reemplazarla requiere la casilla.
-    if (!body.reemplazar) {
-        const active = await findActiveGrantOfCompany(ctx.companyId);
-        if (active) {
-            return form(200, { replaceSince: formatDate(active.createdAt, ctx.timezone) });
-        }
-    }
 
     // 11. Pre-autorización previa + consumo de la solicitud + código, en una transacción.
     let outcome: { kind: 'sin_preautorizacion' } | { kind: 'ok'; code: string };
@@ -444,4 +459,60 @@ async function consentPost(req: Request, res: Response, deps: ConsentDeps, csp: 
         reemplaza: body.reemplazar,
     });
     res.redirect(302, buildRedirect(request.redirectUri, outcome.code, request.state ?? undefined));
+}
+
+// ------------------------------------------------- POST /authorize/cancel
+
+const CANCEL_LIMITS: Record<string, number> = { req: 64, csrf: 64 };
+
+/**
+ * Botón Cancelar del consentimiento: mismas comprobaciones de cuerpo, origen,
+ * solicitud y csrf que el envío; consume la solicitud (sin contar un intento
+ * ni un fallo de login) y redirige al cliente con `error=access_denied` y su
+ * `state` (el `iss` lo agrega el router a toda redirección de `/authorize*`).
+ */
+export async function handleConsentCancel(req: Request, res: Response, deps: ConsentDeps): Promise<void> {
+    const csp = consentCsp(deps.cfg);
+    const message = (status: number, title: string, html: string) => sendMessagePage(res, status, csp, title, html);
+    try {
+        const fields = req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+            ? req.body as Record<string, unknown>
+            : null;
+        const valid = fields !== null
+            && Object.entries(fields).every(([key, value]) => Object.prototype.hasOwnProperty.call(CANCEL_LIMITS, key)
+                && typeof value === 'string' && value.length <= CANCEL_LIMITS[key])
+            && typeof fields.req === 'string' && typeof fields.csrf === 'string';
+        if (!valid) {
+            logDot('cancelacion_rechazada', { causa: 'cuerpo_invalido' });
+            return message(400, 'Solicitud no válida', esc('El formulario no es válido. Vuelve a empezar desde ChatGPT.'));
+        }
+        if (!originAllowed(req, deps.cfg)) {
+            logDot('cancelacion_rechazada', { causa: 'origen' });
+            return message(403, 'Solicitud no permitida', esc('El formulario no se envió desde MiaPitza.'));
+        }
+        const now = deps.now();
+        const idHash = sha256Hex(fields.req as string);
+        const request = await findAuthRequest(idHash);
+        if (!request || request.usedAt || request.expiresAt.getTime() <= now.getTime()) {
+            return message(400, 'Solicitud vencida', esc(INVALID_REQUEST));
+        }
+        if (!csrfMatches(fields.csrf as string, request.csrfHash)) {
+            logDot('cancelacion_rechazada', { causa: 'csrf', client_id: request.clientId });
+            return message(403, 'Solicitud no permitida', esc('El formulario no es válido. Vuelve a empezar desde ChatGPT.'));
+        }
+        if (!deps.cfg.redirectUriAllowlist.includes(request.redirectUri)) {
+            await consumeAuthRequest(idHash, now);
+            logDot('cancelacion_rechazada', { causa: 'redirect_uri_no_permitida', client_id: request.clientId, redirect_uri: request.redirectUri });
+            await reject('REDIRECT_URI', request.redirectUri, now);
+            return message(400, 'No se puede conectar', esc('La dirección de regreso ya no está permitida.'));
+        }
+        if (!(await consumeAuthRequest(idHash, now))) {
+            return message(400, 'Solicitud vencida', esc(INVALID_REQUEST));
+        }
+        logDot('consentimiento_cancelado', { client_id: request.clientId });
+        res.redirect(302, buildErrorRedirect(request.redirectUri, 'access_denied', request.state ?? undefined));
+    } catch (error) {
+        logDot('cancelacion_error', { error: errorText(error) });
+        message(500, 'Error', esc('No se pudo cancelar. Cierra esta ventana.'));
+    }
 }
