@@ -13,7 +13,10 @@ function makeTx(grants: Array<{ id: number; familyId: string; companyId: number;
 ]) {
     const updatedUser = { id: 7, companyId: 1, name: 'Ana', role: { id: 2, name: 'ADMIN' }, userRoles: [] };
     return {
-        $queryRaw: jest.fn().mockResolvedValue([] as never),
+        // Primero el bloqueo de Company (sin filas); luego la lectura con bloqueo de familias.
+        $queryRaw: jest.fn((strings: TemplateStringsArray) => Promise.resolve(
+            strings.join('?').includes('OAuthGrant') ? grants : [],
+        )),
         user: {
             update: jest.fn().mockResolvedValue(updatedUser as never),
             findUnique: jest.fn().mockResolvedValue(updatedUser as never),
@@ -29,7 +32,6 @@ function makeTx(grants: Array<{ id: number; familyId: string; companyId: number;
         },
         oAuthAuthorizationCode: { updateMany: jest.fn().mockResolvedValue({ count: 1 } as never) },
         oAuthGrant: {
-            findMany: jest.fn().mockResolvedValue(grants as never),
             updateMany: jest.fn().mockResolvedValue({ count: grants.length } as never),
         },
         auditLog: { create: jest.fn().mockResolvedValue({} as never) },
@@ -99,10 +101,10 @@ describe('revokeDotGrantsForUser', () => {
         ]);
         const count = await revokeDotGrantsForUser(7, 'CAMBIO_ROL', tx as never);
         expect(count).toBe(2);
-        expect(tx.oAuthGrant.findMany).toHaveBeenCalledWith({
-            where: { userId: 7, revokedAt: null },
-            select: { id: true, familyId: true, companyId: true, userId: true },
-        });
+        const sql = tx.$queryRaw.mock.calls.map(([strings]) => (strings as TemplateStringsArray).join('?'));
+        expect(sql[0]).toMatch(/FROM `Company` WHERE id = \? FOR UPDATE/);
+        expect(sql[1]).toMatch(/FROM `OAuthGrant`\s+WHERE userId = \? AND revokedAt IS NULL FOR UPDATE/);
+        expect(tx.$queryRaw.mock.calls[1].slice(1)).toEqual([7]);
         expect(tx.auditLog.create).toHaveBeenCalledTimes(2);
         expect(tx.auditLog.create).toHaveBeenCalledWith({
             data: {
@@ -110,12 +112,14 @@ describe('revokeDotGrantsForUser', () => {
                 details: { via: 'sistema', detalle: 'CAMBIO_ROL', familyId: 'f-2' },
             },
         });
-        // Bloquea la empresa, luego quema los códigos y después lee las familias.
-        expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
+        // Bloquea la empresa, luego quema los códigos y después lee las familias con bloqueo.
+        expect(tx.$queryRaw).toHaveBeenCalledTimes(2);
         expect(tx.$queryRaw.mock.invocationCallOrder[0])
             .toBeLessThan(tx.oAuthAuthorizationCode.updateMany.mock.invocationCallOrder[0]);
         expect(tx.oAuthAuthorizationCode.updateMany.mock.invocationCallOrder[0])
-            .toBeLessThan(tx.oAuthGrant.findMany.mock.invocationCallOrder[0]);
+            .toBeLessThan(tx.$queryRaw.mock.invocationCallOrder[1]);
+        expect(tx.$queryRaw.mock.invocationCallOrder[1])
+            .toBeLessThan(tx.oAuthGrant.updateMany.mock.invocationCallOrder[0]);
     });
 
     it('sin familias activas no escribe auditoría pero quema los códigos', async () => {
@@ -177,6 +181,14 @@ describe('ganchos de revocación dot', () => {
         const tx = makeTx();
         useTx(tx);
         await UserService.update(7, 1, { roleId: 6 }, ['ADMIN'], 1);
+        expectRevoked(tx, 'CAMBIO_ROL');
+    });
+
+    it('roleId cambia a uno que ya estaba en userRoles → CAMBIO_ROL', async () => {
+        existingUser();
+        const tx = makeTx();
+        useTx(tx);
+        await UserService.update(7, 1, { roleId: 5 }, ['ADMIN'], 1);
         expectRevoked(tx, 'CAMBIO_ROL');
     });
 

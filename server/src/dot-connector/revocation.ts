@@ -10,7 +10,7 @@ export type DotRevocationDetalle = 'CAMBIO_CONTRASENA' | 'USUARIO_DESACTIVADO' |
  * familia.
  *
  * Toma primero `Company ... FOR UPDATE`, igual que `exchangeCodeAtomically`, así
- * que se serializa con los canjes de la empresa en el mismo orden de bloqueos
+ * que espera a un canje en curso de la empresa en vez de cruzar bloqueos con él
  * (empresa → código → usuario). Por eso debe llamarse al inicio de la
  * transacción, antes de actualizar la fila `User` o de escribir auditoría.
  * Devuelve el número de familias revocadas.
@@ -29,10 +29,13 @@ export async function revokeDotGrantsForUser(
         where: { userId, usedAt: null },
         data: { usedAt: now },
     });
-    const active = await db.oAuthGrant.findMany({
-        where: { userId, revokedAt: null },
-        select: { id: true, familyId: true, companyId: true, userId: true },
-    });
+    // Lectura con bloqueo (lectura actual, no instantánea): ve toda familia
+    // confirmada antes de este punto aunque la transacción ya haya hecho
+    // lecturas no bloqueantes, así cada familia que revoca `updateMany` tiene su
+    // AuditLog.
+    const active = await db.$queryRaw<Array<{ id: number; familyId: string; companyId: number; userId: number }>>`
+        SELECT id, familyId, companyId, userId FROM \`OAuthGrant\`
+        WHERE userId = ${userId} AND revokedAt IS NULL FOR UPDATE`;
     const result = await db.oAuthGrant.updateMany({
         where: { userId, revokedAt: null },
         data: { revokedAt: now, revokedReason: 'SEGURIDAD' },

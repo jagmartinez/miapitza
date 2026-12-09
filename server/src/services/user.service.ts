@@ -372,10 +372,11 @@ export class UserService {
         const effectiveRoleIds = (primary: number | undefined, extra: number[]) =>
             Array.from(new Set([...(primary !== undefined ? [primary] : []), ...extra])).sort((a, b) => a - b).join(',');
         const currentExtraRoleIds = existingUser.userRoles.map((entry) => entry.role.id);
-        const rolesChanged = effectiveRoleIds(existingUser.roleId, currentExtraRoleIds) !== effectiveRoleIds(
-            rest.roleId ?? existingUser.roleId,
-            roleIds && roleIds.length > 0 ? roleIds : currentExtraRoleIds,
-        );
+        const rolesChanged = (rest.roleId !== undefined && rest.roleId !== existingUser.roleId)
+            || effectiveRoleIds(existingUser.roleId, currentExtraRoleIds) !== effectiveRoleIds(
+                existingUser.roleId,
+                roleIds && roleIds.length > 0 ? roleIds : currentExtraRoleIds,
+            );
         const dotRevocation: DotRevocationDetalle | null = rest.status === 'INACTIVE'
             ? 'USUARIO_DESACTIVADO'
             : rest.password !== undefined

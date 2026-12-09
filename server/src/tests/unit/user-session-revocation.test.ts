@@ -21,7 +21,6 @@ describe('UserService security transitions', () => {
             $queryRaw: jest.fn().mockResolvedValue([] as never),
             oAuthAuthorizationCode: { updateMany: jest.fn().mockResolvedValue({ count: 0 } as never) },
             oAuthGrant: {
-                findMany: jest.fn().mockResolvedValue([] as never),
                 updateMany: jest.fn().mockResolvedValue({ count: 0 } as never),
             },
         };
