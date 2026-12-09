@@ -1,5 +1,7 @@
 import express, { type NextFunction, type Request, type RequestHandler, type Response, type Router } from 'express';
 import { authMiddleware, requireRole } from '../middlewares/auth';
+import { ROLES } from '../constants/roles';
+import { getPlatformTenancyMode, isPlatformOperator } from '../utils/tenant-scope';
 import type { DotConnectorHandle } from './index';
 
 /**
@@ -51,15 +53,38 @@ function formatoFecha(d: Date, timeZone: string | undefined): string {
     return `${p('day')}/${p('month')}/${p('year')} ${p('hour')}:${p('minute')}`;
 }
 
+/** Único host que se ofrece agregar a una lista blanca desde la pantalla. */
+const HOST_CONFIABLE = 'chatgpt.com';
+
 /**
- * Línea sugerida para la lista blanca. `null` para `CLIENTE` y para valores que
- * al pegarse añadirían más de una entrada o una inválida (comas o espacios).
+ * Línea sugerida para la lista blanca: solo si el valor apunta exactamente a
+ * `chatgpt.com` (por https, sin puerto ni usuario). `null` para `CLIENTE`, para
+ * cualquier otro host y para valores que al pegarse añadirían más de una
+ * entrada o una inválida (comas o espacios).
  */
 function lineaEnv(kind: string, valor: string): string | null {
     if (/[\s,]/.test(valor) || valor.length === 0) return null;
-    if (kind === 'REDIRECT_URI') return `DOT_REDIRECT_URI_ALLOWLIST=${valor}`;
-    if (kind === 'CIMD_HOST') return `DOT_CIMD_HOST_ALLOWLIST=${valor}`;
+    if (kind === 'REDIRECT_URI') {
+        let url: URL;
+        try {
+            url = new URL(valor);
+        } catch {
+            return null;
+        }
+        const exacto = url.protocol === 'https:' && url.host === HOST_CONFIABLE && !url.username && !url.password;
+        return exacto ? `DOT_REDIRECT_URI_ALLOWLIST=${valor}` : null;
+    }
+    if (kind === 'CIMD_HOST') return valor === HOST_CONFIABLE ? `DOT_CIMD_HOST_ALLOWLIST=${valor}` : null;
     return null;
+}
+
+/**
+ * Los rechazos no son de una empresa (llegan antes de saber quién es): solo el
+ * operador de la plataforma. En modo `single` lo es el SUPERADMIN (rol
+ * principal); en `multi`, `isPlatformOperator`. Sin modo configurado, nadie.
+ */
+export function puedeVerRechazos(user: NonNullable<Request['user']>): boolean {
+    return isPlatformOperator(user) || (getPlatformTenancyMode() === 'single' && user.role === ROLES.SUPERADMIN);
 }
 
 function apagado(): Router {
@@ -101,12 +126,12 @@ export function buildDotWebRouter(h: DotConnectorHandle | null, deps: { now?: ()
         const now = clock();
         const user = req.user!;
         const companyId = user.companyId;
-        const esSuperadmin = (user.roles ?? [user.role]).includes('SUPERADMIN');
+        const verRechazos = puedeVerRechazos(user);
 
         const [activa, ultimaRevocada, ultimoRechazo] = await Promise.all([
             repo.findActiveGrantOfCompany(companyId),
             repo.findLastRevokedGrantOfCompany(companyId),
-            esSuperadmin ? repo.findLatestRejectionSince(new Date(now.getTime() - VENTANA_RECHAZOS_MS)) : Promise.resolve(null),
+            verRechazos ? repo.findLatestRejectionSince(new Date(now.getTime() - VENTANA_RECHAZOS_MS)) : Promise.resolve(null),
         ]);
 
         let conexion: Record<string, unknown> | null = null;
@@ -149,13 +174,27 @@ export function buildDotWebRouter(h: DotConnectorHandle | null, deps: { now?: ()
                 ? { motivo: ultimaRevocada.revokedReason, en: revAt }
                 : null,
             avisos,
+            puedeVerRechazos: verRechazos,
         });
     }));
 
-    // Los rechazos no son de una empresa (llegan antes de saber quién es): solo SUPERADMIN.
-    router.get('/rejected-attempts', requireRole('SUPERADMIN'), asyncRoute(async (_req, res) => {
+    router.get('/rejected-attempts', requireRole('SUPERADMIN'), asyncRoute(async (req, res) => {
+        if (!puedeVerRechazos(req.user!)) {
+            res.status(403).json({ success: false, message: 'Solo el operador de la plataforma ve los intentos rechazados.' });
+            return;
+        }
         const rows = await repo.listRejections(MAX_RECHAZOS);
-        res.json(rows.map(r => ({ tipo: r.kind, valor: r.value, en: r.createdAt, lineaEnv: lineaEnv(r.kind, r.value) })));
+        res.json(rows.map(r => {
+            const linea = lineaEnv(r.kind, r.value);
+            return {
+                tipo: r.kind,
+                valor: r.value,
+                en: r.createdAt,
+                lineaEnv: linea,
+                // Una URI o un host que no es chatgpt.com: no se ofrece agregarlo.
+                sospechoso: r.kind !== 'CLIENTE' && linea === null,
+            };
+        }));
     }));
 
     router.post('/pre-authorizations', asyncRoute(async (req, res) => {
@@ -193,11 +232,15 @@ export function buildDotWebRouter(h: DotConnectorHandle | null, deps: { now?: ()
             mcpUrl,
             expiraEn: pre.expiresAt,
             pasos: [
-                'Abre ChatGPT → Plugins → "+" → "Add custom MCP server".',
+                'Primero pulsa Conectar aquí (vale 30 min).',
+                'En ChatGPT abre Plugins → "+" → "Add custom MCP server".',
+                'Escribe un nombre y una descripción (por ejemplo, "MiaPitza").',
                 `Pega esta URL: ${mcpUrl}.`,
+                'Elige la conexión OAuth.',
+                'Acepta el aviso de riesgo ("I understand and want to continue").',
+                'Pulsa "Create".',
                 'Inicia sesión con tu usuario y contraseña de MiaPitza (y tu código 2FA si lo tienes).',
-                'Pulsa "Create as a plugin".',
-                'Tienes 30 minutos; si se vence, vuelve a pulsar Conectar.',
+                'Si falla, vuelve a pulsar Conectar e intenta de nuevo.',
             ],
         });
     }));

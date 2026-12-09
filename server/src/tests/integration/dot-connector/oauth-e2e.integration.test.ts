@@ -47,6 +47,9 @@ const ENV: Record<string, string> = {
     DOT_CONNECTOR_ENC_KEY: Buffer.alloc(32, 11).toString('base64'),
     DOT_CIMD_HOST_ALLOWLIST: '',
     DOT_REFRESH_GRACE_SECONDS: '60',
+    // Multiempresa: el SUPERADMIN de una empresa cliente no es operador de la plataforma.
+    PLATFORM_TENANCY_MODE: 'multi',
+    PLATFORM_ADMIN_COMPANY_ID: '',
 };
 const savedEnv: Record<string, string | undefined> = {};
 
@@ -272,15 +275,29 @@ describe('flujo completo', () => {
         // La pre-autorización sigue sin usar.
         expect(await prisma.oAuthPreAuthorization.count({ where: { userId: A.adminId, usedAt: null } })).toBe(1);
 
-        // Paso 4 (cont.): el rechazo del DCR aparece en la API web, solo para SUPERADMIN.
+        // Paso 4 (cont.): el rechazo del DCR aparece en la API web, solo para el operador de la plataforma.
         const denied = await admin.agent.get('/api/dot-connector/rejected-attempts');
         expect(denied.status).toBe(403);
         const sup = await webLogin(app, A.superUsername, PW);
-        const list = await sup.agent.get('/api/dot-connector/rejected-attempts');
-        expect(list.status).toBe(200);
-        expect(list.body).toEqual(expect.arrayContaining([
-            expect.objectContaining({ tipo: 'REDIRECT_URI', valor: BAD_URI, lineaEnv: `DOT_REDIRECT_URI_ALLOWLIST=${BAD_URI}` }),
-        ]));
+        // SUPERADMIN de una empresa cliente: ni lista ni aviso.
+        expect((await sup.agent.get('/api/dot-connector/rejected-attempts')).status).toBe(403);
+        const tenantStatus = await sup.agent.get('/api/dot-connector/status');
+        expect(tenantStatus.body.puedeVerRechazos).toBe(false);
+        expect(tenantStatus.body.avisos.map((a: { tipo: string }) => a.tipo)).not.toContain('INTENTOS_RECHAZADOS');
+        process.env.PLATFORM_ADMIN_COMPANY_ID = String(A.companyId);
+        try {
+            const list = await sup.agent.get('/api/dot-connector/rejected-attempts');
+            expect(list.status).toBe(200);
+            // Un host que no es chatgpt.com no se ofrece para la lista blanca.
+            expect(list.body).toEqual(expect.arrayContaining([
+                expect.objectContaining({ tipo: 'REDIRECT_URI', valor: BAD_URI, lineaEnv: null, sospechoso: true }),
+            ]));
+            const operatorStatus = await sup.agent.get('/api/dot-connector/status');
+            expect(operatorStatus.body.puedeVerRechazos).toBe(true);
+            expect(operatorStatus.body.avisos.map((a: { tipo: string }) => a.tipo)).toContain('INTENTOS_RECHAZADOS');
+        } finally {
+            process.env.PLATFORM_ADMIN_COMPANY_ID = '';
+        }
     });
 
     it('7. /authorize nuevo → consentimiento → 302 con code → /token con scope dot:read', async () => {

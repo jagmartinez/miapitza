@@ -145,32 +145,46 @@ describe('AsistenteIA', () => {
     expect(mocks.intentosRechazados).not.toHaveBeenCalled();
   });
 
-  it('intentos rechazados visibles para SUPERADMIN y ocultos para ADMIN', async () => {
-    const valor = 'https://evil.example/cb?x=<b>hola</b>';
+  it('intentos rechazados según puedeVerRechazos del servidor, no según el rol', async () => {
+    const valor = 'https://chatgpt.com/connector/oauth/otra';
+    const malo = 'https://evil.example/cb?x=<b>hola</b>';
     mocks.intentosRechazados.mockResolvedValue([
-      { tipo: 'REDIRECT_URI', valor, en: '2026-12-09T12:00:00.000Z', lineaEnv: `DOT_REDIRECT_URI_ALLOWLIST=${valor}` },
-      { tipo: 'CLIENTE', valor: 'cliente-x', en: '2026-12-09T11:00:00.000Z', lineaEnv: null },
+      { tipo: 'REDIRECT_URI', valor, en: '2026-12-09T12:00:00.000Z', lineaEnv: `DOT_REDIRECT_URI_ALLOWLIST=${valor}`, sospechoso: false },
+      { tipo: 'REDIRECT_URI', valor: malo, en: '2026-12-09T11:30:00.000Z', lineaEnv: null, sospechoso: true },
+      { tipo: 'CLIENTE', valor: 'cliente-x', en: '2026-12-09T11:00:00.000Z', lineaEnv: null, sospechoso: false },
     ]);
 
-    const admin = renderPage();
+    // SUPERADMIN de una empresa cliente: el servidor dice que no.
+    mocks.user = { id: 2, role: 'SUPERADMIN', roles: ['SUPERADMIN'] };
+    mocks.status.mockResolvedValue({ ...sinConexion, puedeVerRechazos: false });
+    const tenant = renderPage();
     await screen.findByRole('button', { name: 'Conectar' });
     expect(screen.queryByText('Intentos rechazados')).not.toBeInTheDocument();
     expect(mocks.intentosRechazados).not.toHaveBeenCalled();
-    admin.unmount();
+    tenant.unmount();
 
-    mocks.user = { id: 2, role: 'SUPERADMIN', roles: ['SUPERADMIN'] };
+    mocks.status.mockResolvedValue({ ...sinConexion, puedeVerRechazos: true });
     renderPage();
     expect(await screen.findByRole('heading', { name: 'Intentos rechazados' })).toBeInTheDocument();
     const table = await screen.findByRole('table', { name: 'Intentos rechazados' });
-    expect(within(table).getByText(valor)).toBeInTheDocument();
+    expect(within(table).getByText(malo)).toBeInTheDocument();
     expect(table.querySelector('a')).toBeNull();
     expect(table.querySelector('b')).toBeNull();
-    expect(within(table).getAllByRole('button', { name: 'Copiar línea' })).toHaveLength(1);
+    // Solo la de chatgpt.com se ofrece; la otra se marca sospechosa y sin botón.
+    expect(within(table).getAllByRole('button', { name: 'Copiar valor' })).toHaveLength(1);
+    expect(within(table).getByText('Sospechoso — no lo agregues')).toBeInTheDocument();
+    expect(within(table).getByText(/agrega este valor a la lista \(separado por coma\)/i)).toBeInTheDocument();
 
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
-    fireEvent.click(within(table).getByRole('button', { name: 'Copiar línea' }));
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith(`DOT_REDIRECT_URI_ALLOWLIST=${valor}`));
+    fireEvent.click(within(table).getByRole('button', { name: 'Copiar valor' }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(valor));
+  });
+
+  it('antes de Conectar indica que primero se pulsa Conectar (vale 30 min)', async () => {
+    renderPage();
+    await screen.findByRole('button', { name: 'Conectar' });
+    expect(screen.getByText(/Primero pulsa Conectar aquí \(vale 30 min\)/)).toBeInTheDocument();
   });
 
   it('avisa al banner tras conectar y tras el refresco al volver a la pestaña', async () => {

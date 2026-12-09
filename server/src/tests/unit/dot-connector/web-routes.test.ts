@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { afterAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import express from 'express';
 import request from 'supertest';
 
@@ -100,9 +100,21 @@ function mockTx() {
     return jest.spyOn(prisma, '$transaction').mockImplementation((async (fn: (tx: unknown) => unknown) => fn(TX)) as never);
 }
 
+const savedTenancy = { mode: process.env.PLATFORM_TENANCY_MODE, company: process.env.PLATFORM_ADMIN_COMPANY_ID };
+
 beforeEach(() => {
     currentUser = ADMIN;
     jest.spyOn(console, 'log').mockImplementation(() => undefined);
+    // Modo de una sola empresa: el SUPERADMIN es el operador de la plataforma.
+    process.env.PLATFORM_TENANCY_MODE = 'single';
+    delete process.env.PLATFORM_ADMIN_COMPANY_ID;
+});
+
+afterAll(() => {
+    for (const [k, v] of [['PLATFORM_TENANCY_MODE', savedTenancy.mode], ['PLATFORM_ADMIN_COMPANY_ID', savedTenancy.company]] as const) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+    }
 });
 
 describe('GET /api/dot-connector/status', () => {
@@ -116,6 +128,7 @@ describe('GET /api/dot-connector/status', () => {
             conexion: null,
             ultimaRevocacion: null,
             avisos: [],
+            puedeVerRechazos: false,
         });
         // Aislamiento por empresa en cada consulta de familias.
         for (const call of db.grantFindFirst.mock.calls) expect((call[0] as any).where.companyId).toBe(COMPANY);
@@ -132,7 +145,7 @@ describe('GET /api/dot-connector/status', () => {
             usuario: { id: 11, nombre: 'Ana Admin' },
             cliente: 'ChatGPT (chatgpt.com)',
         });
-        expect(Object.keys(r.body).sort()).toEqual(['avisos', 'conexion', 'habilitado', 'mcpUrl', 'ultimaRevocacion']);
+        expect(Object.keys(r.body).sort()).toEqual(['avisos', 'conexion', 'habilitado', 'mcpUrl', 'puedeVerRechazos', 'ultimaRevocacion']);
         const raw = JSON.stringify(r.body);
         for (const secret of ['fam-activa', 'cli-1', 'a'.repeat(64), 'script']) expect(raw).not.toContain(secret);
         expect((db.userFind.mock.calls[0][0] as any).where).toEqual({ id: 11, companyId: COMPANY });
@@ -192,6 +205,41 @@ describe('GET /api/dot-connector/status', () => {
         expect(r.body.avisos).toEqual([{ tipo: 'INTENTOS_RECHAZADOS', mensaje: MENSAJE_INTENTOS_RECHAZADOS, en: ago(HOUR).toISOString() }]);
         expect(JSON.stringify(r.body)).not.toContain('evil.test');
         expect((db.rejFindFirst.mock.calls[0][0] as any).where).toEqual({ createdAt: { gt: ago(DAY) } });
+        expect(r.body.puedeVerRechazos).toBe(true);
+    });
+
+    it('multiempresa: SUPERADMIN de una empresa cliente no ve INTENTOS_RECHAZADOS; el operador de la plataforma sí', async () => {
+        process.env.PLATFORM_TENANCY_MODE = 'multi';
+        process.env.PLATFORM_ADMIN_COMPANY_ID = '999';
+        const rej = [{ id: 9, kind: 'REDIRECT_URI', value: 'https://evil.test/cb', createdAt: ago(HOUR) }];
+        currentUser = SUPER;
+        let db = mockDb({ rejectionsSince: rej });
+        let r = await request(makeApp()).get('/api/dot-connector/status');
+        expect(r.body.avisos).toEqual([]);
+        expect(r.body.puedeVerRechazos).toBe(false);
+        expect(db.rejFindFirst).not.toHaveBeenCalled();
+
+        process.env.PLATFORM_ADMIN_COMPANY_ID = String(COMPANY);
+        db = mockDb({ rejectionsSince: rej });
+        r = await request(makeApp()).get('/api/dot-connector/status');
+        expect(r.body.avisos.map((a: any) => a.tipo)).toEqual(['INTENTOS_RECHAZADOS']);
+        expect(r.body.puedeVerRechazos).toBe(true);
+    });
+
+    it('sin PLATFORM_TENANCY_MODE (configuración incompleta) nadie ve los rechazos; SUPERADMIN solo como rol secundario tampoco', async () => {
+        delete process.env.PLATFORM_TENANCY_MODE;
+        currentUser = SUPER;
+        let db = mockDb({ rejectionsSince: [{ id: 9, kind: 'CLIENTE', value: 'x', createdAt: ago(HOUR) }] });
+        let r = await request(makeApp()).get('/api/dot-connector/status');
+        expect(r.body.puedeVerRechazos).toBe(false);
+        expect(db.rejFindFirst).not.toHaveBeenCalled();
+
+        process.env.PLATFORM_TENANCY_MODE = 'single';
+        currentUser = user('ADMIN', { roles: ['ADMIN', 'SUPERADMIN'] });
+        db = mockDb({ rejectionsSince: [{ id: 9, kind: 'CLIENTE', value: 'x', createdAt: ago(HOUR) }] });
+        r = await request(makeApp()).get('/api/dot-connector/status');
+        expect(r.body.puedeVerRechazos).toBe(false);
+        expect(db.rejFindFirst).not.toHaveBeenCalled();
     });
 
     it('orden de avisos: REVOCADO_POR_SEGURIDAD, INTENTOS_RECHAZADOS, CONECTADO', async () => {
@@ -218,12 +266,18 @@ describe('GET /api/dot-connector/status', () => {
 });
 
 describe('GET /api/dot-connector/rejected-attempts', () => {
-    it('rejected-attempts da 403 a ADMIN y lineaEnv correcta a SUPERADMIN', async () => {
+    it('rejected-attempts da 403 a ADMIN; lineaEnv solo para chatgpt.com por https, el resto sospechoso', async () => {
         const rows = [
             { id: 3, kind: 'REDIRECT_URI', value: 'https://chatgpt.com/otra/cb', createdAt: ago(HOUR) },
             { id: 2, kind: 'CIMD_HOST', value: 'cdn.openai.com', createdAt: ago(2 * HOUR) },
             { id: 1, kind: 'CLIENTE', value: 'cliente-desconocido', createdAt: ago(3 * HOUR) },
             { id: 0, kind: 'REDIRECT_URI', value: 'https://a.test/cb,https://b.test/cb', createdAt: ago(4 * HOUR) },
+            { id: -1, kind: 'CIMD_HOST', value: 'chatgpt.com', createdAt: ago(5 * HOUR) },
+            { id: -2, kind: 'REDIRECT_URI', value: 'http://chatgpt.com/cb', createdAt: ago(6 * HOUR) },
+            { id: -3, kind: 'REDIRECT_URI', value: 'https://chatgpt.com.evil.example/cb', createdAt: ago(7 * HOUR) },
+            { id: -4, kind: 'REDIRECT_URI', value: 'https://evil.example/chatgpt.com', createdAt: ago(8 * HOUR) },
+            { id: -5, kind: 'REDIRECT_URI', value: 'https://chatgpt.com:8443/cb', createdAt: ago(9 * HOUR) },
+            { id: -6, kind: 'REDIRECT_URI', value: 'https://user@chatgpt.com/cb', createdAt: ago(10 * HOUR) },
         ];
         const find = jest.spyOn(prisma.dotRejectedAttempt, 'findMany').mockResolvedValue(rows as never);
 
@@ -235,11 +289,17 @@ describe('GET /api/dot-connector/rejected-attempts', () => {
         const r = await request(makeApp()).get('/api/dot-connector/rejected-attempts');
         expect(r.status).toBe(200);
         expect(r.body).toEqual([
-            { tipo: 'REDIRECT_URI', valor: 'https://chatgpt.com/otra/cb', en: ago(HOUR).toISOString(), lineaEnv: 'DOT_REDIRECT_URI_ALLOWLIST=https://chatgpt.com/otra/cb' },
-            { tipo: 'CIMD_HOST', valor: 'cdn.openai.com', en: ago(2 * HOUR).toISOString(), lineaEnv: 'DOT_CIMD_HOST_ALLOWLIST=cdn.openai.com' },
-            { tipo: 'CLIENTE', valor: 'cliente-desconocido', en: ago(3 * HOUR).toISOString(), lineaEnv: null },
+            { tipo: 'REDIRECT_URI', valor: 'https://chatgpt.com/otra/cb', en: ago(HOUR).toISOString(), lineaEnv: 'DOT_REDIRECT_URI_ALLOWLIST=https://chatgpt.com/otra/cb', sospechoso: false },
+            { tipo: 'CIMD_HOST', valor: 'cdn.openai.com', en: ago(2 * HOUR).toISOString(), lineaEnv: null, sospechoso: true },
+            { tipo: 'CLIENTE', valor: 'cliente-desconocido', en: ago(3 * HOUR).toISOString(), lineaEnv: null, sospechoso: false },
             // Un valor con coma añadiría más de una entrada a la lista: sin línea sugerida.
-            { tipo: 'REDIRECT_URI', valor: 'https://a.test/cb,https://b.test/cb', en: ago(4 * HOUR).toISOString(), lineaEnv: null },
+            { tipo: 'REDIRECT_URI', valor: 'https://a.test/cb,https://b.test/cb', en: ago(4 * HOUR).toISOString(), lineaEnv: null, sospechoso: true },
+            { tipo: 'CIMD_HOST', valor: 'chatgpt.com', en: ago(5 * HOUR).toISOString(), lineaEnv: 'DOT_CIMD_HOST_ALLOWLIST=chatgpt.com', sospechoso: false },
+            { tipo: 'REDIRECT_URI', valor: 'http://chatgpt.com/cb', en: ago(6 * HOUR).toISOString(), lineaEnv: null, sospechoso: true },
+            { tipo: 'REDIRECT_URI', valor: 'https://chatgpt.com.evil.example/cb', en: ago(7 * HOUR).toISOString(), lineaEnv: null, sospechoso: true },
+            { tipo: 'REDIRECT_URI', valor: 'https://evil.example/chatgpt.com', en: ago(8 * HOUR).toISOString(), lineaEnv: null, sospechoso: true },
+            { tipo: 'REDIRECT_URI', valor: 'https://chatgpt.com:8443/cb', en: ago(9 * HOUR).toISOString(), lineaEnv: null, sospechoso: true },
+            { tipo: 'REDIRECT_URI', valor: 'https://user@chatgpt.com/cb', en: ago(10 * HOUR).toISOString(), lineaEnv: null, sospechoso: true },
         ]);
         expect((find.mock.calls[0][0] as any).take).toBe(20);
     });
@@ -247,6 +307,17 @@ describe('GET /api/dot-connector/rejected-attempts', () => {
     it('CAJERO → 403', async () => {
         currentUser = CAJERO;
         expect((await request(makeApp()).get('/api/dot-connector/rejected-attempts')).status).toBe(403);
+    });
+
+    it('multiempresa: SUPERADMIN de una empresa cliente → 403; operador de la plataforma → 200', async () => {
+        const find = jest.spyOn(prisma.dotRejectedAttempt, 'findMany').mockResolvedValue([] as never);
+        process.env.PLATFORM_TENANCY_MODE = 'multi';
+        process.env.PLATFORM_ADMIN_COMPANY_ID = '999';
+        currentUser = SUPER;
+        expect((await request(makeApp()).get('/api/dot-connector/rejected-attempts')).status).toBe(403);
+        expect(find).not.toHaveBeenCalled();
+        process.env.PLATFORM_ADMIN_COMPANY_ID = String(COMPANY);
+        expect((await request(makeApp()).get('/api/dot-connector/rejected-attempts')).status).toBe(200);
     });
 });
 
@@ -307,11 +378,15 @@ describe('POST /api/dot-connector/pre-authorizations', () => {
             mcpUrl: 'https://dot.test/mcp',
             expiraEn: new Date(NOW.getTime() + 30 * 60_000).toISOString(),
             pasos: [
-                'Abre ChatGPT → Plugins → "+" → "Add custom MCP server".',
+                'Primero pulsa Conectar aquí (vale 30 min).',
+                'En ChatGPT abre Plugins → "+" → "Add custom MCP server".',
+                'Escribe un nombre y una descripción (por ejemplo, "MiaPitza").',
                 'Pega esta URL: https://dot.test/mcp.',
+                'Elige la conexión OAuth.',
+                'Acepta el aviso de riesgo ("I understand and want to continue").',
+                'Pulsa "Create".',
                 'Inicia sesión con tu usuario y contraseña de MiaPitza (y tu código 2FA si lo tienes).',
-                'Pulsa "Create as a plugin".',
-                'Tienes 30 minutos; si se vence, vuelve a pulsar Conectar.',
+                'Si falla, vuelve a pulsar Conectar e intenta de nuevo.',
             ],
         });
         expect((invalidate.mock.calls[0][0] as any).where).toEqual({ userId: 11, usedAt: null });

@@ -27,6 +27,8 @@ export type DotStatus =
         conexion: DotConexion | null;
         ultimaRevocacion: { motivo: DotMotivoRevocacion; en: string } | null;
         avisos: DotAviso[];
+        /** El servidor decide quién ve los intentos rechazados (operador de la plataforma). */
+        puedeVerRechazos?: boolean;
     };
 
 export interface DotPreAutorizacion {
@@ -35,12 +37,16 @@ export interface DotPreAutorizacion {
     pasos: string[];
 }
 
-/** `valor` y `lineaEnv` los escribe quien intentó conectarse: se muestran solo como texto. */
+/**
+ * `valor` y `lineaEnv` los escribe quien intentó conectarse: se muestran solo como texto.
+ * `lineaEnv` solo llega para chatgpt.com; `sospechoso` marca otra URI u otro host.
+ */
 export interface DotRejected {
     tipo: 'REDIRECT_URI' | 'CLIENTE' | 'CIMD_HOST';
     valor: string;
     en: string;
     lineaEnv: string | null;
+    sospechoso?: boolean;
 }
 
 /** Evento de ventana que la pantalla emite tras conectar o revocar, para que el banner se refresque. */

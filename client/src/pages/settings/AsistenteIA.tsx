@@ -6,10 +6,8 @@ import {
   DOT_CONNECTOR_CHANGED, dotConnectorAPI,
   type DotMotivoRevocacion, type DotPreAutorizacion, type DotRejected, type DotStatus,
 } from '../../services/dotConnector';
-import { useAuth } from '../../hooks/useAuth';
 import { useConfirmDialog } from '../../context/ConfirmContext';
 import { useAppToast } from '../../context/ToastContext';
-import { getUserRoleNames } from '../../utils/authz';
 import { getApiErrorMessage } from '../../utils/apiError';
 import './asistente-ia.css';
 
@@ -39,10 +37,8 @@ const esConexionActiva = (err: unknown) => {
 const avisarCambio = () => window.dispatchEvent(new Event(DOT_CONNECTOR_CHANGED));
 
 export default function AsistenteIA() {
-  const { user } = useAuth();
   const { confirm } = useConfirmDialog();
   const toast = useAppToast();
-  const esSuperadmin = getUserRoleNames(user).includes('SUPERADMIN');
 
   const [status, setStatus] = useState<DotStatus | null>(null);
   const [loading, setLoading] = useState(true);
@@ -79,7 +75,7 @@ export default function AsistenteIA() {
       statusRef.current = s;
       setStatus(s);
       setLoadError(null);
-      if (s.habilitado && esSuperadmin) void cargarRechazos();
+      if (s.habilitado && s.puedeVerRechazos) void cargarRechazos();
       if (opts.segundoPlano) avisarCambio();
     } catch (err) {
       if (consulta !== consultaRef.current) return;
@@ -90,7 +86,7 @@ export default function AsistenteIA() {
     } finally {
       if (consulta === consultaRef.current) setLoading(false);
     }
-  }, [esSuperadmin, cargarRechazos, toast]);
+  }, [cargarRechazos, toast]);
 
   useEffect(() => { void cargar(); }, [cargar]);
 
@@ -174,12 +170,19 @@ export default function AsistenteIA() {
     {
       key: 'lineaEnv',
       header: 'Línea para la lista blanca',
-      render: (r) => (r.lineaEnv == null ? <span className="asistente-ia__muted">—</span> : (
-        <span className="asistente-ia__envline asistente-ia__cell">
-          <code className="asistente-ia__raw" title={r.lineaEnv}>{r.lineaEnv}</code>
-          <Button size="sm" variant="ghost" icon={Copy} onClick={() => void copiar(r.lineaEnv ?? '', 'Línea copiada.')}>Copiar línea</Button>
-        </span>
-      )),
+      render: (r) => {
+        if (r.lineaEnv != null) {
+          return (
+            <span className="asistente-ia__envline asistente-ia__cell">
+              <code className="asistente-ia__raw" title={r.lineaEnv}>{r.lineaEnv}</code>
+              <span className="asistente-ia__muted">Agrega este valor a la lista (separado por coma); no reemplaces la lista.</span>
+              <Button size="sm" variant="ghost" icon={Copy} onClick={() => void copiar(r.valor, 'Valor copiado. Agrégalo a la lista, separado por coma.')}>Copiar valor</Button>
+            </span>
+          );
+        }
+        if (r.sospechoso) return <span className="asistente-ia__sospechoso">Sospechoso — no lo agregues</span>;
+        return <span className="asistente-ia__muted">—</span>;
+      },
     },
   ];
 
@@ -225,6 +228,9 @@ export default function AsistenteIA() {
                       {`Última desconexión: ${fmtFecha(status.ultimaRevocacion.en)} (${MOTIVOS[status.ultimaRevocacion.motivo] ?? status.ultimaRevocacion.motivo}).`}
                     </p>
                   )}
+                  {!instrucciones && (
+                    <p className="asistente-ia__muted">Primero pulsa Conectar aquí (vale 30 min); después sigue los pasos en ChatGPT.</p>
+                  )}
                   <div className="asistente-ia__actions">
                     <Button variant="primary" icon={Link2} loading={conectando} onClick={() => void conectar()}>Conectar</Button>
                     {status.conexion && (
@@ -247,7 +253,7 @@ export default function AsistenteIA() {
                   </section>
                 )}
 
-                {esSuperadmin && (
+                {status.puedeVerRechazos && (
                   <section className="asistente-ia__section" aria-labelledby="asistente-ia-rechazos">
                     <h2 id="asistente-ia-rechazos" className="asistente-ia__title">Intentos rechazados</h2>
                     <p className="asistente-ia__muted">
