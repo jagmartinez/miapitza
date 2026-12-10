@@ -107,7 +107,9 @@ export default function SettingsPage() {
         if (!alive) return;
         setSections(registry.sections);
         setDefs(registry.definitions);
-        setActiveSection(registry.sections[0]?.id ?? '');
+        // ?seccion=<id> abre esa sección directamente (p. ej. desde Asistente IA).
+        const pedida = new URLSearchParams(window.location.search).get('seccion');
+        setActiveSection(registry.sections.some((sec) => sec.id === pedida) ? pedida as string : registry.sections[0]?.id ?? '');
         const list = (branchRes.data?.data ?? []) as { id: number; name: string }[];
         setBranches(list.map((b) => ({ id: b.id, name: b.name })));
       } catch (err) {

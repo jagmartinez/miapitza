@@ -83,7 +83,7 @@ describe('AsistenteIA', () => {
     mocks.status.mockResolvedValue(conConexion);
     mocks.confirm.mockResolvedValueOnce(false);
     renderPage();
-    const conectar = await screen.findByRole('button', { name: 'Conectar' });
+    const conectar = await screen.findByRole('button', { name: 'Reconectar' });
     fireEvent.click(conectar);
     await waitFor(() => expect(mocks.confirm).toHaveBeenCalledWith(
       'Ya hay un asistente conectado. Si conectas otro, el anterior se desconectará.',
@@ -103,7 +103,7 @@ describe('AsistenteIA', () => {
     expect(screen.getByText('ChatGPT')).toBeInTheDocument();
     expect(screen.getByText('Leer informes y pendientes')).toBeInTheDocument();
     expect(screen.getByText('Sin actividad todavía')).toBeInTheDocument();
-    expect(screen.getByText('Usuario no disponible')).toBeInTheDocument();
+    expect(screen.getByText(/Usuario no disponible/)).toBeInTheDocument();
   });
 
   it('si el servidor responde DOT_CONEXION_ACTIVA, confirma y reintenta con reemplazar', async () => {
@@ -284,7 +284,7 @@ describe('AsistenteIA', () => {
 
   it('aviso de dominio visible', async () => {
     renderPage();
-    expect(await screen.findByText(`Solo inicia sesión si la dirección empieza con ${window.location.origin}`)).toBeInTheDocument();
+    expect(await screen.findByText(`Al autorizar, solo inicia sesión si la dirección empieza con ${new URL(MCP).origin}`)).toBeInTheDocument();
   });
 
   it('conexion.requiere2fa true → aviso de 2FA con enlace a seguridad; false → no', async () => {
@@ -309,7 +309,7 @@ describe('AsistenteIA', () => {
     mocks.status.mockResolvedValue({ ...conConexion, conexion: { ...conConexion.conexion, venceEn: '2027-01-08T15:00:00.000Z' } });
     renderPage();
     expect(await screen.findByText(/El permiso para proponer decisiones vence el/)).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'Topes del asistente' })).toHaveAttribute('href', '/settings');
+    expect(screen.getByRole('link', { name: 'Topes del asistente' })).toHaveAttribute('href', '/settings?seccion=asistente-ia');
   });
 
   it("muestra 'Sin revisiones todavía' si el asistente nunca leyó novedades", async () => {
@@ -331,7 +331,7 @@ describe('AsistenteIA', () => {
   it('enlace Configurar avisos a /settings (y solo con conexión no hay revisión que mostrar)', async () => {
     mocks.status.mockResolvedValue(conConexion);
     renderPage();
-    expect(await screen.findByRole('link', { name: 'Configurar avisos' })).toHaveAttribute('href', '/settings');
+    expect(await screen.findByRole('link', { name: 'Configurar avisos' })).toHaveAttribute('href', '/settings?seccion=asistente-ia');
   });
 
   it('sin conexión no hay fila de revisión de novedades', async () => {

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Copy, Link2, Unplug } from 'lucide-react';
+import { Copy, Link2, Settings2, Unplug } from 'lucide-react';
 import { Badge, Button, DataTable, EmptyState, LoadErrorState, PageContent, PageHeader, Skeleton, type Column } from '@/ui';
 import {
   DOT_CONNECTOR_CHANGED, dotConnectorAPI,
@@ -36,6 +36,8 @@ const esConexionActiva = (err: unknown) => {
   const res = (err as { response?: { status?: number; data?: { code?: string } } })?.response;
   return res?.status === 409 && res.data?.code === 'DOT_CONEXION_ACTIVA';
 };
+
+const AJUSTES = '/settings?seccion=asistente-ia';
 
 const avisarCambio = () => window.dispatchEvent(new Event(DOT_CONNECTOR_CHANGED));
 
@@ -207,6 +209,10 @@ export default function AsistenteIA() {
     },
   ];
 
+  const origenConector = (() => {
+    try { return status?.habilitado && status.mcpUrl ? new URL(status.mcpUrl).origin : window.location.origin; } catch { return window.location.origin; }
+  })();
+
   const bitacora = (
     <>
       <Link to="/configuracion/asistente-ia/propuestas" className="ui-button ui-button--secondary ui-button--md asistente-ia__link">
@@ -231,26 +237,35 @@ export default function AsistenteIA() {
               <div className="asistente-ia">
                 <section className="asistente-ia__section" aria-labelledby="asistente-ia-conexion">
                   <div className="asistente-ia__head">
-                    <h2 id="asistente-ia-conexion" className="asistente-ia__title">Conexión</h2>
-                    {status.conexion ? <Badge tone="success" dot>Conectado</Badge> : <Badge tone="neutral">Sin conexión</Badge>}
+                    <div className="asistente-ia__head-title">
+                      <h2 id="asistente-ia-conexion" className="asistente-ia__title">Conexión</h2>
+                      {status.conexion ? <Badge tone="success" dot>Conectado</Badge> : <Badge tone="neutral">Sin conexión</Badge>}
+                    </div>
+                    <div className="asistente-ia__actions">
+                      <Button variant={status.conexion ? 'secondary' : 'primary'} icon={Link2} loading={conectando} onClick={() => void conectar()}>
+                        {status.conexion ? 'Reconectar' : 'Conectar'}
+                      </Button>
+                      {status.conexion && (
+                        <Button variant="danger" icon={Unplug} loading={revocando} onClick={() => void revocar()}>Revocar</Button>
+                      )}
+                    </div>
                   </div>
                   {status.conexion ? (
                     <dl className="asistente-ia__facts">
                       <dt>Cliente</dt><dd>{status.conexion.cliente}</dd>
-                      <dt>Conectado por</dt><dd>{status.conexion.usuario?.nombre ?? 'Usuario no disponible'}</dd>
-                      <dt>Conectado el</dt><dd>{fmtFecha(status.conexion.conectadaEn)}</dd>
+                      <dt>Conectado por</dt><dd>{`${status.conexion.usuario?.nombre ?? 'Usuario no disponible'} · ${fmtFecha(status.conexion.conectadaEn)}`}</dd>
                       <dt>Última actividad</dt>
                       <dd>{status.conexion.ultimaActividad ? fmtFecha(status.conexion.ultimaActividad) : 'Sin actividad todavía'}</dd>
                       <dt>Última revisión de novedades</dt>
                       <dd>{status.conexion.ultimaRevisionNovedades ? fmtFecha(status.conexion.ultimaRevisionNovedades) : 'Sin revisiones todavía'}</dd>
-                      {status.conexion.venceEn && (
-                        <><dt>Vigencia</dt><dd>{`El permiso para proponer decisiones vence el ${fmtFecha(status.conexion.venceEn)}`}</dd></>
-                      )}
                       <dt>Permisos</dt>
                       <dd>
                         <ul className="asistente-ia__permisos">
-                          {status.conexion.permisos.map((p) => <li key={p}>{p}</li>)}
+                          {status.conexion.permisos.map((p) => <li key={p}><Badge tone="neutral">{p}</Badge></li>)}
                         </ul>
+                        {status.conexion.venceEn && (
+                          <span className="asistente-ia__muted">{`El permiso para proponer decisiones vence el ${fmtFecha(status.conexion.venceEn)}`}</span>
+                        )}
                       </dd>
                     </dl>
                   ) : (
@@ -262,26 +277,40 @@ export default function AsistenteIA() {
                       <Link to="/profile?tab=seguridad">Ir a seguridad de la cuenta</Link>
                     </p>
                   )}
-                  <p className="asistente-ia__muted">{`Solo inicia sesión si la dirección empieza con ${window.location.origin}`}</p>
-                  <p className="asistente-ia__muted">
-                    <Link to="/settings">Topes del asistente</Link>: límites de horas extra, días y propuestas por hora y por día.
-                  </p>
-                  <p className="asistente-ia__muted">
-                    <Link to="/settings">Configurar avisos</Link>: qué novedades recibe el asistente, su horario de silencio y cuántas por tipo.
-                  </p>
                   {!status.conexion && status.ultimaRevocacion && (
                     <p className="asistente-ia__muted">
                       {`Última desconexión: ${fmtFecha(status.ultimaRevocacion.en)} (${MOTIVOS[status.ultimaRevocacion.motivo] ?? status.ultimaRevocacion.motivo}).`}
                     </p>
                   )}
                   {!instrucciones && (
-                    <p className="asistente-ia__muted">Primero pulsa Conectar aquí (vale 30 min); después sigue los pasos en ChatGPT.</p>
+                    <p className="asistente-ia__muted">
+                      {status.conexion
+                        ? 'Reconectar solo hace falta para cambiar los permisos o conectar otra cuenta de ChatGPT.'
+                        : 'Primero pulsa Conectar aquí (vale 30 min); después sigue los pasos en ChatGPT.'}
+                    </p>
                   )}
-                  <div className="asistente-ia__actions">
-                    <Button variant="primary" icon={Link2} loading={conectando} onClick={() => void conectar()}>Conectar</Button>
-                    {status.conexion && (
-                      <Button variant="danger" icon={Unplug} loading={revocando} onClick={() => void revocar()}>Revocar</Button>
-                    )}
+                  <p className="asistente-ia__muted">{`Al autorizar, solo inicia sesión si la dirección empieza con ${origenConector}`}</p>
+                </section>
+
+                <section className="asistente-ia__section" aria-labelledby="asistente-ia-ajustes">
+                  <h2 id="asistente-ia-ajustes" className="asistente-ia__title">Ajustes</h2>
+                  <div className="asistente-ia__row">
+                    <div>
+                      <strong>Topes del asistente</strong>
+                      <p className="asistente-ia__muted">Límites de horas extra, días y propuestas por hora y por día.</p>
+                    </div>
+                    <Link to={AJUSTES} aria-label="Topes del asistente" className="ui-button ui-button--ghost ui-button--md asistente-ia__link">
+                      <Settings2 size={16} aria-hidden="true" /> Configurar
+                    </Link>
+                  </div>
+                  <div className="asistente-ia__row">
+                    <div>
+                      <strong>Avisos</strong>
+                      <p className="asistente-ia__muted">Qué novedades recibe el asistente, su horario de silencio y cuántas por tipo.</p>
+                    </div>
+                    <Link to={AJUSTES} aria-label="Configurar avisos" className="ui-button ui-button--ghost ui-button--md asistente-ia__link">
+                      <Settings2 size={16} aria-hidden="true" /> Configurar
+                    </Link>
                   </div>
                 </section>
 
@@ -305,6 +334,9 @@ export default function AsistenteIA() {
                     <p className="asistente-ia__muted">
                       Conexiones que no estaban en la lista blanca. Los valores los escribió quien intentó conectarse; agrégalos solo si reconoces el origen.
                     </p>
+                    {!rechazosLoading && !rechazosError && rechazos.length === 0 ? (
+                      <p className="asistente-ia__muted">No hay intentos rechazados recientes.</p>
+                    ) : (
                     <DataTable
                       ariaLabel="Intentos rechazados"
                       columns={columnas}
@@ -317,6 +349,7 @@ export default function AsistenteIA() {
                       hidePaginationIfSinglePage
                       stackOnMobile
                     />
+                    )}
                   </section>
                 )}
               </div>
