@@ -29,3 +29,5 @@ Mismo procedimiento que Fase 1, Task 10, Step 4:
 - Una lectura en el chat cuenta como revisión para el aviso "el asistente no ha revisado novedades" (N-1).
 - Si el servidor se cae justo al detectar stock u ocupación, o entre reclamar y enviar un aviso de stock, ese aviso puede no salir hasta el siguiente episodio o el recordatorio del día siguiente (N-2).
 - Un aviso sin confirmar deja de repetirse tras 12 revisiones si es urgente, o 3 si no, aunque no haya vencido (N-4).
+
+> La guía para el dueño (conectar, configurar y límites) está en `docs/guia-dueno-asistente-ia.md`; las secciones «Configuración del dot» y «Límites conocidos» de arriba quedan como notas de prueba.
