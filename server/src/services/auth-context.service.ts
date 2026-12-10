@@ -8,7 +8,7 @@ import { sha256Hex } from '../dot-connector/crypto';
  * Replica `auth.ts` (búsqueda del usuario, roles, permisos, empresa/sucursal,
  * zona horaria y caducidad de contraseña) para los tokens emitidos por OAuth.
  * No incluye `SessionService.isValid` ni la excepción por dispositivo, que
- * dependen del token de sesión. Cualquier cambio a `auth.ts:69-183` debe
+ * dependen del token de sesión. Cualquier cambio a el bloque de autenticación de `auth.ts` (función `authMiddleware`) debe
  * reflejarse aquí; `auth-context-parity.test.ts` lo comprueba.
  */
 export interface AuthContext {
