@@ -12,6 +12,8 @@ interface Props {
     hasPin?: boolean;
     pinMustChange?: boolean;
     pinTemporaryExpired?: boolean;
+    /** Role checkboxes changed but not saved yet: the server checks the saved roles. */
+    rolesUnsaved?: boolean;
     step: number;
     onAssigned?: () => void;
 }
@@ -20,7 +22,7 @@ interface Props {
  * "PIN de tablet" in the user edit modal. Lives inside the user form, so it never
  * submits it: its own button saves only the PIN, and Enter in the field does the same.
  */
-export function TabletPinSection({ userId, hasPin, pinMustChange, pinTemporaryExpired, step, onAssigned }: Props) {
+export function TabletPinSection({ userId, hasPin, pinMustChange, pinTemporaryExpired, rolesUnsaved, step, onAssigned }: Props) {
     const { success: showSuccess } = useAppToast();
     const [open, setOpen] = useState(false);
     const [pin, setPin] = useState('');
@@ -50,7 +52,7 @@ export function TabletPinSection({ userId, hasPin, pinMustChange, pinTemporaryEx
             : { tone: 'neutral' as const, label: 'Sin PIN' };
 
     async function save() {
-        if (saving) return;
+        if (saving || rolesUnsaved) return;
         const invalid = validateTabletPin(pin);
         if (invalid) {
             setError(invalid);
@@ -94,6 +96,12 @@ export function TabletPinSection({ userId, hasPin, pinMustChange, pinTemporaryEx
             <p><Badge tone={status.tone}>{status.label}</Badge></p>
             {open && (
                 <FormGrid>
+                    {rolesUnsaved && (
+                        <p role="alert">
+                            <Badge tone="warning">Roles sin guardar</Badge>{' '}
+                            Pulsa «Guardar cambios» y vuelve a abrir el usuario para asignar el PIN.
+                        </p>
+                    )}
                     {replacesOwnPin && (
                         <p role="alert">
                             <Badge tone="warning">Esta persona ya tiene su propio PIN</Badge>{' '}
@@ -122,7 +130,7 @@ export function TabletPinSection({ userId, hasPin, pinMustChange, pinTemporaryEx
                         />
                     </Field>
                     <div className={styles.inline}>
-                        <Button variant="primary" loading={saving} disabled={pin.length < 4} onClick={() => void save()}>
+                        <Button variant="primary" loading={saving} disabled={pin.length < 4 || rolesUnsaved === true} onClick={() => void save()}>
                             {replacesOwnPin ? 'Reemplazar PIN' : 'Guardar PIN'}
                         </Button>
                         <Button variant="ghost" disabled={saving} onClick={() => { setOpen(false); setPin(''); setError(null); }}>

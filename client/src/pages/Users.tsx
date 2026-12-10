@@ -154,6 +154,13 @@ export default function Users() {
         void loadData(undefined, true);
     }, [loadData]);
 
+    // The server checks the saved roles: a PIN cannot be assigned while role changes are pending.
+    const savedRoleIds = editingUser
+        ? (editingUser.userRoles ? editingUser.userRoles.map(ur => ur.role.id.toString()) : [editingUser.role.id.toString()])
+        : [];
+    const rolesUnsaved = !!editingUser
+        && [...new Set(formData.roleIds)].sort().join(',') !== [...new Set(savedRoleIds)].sort().join(',');
+
     const handleOpenSidebar = (user?: User) => {
         if (user) {
             setEditingUser(user);
@@ -670,6 +677,7 @@ export default function Users() {
                                     hasPin={editingUser.hasPin}
                                     pinMustChange={editingUser.pinMustChange}
                                     pinTemporaryExpired={editingUser.pinTemporaryExpired}
+                                    rolesUnsaved={rolesUnsaved}
                                     onAssigned={() => usersList.reload()}
                                 />
                             )}

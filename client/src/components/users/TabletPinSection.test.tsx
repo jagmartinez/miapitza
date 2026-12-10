@@ -112,6 +112,16 @@ describe('TabletPinSection', () => {
         expect(screen.queryByText('Esta persona ya tiene su propio PIN')).toBeNull();
     });
 
+    it('blocks assigning while role changes are unsaved', async () => {
+        render(<TabletPinSection step={4} userId={21} rolesUnsaved />);
+        await userEvent.click(screen.getByRole('button', { name: 'Asignar PIN temporal' }));
+        expect(screen.getByText('Roles sin guardar')).toBeTruthy();
+        await userEvent.type(screen.getByLabelText('PIN temporal'), '2580');
+        expect((screen.getByRole('button', { name: 'Guardar PIN' }) as HTMLButtonElement).disabled).toBe(true);
+        await userEvent.keyboard('{Enter}');
+        expect(h.setTemporaryPin).not.toHaveBeenCalled();
+    });
+
     it('does not warn when only a pending temporary PIN exists', async () => {
         render(<TabletPinSection step={4} userId={21} hasPin pinMustChange />);
         await userEvent.click(screen.getByRole('button', { name: 'Asignar PIN temporal' }));

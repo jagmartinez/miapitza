@@ -50,6 +50,17 @@ export class PinService {
             && roleNames.every((name) => pinRoles.includes(name) || PIN_COMPANION_ROLES.includes(name));
     }
 
+    /** Tells the admin which saved role blocks a tablet PIN (names only, no secrets). */
+    static pinRoleProblem(roleNames: string[]): string {
+        const pinRoles = PIN_ROLES as string[];
+        const unique = Array.from(new Set(roleNames));
+        const blocking = unique.filter((name) => !pinRoles.includes(name) && !PIN_COMPANION_ROLES.includes(name));
+        if (blocking.length > 0) {
+            return `El rol ${blocking.join(', ')} no puede usar PIN de tablet. Quítalo y guarda los cambios.`;
+        }
+        return `Para usar PIN de tablet necesita un rol guardado: ${pinRoles.join(', ')}.`;
+    }
+
     /** Same rule setPin enforces: PIN roles, or a discount supervisor (PIN never opens a session for them). */
     static canUsePin(roleNames: string[], permissionNames: string[]): boolean {
         return PinService.rolesAllowPin(roleNames) || permissionNames.includes(DISCOUNT_AUTHORIZE_PERMISSION);
@@ -265,7 +276,7 @@ export class PinService {
         }
         const roleNames = [user.role.name, ...user.userRoles.map((entry) => entry.role.name)];
         if (!PinService.rolesAllowPin(roleNames)) {
-            throw new PinError('El rol de este usuario no puede usar PIN de tablet', 403);
+            throw new PinError(PinService.pinRoleProblem(roleNames), 403);
         }
 
         const pinHash = await bcrypt.hash(pin, BCRYPT_ROUNDS);

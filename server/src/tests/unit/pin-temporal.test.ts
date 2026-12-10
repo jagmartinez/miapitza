@@ -223,6 +223,17 @@ describe('AuthService.pinLogin pinMustChange flag', () => {
     });
 });
 
+describe('PinService.pinRoleProblem', () => {
+    it('names the saved role that blocks the PIN', () => {
+        expect(PinService.pinRoleProblem(['COCINA', 'CHEF', 'EMPLEADO']))
+            .toBe('El rol COCINA no puede usar PIN de tablet. Quítalo y guarda los cambios.');
+    });
+    it('asks for a saved PIN role when only EMPLEADO is stored', () => {
+        expect(PinService.pinRoleProblem(['EMPLEADO', 'EMPLEADO']))
+            .toBe('Para usar PIN de tablet necesita un rol guardado: MESERO, CAJERO, HOST, BODEGA, CHEF.');
+    });
+});
+
 describe('PinService.temporaryPinExpired', () => {
     const now = Date.UTC(2026, 11, 10);
     it.each([
