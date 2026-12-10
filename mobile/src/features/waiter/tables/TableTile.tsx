@@ -16,9 +16,14 @@ export interface TableTileProps {
     dimmed?: boolean;
     onTap: () => void;
     onLongPress?: () => void;
+    /** Waiter's color (#rgb / #rrggbb); ignored when not a valid hex. */
+    waiterColor?: string | null;
 }
 
-export function TableTile({ id, label, state, lines, style, grouped, dimmed, onTap, onLongPress }: TableTileProps) {
+const HEX = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
+
+export function TableTile({ id, label, state, lines, style, grouped, dimmed, onTap, onLongPress, waiterColor }: TableTileProps) {
+    const color = state !== 'free' && waiterColor && HEX.test(waiterColor.trim()) ? waiterColor.trim() : null;
     const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
     const fired = useRef(false);
 
@@ -40,12 +45,12 @@ export function TableTile({ id, label, state, lines, style, grouped, dimmed, onT
     return (
         <button
             type="button"
-            className={`tile${grouped ? ' tile-grouped' : ''}${dimmed ? ' tile-dim' : ''}`}
+            className={`tile${grouped ? ' tile-grouped' : ''}${dimmed ? ' tile-dim' : ''}${color ? ' tile-waiter' : ''}`}
             data-testid={`tile-${id}`}
             data-state={state}
             aria-label={`Mesa ${label}, ${STATE_LABEL[state]}`}
             aria-disabled={dimmed || undefined}
-            style={style}
+            style={color ? ({ ...style, '--waiter': color } as CSSProperties) : style}
             onPointerDown={startPress}
             onPointerUp={clear}
             onPointerLeave={clear}

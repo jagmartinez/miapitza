@@ -114,6 +114,7 @@ export function FloorPlan({ plan, areaId, orders, now, onlyUserId, onlyState, ca
                         grouped={grouped}
                         dimmed={canPick ? !canPick(primary) : false}
                         lines={tileLines(label, state, order, now)}
+                        waiterColor={order?.user?.color}
                         style={{
                             left: `${((unit.x - box.x) / box.w) * 100}%`,
                             top: `${((unit.y - box.y) / box.h) * 100}%`,

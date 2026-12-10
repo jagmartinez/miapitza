@@ -46,7 +46,8 @@ export interface ActiveOrder {
     total?: number | string;
     guests?: number | null;
     createdAt?: string;
-    user?: { id: number; name: string } | null;
+    /** color: the waiter's hex color (Usuarios), painted on the tile. */
+    user?: { id: number; name: string; color?: string | null } | null;
     items?: { quantity: number; sentAt?: string | null; status?: string; voidedQuantity?: number }[];
 }
 
