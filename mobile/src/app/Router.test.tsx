@@ -7,6 +7,7 @@ import { appEvents } from '../core/events';
 import type { Services } from '../core/services';
 import { createSessionStore, memoryStore } from '../core/session';
 import { fakeApi, pathOf, session } from '../test/helpers';
+import { createAccountApi } from '../features/account/accountApi';
 
 function build() {
     const api = fakeApi(() => ({ data: { success: true, data: [] } }));
@@ -243,22 +244,69 @@ describe('stale branch name after re-registering (M1)', () => {
 });
 
 describe('Entrar como administrador (paired service tablet)', () => {
-    const admin = { ...session, token: 'tok-admin', user: { ...session.user, id: 1, name: 'Jefa Admin', role: { id: 2, name: 'ADMIN' }, roles: ['ADMIN'] } };
+    const adminUser = { ...session.user, id: 1, name: 'Jefa Admin', role: { id: 2, name: 'ADMIN' }, roles: ['ADMIN'] };
+    const waiterUser = { ...session.user, id: 8, name: 'Pepe Mesero' };
+    type LoginAnswer = { token: string; user: unknown };
 
-    async function openAdminLogin() {
-        const built = build();
-        await built.sessions.saveDeviceType('SERVICE_TABLET');
-        const clearDevice = vi.spyOn(built.sessions, 'clearDevice');
-        render(<Router services={built.services} />);
+    /** Real accountApi over a scripted http: the stored session is what the tests inspect. */
+    async function openAdminLogin(opts: { stored?: boolean } = {}) {
+        const pending: Array<(a: LoginAnswer) => void> = [];
+        let answer: LoginAnswer | 'defer' = { token: 'tok-admin', user: adminUser };
+        const api = fakeApi(async (config) => {
+            if (pathOf(config) === 'POST /auth/login') {
+                const data = answer === 'defer' ? await new Promise<LoginAnswer>((resolve) => pending.push(resolve)) : answer;
+                return { data: { success: true, data } };
+            }
+            return { data: { success: true, data: [] } };
+        });
+        const sessions = createSessionStore(memoryStore());
+        await sessions.saveDeviceType('SERVICE_TABLET');
+        await sessions.saveDeviceToken?.('dev-tok');
+        const realtime = { close: vi.fn(), reconnect: vi.fn(), connect: vi.fn(), subscribe: vi.fn(() => () => {}) };
+        const services = {
+            sessions,
+            http: api.http,
+            realtime,
+            deviceApi: { cancel: vi.fn().mockResolvedValue(undefined) },
+            pinApi: {
+                roster: vi.fn().mockResolvedValue([{ id: 7, name: 'Ana Perez', initials: 'AP', color: null }]),
+                login: vi.fn(async () => {
+                    await sessions.save(session);
+                    return session;
+                }),
+                logout: vi.fn(async () => sessions.clear()),
+            },
+            accountApi: createAccountApi({ http: api.http, sessions, realtime }),
+        } as unknown as Services;
+        const clearDevice = vi.spyOn(sessions, 'clearDevice');
+        if (opts.stored) await sessions.save({ ...session, token: 'tok-admin', user: adminUser });
+        render(<Router services={services} />);
         fireEvent.click(await screen.findByRole('button', { name: 'Entrar como administrador' }));
         await screen.findByRole('heading', { name: 'Entrar como administrador' });
-        return { ...built, clearDevice };
+        const logoutsWith = (token: string) => api.calls.filter((c) => pathOf(c) === 'POST /auth/logout' && c.headers.get('Authorization') === `Bearer ${token}`).length;
+        return {
+            services,
+            sessions,
+            realtime,
+            clearDevice,
+            logoutsWith,
+            answerWith: (a: LoginAnswer | 'defer') => (answer = a),
+            resolvePending: (a: LoginAnswer) => pending.shift()?.(a),
+        };
     }
     function signIn() {
         fireEvent.change(screen.getByLabelText('Usuario'), { target: { value: 'jefa' } });
         fireEvent.change(screen.getByLabelText('Contraseña'), { target: { value: 'secreta123' } });
         fireEvent.click(screen.getByRole('button', { name: 'Entrar' }));
     }
+    const pinIn = async () => {
+        fireEvent.click(await screen.findByRole('button', { name: /Ana Perez/ }));
+        for (const d of ['1', '2', '3', '4']) fireEvent.click(screen.getByRole('button', { name: d }));
+        fireEvent.click(screen.getByRole('button', { name: 'Entrar' }));
+        await screen.findByRole('button', { name: 'Mis mesas' });
+    };
+
+    afterEach(() => vi.useRealTimers());
 
     it('Cancelar returns to the PIN screen', async () => {
         await openAdminLogin();
@@ -266,36 +314,38 @@ describe('Entrar como administrador (paired service tablet)', () => {
         expect(await screen.findByText('Elige tu usuario')).toBeInTheDocument();
     });
 
-    it('an admin sees the account screens and "Volver a la tablet" logs out to the PIN screen, still paired', async () => {
-        const { services, sessions, clearDevice } = await openAdminLogin();
-        (services.accountApi.login as ReturnType<typeof vi.fn>).mockResolvedValue({ status: 'ok', session: admin });
-        (services.accountApi.logout as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
+    it('an admin sees the account screens; "Volver a la tablet" clears the stored session and keeps the tablet paired', async () => {
+        const { sessions, clearDevice, logoutsWith } = await openAdminLogin();
         signIn();
         expect(await screen.findByRole('region', { name: 'Modo administrador' })).toHaveTextContent('Jefa Admin');
+        expect((await sessions.load())?.token).toBe('tok-admin');
         expect(await screen.findByRole('button', { name: 'Salir' })).toBeInTheDocument(); // the account home
         fireEvent.click(screen.getByRole('button', { name: 'Volver a la tablet' }));
         expect(await screen.findByText('Elige tu usuario')).toBeInTheDocument();
-        expect(services.accountApi.logout).toHaveBeenCalled();
+        await waitFor(async () => expect(await sessions.load()).toBeNull());
+        await waitFor(() => expect(logoutsWith('tok-admin')).toBe(1));
         expect(clearDevice).not.toHaveBeenCalled();
         expect(await sessions.deviceType()).toBe('SERVICE_TABLET');
     });
 
     it('the account "Salir" also goes back to the PIN screen', async () => {
-        const { services } = await openAdminLogin();
-        (services.accountApi.login as ReturnType<typeof vi.fn>).mockResolvedValue({ status: 'ok', session: admin });
-        (services.accountApi.logout as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
+        const { sessions } = await openAdminLogin();
         signIn();
         fireEvent.click(await screen.findByRole('button', { name: 'Salir' }));
         expect(await screen.findByText('Elige tu usuario')).toBeInTheDocument();
+        await waitFor(async () => expect(await sessions.load()).toBeNull());
     });
 
-    it('a non-admin is told so and signed out at once; no session remains', async () => {
-        const { services, clearDevice } = await openAdminLogin();
-        (services.accountApi.login as ReturnType<typeof vi.fn>).mockResolvedValue({ status: 'ok', session });
-        (services.accountApi.logout as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
+    it('a non-admin is refused before anything is stored: no session, no realtime, token revoked', async () => {
+        const { sessions, realtime, clearDevice, logoutsWith, answerWith } = await openAdminLogin();
+        answerWith({ token: 'tok-mesero', user: waiterUser });
+        const save = vi.spyOn(sessions, 'save');
         signIn();
         expect(await screen.findByRole('alert')).toHaveTextContent('Solo un administrador puede entrar aquí');
-        expect(services.accountApi.logout).toHaveBeenCalledTimes(1);
+        expect(save).not.toHaveBeenCalled();
+        expect(await sessions.load()).toBeNull();
+        expect(realtime.reconnect).not.toHaveBeenCalled();
+        expect(logoutsWith('tok-mesero')).toBe(1);
         expect(screen.queryByRole('region', { name: 'Modo administrador' })).not.toBeInTheDocument();
         // The form is usable again.
         fireEvent.change(screen.getByLabelText('Contraseña'), { target: { value: 'otra' } });
@@ -303,13 +353,61 @@ describe('Entrar como administrador (paired service tablet)', () => {
         expect(clearDevice).not.toHaveBeenCalled();
     });
 
+    it('Cancelar with the login in flight: the late answer is revoked and never overwrites the waiter who signed in meanwhile', async () => {
+        const { sessions, realtime, logoutsWith, answerWith, resolvePending } = await openAdminLogin();
+        answerWith('defer');
+        signIn();
+        fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }));
+        await pinIn();
+        realtime.reconnect.mockClear();
+        resolvePending({ token: 'tok-late', user: adminUser });
+        await waitFor(() => expect(logoutsWith('tok-late')).toBe(1));
+        expect((await sessions.load())?.token).toBe('tok-1');
+        expect(screen.getByRole('button', { name: 'Mis mesas' })).toBeInTheDocument();
+        expect(screen.queryByRole('region', { name: 'Modo administrador' })).not.toBeInTheDocument();
+        expect(realtime.reconnect).not.toHaveBeenCalled();
+    });
+
+    it('Cancelar with the login in flight and nobody else: the tablet stays on the PIN screen with no session', async () => {
+        const { sessions, logoutsWith, answerWith, resolvePending } = await openAdminLogin();
+        answerWith('defer');
+        signIn();
+        fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }));
+        await screen.findByText('Elige tu usuario');
+        resolvePending({ token: 'tok-late', user: adminUser });
+        await waitFor(() => expect(logoutsWith('tok-late')).toBe(1));
+        expect(await sessions.load()).toBeNull();
+        expect(screen.getByText('Elige tu usuario')).toBeInTheDocument();
+        expect(screen.queryByRole('region', { name: 'Modo administrador' })).not.toBeInTheDocument();
+    });
+
+    it('the idle lock (on return from the background) logs the admin out to the PIN screen and clears the session', async () => {
+        const { sessions, logoutsWith } = await openAdminLogin();
+        signIn();
+        await screen.findByRole('region', { name: 'Modo administrador' });
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(Date.now() + 121_000);
+        act(() => {
+            document.dispatchEvent(new Event('visibilitychange'));
+        });
+        vi.useRealTimers();
+        expect(await screen.findByText('Elige tu usuario')).toBeInTheDocument();
+        await waitFor(async () => expect(await sessions.load()).toBeNull());
+        await waitFor(() => expect(logoutsWith('tok-admin')).toBe(1));
+    });
+
     it('an expired admin session lands on the PIN screen', async () => {
-        const { services } = await openAdminLogin();
-        (services.accountApi.login as ReturnType<typeof vi.fn>).mockResolvedValue({ status: 'ok', session: admin });
+        await openAdminLogin();
         signIn();
         await screen.findByRole('region', { name: 'Modo administrador' });
         act(() => appEvents.emit('session-expired'));
         expect(await screen.findByText('Elige tu usuario')).toBeInTheDocument();
         expect(screen.queryByRole('heading', { name: 'Entrar como administrador' })).not.toBeInTheDocument();
+    });
+
+    it('a stored admin session is revoked and cleared when the tablet starts', async () => {
+        const { sessions, logoutsWith } = await openAdminLogin({ stored: true });
+        await waitFor(() => expect(logoutsWith('tok-admin')).toBe(1));
+        expect(await sessions.load()).toBeNull();
     });
 });

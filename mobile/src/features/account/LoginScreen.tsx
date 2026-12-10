@@ -12,10 +12,12 @@ interface Props {
     title?: string;
     /** Shows a "Cancelar" button (e.g. back to the tablet PIN screen). */
     onCancel?: () => void;
+    /** Shared tablet: ask the browser / Android autofill not to offer saving or filling these credentials. */
+    noAutofill?: boolean;
 }
 
 /** Username + password (+ 2FA when the server asks) for personal phones. */
-export function LoginScreen({ api, onLoggedIn, notice, title = 'Mia Pitza Ops', onCancel }: Props) {
+export function LoginScreen({ api, onLoggedIn, notice, title = 'Mia Pitza Ops', onCancel, noAutofill = false }: Props) {
     const [username, setUsername] = useState('');
     const [password, setPassword] = useState('');
     const [code, setCode] = useState('');
@@ -56,10 +58,10 @@ export function LoginScreen({ api, onLoggedIn, notice, title = 'Mia Pitza Ops', 
                 <h1>{title}</h1>
                 {notice && <p className="muted" role="status">{notice}</p>}
                 <label className="field">Usuario
-                    <input value={username} autoCapitalize="none" autoComplete="username" onChange={(e) => setUsername(e.target.value)} />
+                    <input value={username} autoCapitalize="none" autoComplete={noAutofill ? 'off' : 'username'} onChange={(e) => setUsername(e.target.value)} />
                 </label>
                 <label className="field">Contraseña
-                    <input type="password" value={password} autoComplete="current-password" onChange={(e) => setPassword(e.target.value)} />
+                    <input type="password" value={password} autoComplete={noAutofill ? 'off' : 'current-password'} onChange={(e) => setPassword(e.target.value)} />
                 </label>
                 {needsCode && (
                     <label className="field">Código 2FA

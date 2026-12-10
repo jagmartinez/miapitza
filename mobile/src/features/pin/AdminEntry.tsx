@@ -7,7 +7,7 @@ export const NOT_ADMIN_MESSAGE = 'Solo un administrador puede entrar aquí. La s
 
 /** "Entrar como administrador" from the PIN screen: the password login, with Cancelar back to the PIN. */
 export function AdminLoginScreen({ api, onLoggedIn, onCancel }: { api: AccountApi; onLoggedIn: (session: Session) => Promise<string | void>; onCancel: () => void }) {
-    return <LoginScreen api={api} title="Entrar como administrador" onLoggedIn={onLoggedIn} onCancel={onCancel} />;
+    return <LoginScreen api={api} title="Entrar como administrador" onLoggedIn={onLoggedIn} onCancel={onCancel} noAutofill />;
 }
 
 /** Always visible over the admin screens on a shared tablet: the way back to the PIN screen. */

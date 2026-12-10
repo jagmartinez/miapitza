@@ -614,17 +614,21 @@ export function OrderScreen(props: OrderScreenProps) {
         return () => clearTimeout(id);
     }, [printMessage]);
     const [confirmBill, setConfirmBill] = useState(false);
-    /** One print at a time; a failure says why in the notice line. */
+    // Kept apart from `notice`: an order reload (any realtime event) clears the notice, and a failed print, possibly
+    // after the pre-invoice was issued, must stay readable until the next print.
+    const [printError, setPrintError] = useState<string | null>(null);
+    /** One print at a time; a failure says why in the alert line. */
     const printWith = async (action: () => Promise<string>, what: string) => {
         if (printingRef.current) return;
         printingRef.current = true;
         setPrinting(true);
         setNotice(null);
         setPrintMessage(null);
+        setPrintError(null);
         try {
             setPrintMessage(await action());
         } catch (cause) {
-            setNotice(printFailureMessage(cause, what));
+            setPrintError(printFailureMessage(cause, what));
         } finally {
             printingRef.current = false;
             setPrinting(false);
@@ -766,14 +770,14 @@ export function OrderScreen(props: OrderScreenProps) {
                 </span>
             </header>
             {savedData && !notice && <p className="muted pos-notice">Sin conexión · datos guardados</p>}
-            {(printing || printMessage) && !notice && !menuError && (
+            {(printing || printMessage) && !notice && !menuError && !printError && (
                 <p className="muted pos-notice" role="status">
                     {printing ? 'Imprimiendo…' : printMessage}
                 </p>
             )}
-            {(menuError || notice) && (
+            {(menuError || notice || printError) && (
                 <p className="error pos-notice" role="alert">
-                    {menuError ?? notice}
+                    {menuError ?? notice ?? printError}
                 </p>
             )}
             <div className="pos-body">
@@ -823,7 +827,7 @@ export function OrderScreen(props: OrderScreenProps) {
                     busy={busy}
                     sendCount={draft.sendCount}
                     sending={draft.sending}
-                    error={draft.error ?? notice}
+                    error={draft.error ?? notice ?? printError}
                     status={printing ? 'Imprimiendo…' : printMessage}
                     actions={actions}
                     onDeliver={deliver}

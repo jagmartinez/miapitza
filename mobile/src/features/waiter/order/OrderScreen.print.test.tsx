@@ -15,12 +15,13 @@ function setup(opts: { order?: unknown; permissions?: string[]; printer?: Record
             ? { configured: vi.fn().mockResolvedValue(false), printOrder: vi.fn(), printInvoice: vi.fn() }
             : { configured: vi.fn().mockResolvedValue(true), printOrder: vi.fn().mockResolvedValue(undefined), printInvoice: vi.fn().mockResolvedValue(undefined), ...(opts.printer ?? {}) };
     const invalidate = vi.fn().mockResolvedValue(undefined);
+    const realtime = makeRealtime();
     render(
         <OrderScreen
             session={userSession(opts.permissions ?? ALL_PERMISSIONS)}
             api={api}
             drafts={makeDrafts()}
-            realtime={makeRealtime()}
+            realtime={realtime}
             queue={null}
             orderId={102}
             tableId={2}
@@ -31,7 +32,7 @@ function setup(opts: { order?: unknown; permissions?: string[]; printer?: Record
             printer={printer as never}
         />,
     );
-    return { api, printer, invalidate };
+    return { api, printer, invalidate, realtime };
 }
 
 async function openMore() {
@@ -114,6 +115,19 @@ describe('OrderScreen printing', () => {
         const sheet = await openMore();
         fireEvent.click(await within(sheet).findByRole('button', { name: 'Imprimir pedido' }));
         expect(await screen.findByRole('alert')).toHaveTextContent(/^No se pudo imprimir el pedido: /);
+    });
+
+    it('a print failure after the pre-invoice survives later order reloads', async () => {
+        const { api, realtime } = setup({ printer: { printInvoice: vi.fn().mockRejectedValue(new PrinterError('unavailable')) } });
+        const sheet = await openMore();
+        fireEvent.click(await within(sheet).findByRole('button', { name: 'Imprimir cuenta' }));
+        fireEvent.click(within(await screen.findByRole('alertdialog', { name: 'Imprimir cuenta' })).getByRole('button', { name: 'Continuar' }));
+        expect(await screen.findByRole('alert')).toHaveTextContent(/^No se pudo imprimir la cuenta: /);
+        const loads = api.orderDetail.mock.calls.length;
+        realtime.emit('TABLE_STATUS_CHANGED', { tableId: 9 });
+        await waitFor(() => expect(api.orderDetail.mock.calls.length).toBeGreaterThan(loads));
+        await new Promise((r) => setTimeout(r, 50));
+        expect(screen.getByRole('alert')).toHaveTextContent(/^No se pudo imprimir la cuenta: /);
     });
 
     it('Imprimir cuenta confirms, issues the pre-invoice and prints the cuenta', async () => {
