@@ -1,5 +1,6 @@
 import type { Prisma } from '@prisma/client';
 import prisma from '../utils/prisma';
+import { dotNovedades, llamarSinFallo } from '../dot-connector/novedades/ganchos';
 import { SettingService } from './setting.service';
 import { SettingsScopeService } from './settings-scope.service';
 import { CashError } from './cash-errors';
@@ -360,102 +361,123 @@ export class CashArqueoService {
             usdBills: hasPhysicalBreakdown ? breakdown?.usdBills : undefined,
             exchangeRate: hasPhysicalBreakdown ? breakdown?.exchangeRate : undefined
         }, { rejectClosedFor: actorId });
-        const difference = preview.difference;
-        const isAdminOverride = actorRoles.some((role) => role === 'ADMIN' || role === 'SUPERADMIN');
-        const currencySymbol = await SettingService.getCurrencySymbol(companyId);
+        let rechazo: { diferencia: number; tolerancia: number } | null = null;
+        try {
+            const difference = preview.difference;
+            const isAdminOverride = actorRoles.some((role) => role === 'ADMIN' || role === 'SUPERADMIN');
+            const currencySymbol = await SettingService.getCurrencySymbol(companyId);
 
-        if (preview.requiresNote && !notes?.trim()) {
-            throw new CashError('Debe agregar una observación cuando exista diferencia dentro de tolerancia.', 400, 'CASH_NOTE_REQUIRED');
-        }
-
-        if (preview.exceedsTolerance) {
-            if (!(options?.forceClose && isAdminOverride)) {
-                const diffType = difference > 0 ? 'sobrante' : 'faltante';
-                const diffAmount = Math.abs(difference).toFixed(2);
-                if (!isAdminOverride) throw new CashError(BLIND_EXCEEDS_MESSAGE, 403, 'CASH_DIFF_EXCEEDS_TOLERANCE');
-                throw new CashError(
-                    `No se puede cerrar el turno con ${diffType} de ${currencySymbol} ${diffAmount}. ` +
-                    `La diferencia excede la tolerancia de ${currencySymbol} ${preview.tolerance.toFixed(2)}.`,
-                    403,
-                    'CASH_DIFF_EXCEEDS_TOLERANCE'
-                );
+            if (preview.requiresNote && !notes?.trim()) {
+                throw new CashError('Debe agregar una observación cuando exista diferencia dentro de tolerancia.', 400, 'CASH_NOTE_REQUIRED');
             }
 
-            if (!notes?.trim()) {
-                throw new CashError('El cierre forzado requiere una observación obligatoria.', 400, 'CASH_NOTE_REQUIRED');
-            }
-        }
-
-        return await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
-            await tx.$queryRaw`SELECT id FROM \`CashShift\` WHERE id = ${shiftId} AND companyId = ${companyId} FOR UPDATE`;
-            const lockedShift = await tx.cashShift.findFirst({
-                where: { id: shiftId, companyId },
-                include: { movements: { select: { type: true, amount: true } } }
-            });
-            if (!lockedShift) throw new Error('Turno de caja no encontrado');
-            if (lockedShift.endDate) {
-                throw new CashError('El turno de caja ya está cerrado', 409, 'CASH_SHIFT_ALREADY_CLOSED', {
-                    closedByMe: lockedShift.closedById === actorId
-                });
-            }
-
-            const expectedNowCents = Math.round(Number(lockedShift.startAmount) * 100)
-                + lockedShift.movements.reduce(
-                    (sum, movement) => sum + (
-                        movement.type === 'IN'
-                            ? Math.round(Number(movement.amount) * 100)
-                            : -Math.round(Number(movement.amount) * 100)
-                    ),
-                    0
-                );
-            const currentSummary = this.classifyDifference(
-                (Math.round(normalizedEndAmount * 100) - expectedNowCents) / 100,
-                preview.tolerance
-            );
-            if (currentSummary.requiresNote && !notes?.trim()) throw new CashError('Debe agregar una observación cuando exista diferencia dentro de tolerancia.', 400, 'CASH_NOTE_REQUIRED');
-            if (currentSummary.exceedsTolerance && !(options?.forceClose && isAdminOverride)) {
-                if (!isAdminOverride) throw new CashError(BLIND_EXCEEDS_MESSAGE, 403, 'CASH_DIFF_EXCEEDS_TOLERANCE');
-                throw new CashError(`No se puede cerrar el turno: la diferencia de ${currencySymbol} ${Math.abs(currentSummary.difference).toFixed(2)} excede la tolerancia.`, 403, 'CASH_DIFF_EXCEEDS_TOLERANCE');
-            }
-            if (currentSummary.exceedsTolerance && !notes?.trim()) throw new CashError('El cierre forzado requiere una observación obligatoria.', 400, 'CASH_NOTE_REQUIRED');
-
-            const updatedShift = await tx.cashShift.update({
-                where: { id: shiftId },
-                data: {
-                    endDate: new Date(),
-                    endAmount: normalizedEndAmount,
-                    difference: currentSummary.difference,
-                    closedById: actorId,
-                    forceClosed: currentSummary.exceedsTolerance
-                        && options?.forceClose === true
-                        && isAdminOverride,
-                    closingExchangeRate: hasPhysicalBreakdown && preview.countedBreakdown.usdBills > 0
-                        ? preview.countedBreakdown.exchangeRate
-                        : null,
-                    notes: notes || 'Cuadrado'
+            if (preview.exceedsTolerance) {
+                if (!(options?.forceClose && isAdminOverride)) {
+                    const diffType = difference > 0 ? 'sobrante' : 'faltante';
+                    const diffAmount = Math.abs(difference).toFixed(2);
+                    if (!isAdminOverride) {
+                        rechazo = { diferencia: difference, tolerancia: preview.tolerance };
+                        throw new CashError(BLIND_EXCEEDS_MESSAGE, 403, 'CASH_DIFF_EXCEEDS_TOLERANCE');
+                    }
+                    throw new CashError(
+                        `No se puede cerrar el turno con ${diffType} de ${currencySymbol} ${diffAmount}. ` +
+                        `La diferencia excede la tolerancia de ${currencySymbol} ${preview.tolerance.toFixed(2)}.`,
+                        403,
+                        'CASH_DIFF_EXCEEDS_TOLERANCE'
+                    );
                 }
-            });
 
-            if (hasPhysicalBreakdown && breakdown) {
-                // Delete existing counts if any
-                await tx.cashCount.deleteMany({ where: { shiftId } });
+                if (!notes?.trim()) {
+                    throw new CashError('El cierre forzado requiere una observación obligatoria.', 400, 'CASH_NOTE_REQUIRED');
+                }
+            }
 
-                // Create new counts
-                const countData = [
-                    ...(breakdown.bills || []).map(b => ({ ...b, type: 'BILL', shiftId })),
-                    ...(breakdown.coins || []).map(c => ({ ...c, type: 'COIN', shiftId })),
-                    ...(breakdown.usdBills || []).map(c => ({ ...c, type: 'USD_BILL', shiftId }))
-                ].filter(c => c.count > 0);
-
-                if (countData.length > 0) {
-                    await tx.cashCount.createMany({
-                        data: countData
+            const updatedShift = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+                await tx.$queryRaw`SELECT id FROM \`CashShift\` WHERE id = ${shiftId} AND companyId = ${companyId} FOR UPDATE`;
+                const lockedShift = await tx.cashShift.findFirst({
+                    where: { id: shiftId, companyId },
+                    include: { movements: { select: { type: true, amount: true } } }
+                });
+                if (!lockedShift) throw new Error('Turno de caja no encontrado');
+                if (lockedShift.endDate) {
+                    throw new CashError('El turno de caja ya está cerrado', 409, 'CASH_SHIFT_ALREADY_CLOSED', {
+                        closedByMe: lockedShift.closedById === actorId
                     });
                 }
-            }
 
+                const expectedNowCents = Math.round(Number(lockedShift.startAmount) * 100)
+                    + lockedShift.movements.reduce(
+                        (sum, movement) => sum + (
+                            movement.type === 'IN'
+                                ? Math.round(Number(movement.amount) * 100)
+                                : -Math.round(Number(movement.amount) * 100)
+                        ),
+                        0
+                    );
+                const currentSummary = this.classifyDifference(
+                    (Math.round(normalizedEndAmount * 100) - expectedNowCents) / 100,
+                    preview.tolerance
+                );
+                if (currentSummary.requiresNote && !notes?.trim()) throw new CashError('Debe agregar una observación cuando exista diferencia dentro de tolerancia.', 400, 'CASH_NOTE_REQUIRED');
+                if (currentSummary.exceedsTolerance && !(options?.forceClose && isAdminOverride)) {
+                    if (!isAdminOverride) {
+                        rechazo = { diferencia: currentSummary.difference, tolerancia: preview.tolerance };
+                        throw new CashError(BLIND_EXCEEDS_MESSAGE, 403, 'CASH_DIFF_EXCEEDS_TOLERANCE');
+                    }
+                    throw new CashError(`No se puede cerrar el turno: la diferencia de ${currencySymbol} ${Math.abs(currentSummary.difference).toFixed(2)} excede la tolerancia.`, 403, 'CASH_DIFF_EXCEEDS_TOLERANCE');
+                }
+                if (currentSummary.exceedsTolerance && !notes?.trim()) throw new CashError('El cierre forzado requiere una observación obligatoria.', 400, 'CASH_NOTE_REQUIRED');
+
+                const cerrado = await tx.cashShift.update({
+                    where: { id: shiftId },
+                    data: {
+                        endDate: new Date(),
+                        endAmount: normalizedEndAmount,
+                        difference: currentSummary.difference,
+                        closedById: actorId,
+                        forceClosed: currentSummary.exceedsTolerance
+                            && options?.forceClose === true
+                            && isAdminOverride,
+                        closingExchangeRate: hasPhysicalBreakdown && preview.countedBreakdown.usdBills > 0
+                            ? preview.countedBreakdown.exchangeRate
+                            : null,
+                        notes: notes || 'Cuadrado'
+                    }
+                });
+
+                if (hasPhysicalBreakdown && breakdown) {
+                    // Delete existing counts if any
+                    await tx.cashCount.deleteMany({ where: { shiftId } });
+
+                    // Create new counts
+                    const countData = [
+                        ...(breakdown.bills || []).map(b => ({ ...b, type: 'BILL', shiftId })),
+                        ...(breakdown.coins || []).map(c => ({ ...c, type: 'COIN', shiftId })),
+                        ...(breakdown.usdBills || []).map(c => ({ ...c, type: 'USD_BILL', shiftId }))
+                    ].filter(c => c.count > 0);
+
+                    if (countData.length > 0) {
+                        await tx.cashCount.createMany({
+                            data: countData
+                        });
+                    }
+                }
+
+                return cerrado;
+            });
+            if (updatedShift.forceClosed === true) {
+                llamarSinFallo(() => dotNovedades.cajaDescuadrada(companyId, shiftId, {
+                    diferencia: Number(updatedShift.difference), tolerancia: preview.tolerance, forzado: true,
+                }));
+            }
             return updatedShift;
-        });
+        } catch (e) {
+            if (rechazo) {
+                const r = rechazo;
+                llamarSinFallo(() => dotNovedades.cajaDescuadrada(companyId, shiftId, { ...r, forzado: false }));
+            }
+            throw e;
+        }
     }
 
     /**
