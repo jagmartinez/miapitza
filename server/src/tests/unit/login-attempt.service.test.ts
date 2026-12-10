@@ -1,6 +1,6 @@
 import { describe, expect, it, jest } from '@jest/globals';
 import type { LoginAttempt, PrismaClient } from '@prisma/client';
-import { GLOBAL_IP_KEY, LoginAttemptService, discountUserKey, normalizeIpKey } from '../../services/login-attempt.service';
+import { GLOBAL_IP_KEY, LoginAttemptService, discountUserKey, normalizeIpKey, stepUpUserKey } from '../../services/login-attempt.service';
 
 type Where = { userId: number; ipKey?: { in: string[] } };
 
@@ -64,7 +64,11 @@ function createSharedDatabase() {
         }),
     } as unknown as Pick<PrismaClient, '$transaction' | 'loginAttempt'>;
 
-    return { db, getRow: (userId: number, ipKey: string) => rows.get(key(userId, ipKey)) ?? null };
+    return {
+        db,
+        getRow: (userId: number, ipKey: string) => rows.get(key(userId, ipKey)) ?? null,
+        keysOf: (userId: number) => [...rows.values()].filter(r => r.userId === userId).map(r => r.ipKey).sort(),
+    };
 }
 
 const NOW = new Date('2026-07-23T12:00:00.000Z');
@@ -209,6 +213,78 @@ describe('LoginAttemptService', () => {
             await service.recordFailure(50, 'discount-auth:device:1');
             expect(shared.getRow(50, discountUserKey(50))?.failedCount).toBe(1);
             expect(shared.getRow(50, discountUserKey(50))?.lockedUntil).toBeNull();
+        });
+    });
+    describe('step-up del conector dot (N2)', () => {
+        it('recordStepUpFailure escribe solo filas dot-stepup:user:<id> y dot-stepup:<ip>; no toca * ni las filas del login', async () => {
+            const shared = createSharedDatabase();
+            const service = new LoginAttemptService(shared.db, { now: () => NOW });
+            await service.recordFailure(60, IP_A);
+            const loginRows = shared.keysOf(60);
+            await service.recordStepUpFailure(60, IP_B);
+            expect(shared.keysOf(60).filter(k => !loginRows.includes(k))).toEqual([`dot-stepup:${IP_B}`, stepUpUserKey(60)].sort());
+            expect(stepUpUserKey(60)).toBe('dot-stepup:user:60');
+            expect(shared.getRow(60, GLOBAL_IP_KEY)?.failedCount).toBe(1);
+            expect(shared.getRow(60, IP_A)?.failedCount).toBe(1);
+            expect(shared.getRow(60, IP_B)).toBeNull();
+        });
+
+        it('5 fallos de step-up bloquean el step-up 15 min en ambas filas; el primero no bloquea', async () => {
+            const shared = createSharedDatabase();
+            let now = NOW;
+            const service = new LoginAttemptService(shared.db, { now: () => now });
+            await service.recordStepUpFailure(61, IP_A);
+            await expect(service.assertStepUpAllowed(61, IP_A)).resolves.toBeUndefined();
+            for (let i = 0; i < 4; i += 1) await service.recordStepUpFailure(61, IP_A);
+            const until = new Date(NOW.getTime() + 15 * 60_000);
+            expect(shared.getRow(61, stepUpUserKey(61))?.lockedUntil).toEqual(until);
+            expect(shared.getRow(61, `dot-stepup:${IP_A}`)?.lockedUntil).toEqual(until);
+            await expect(service.assertStepUpAllowed(61, IP_A)).rejects.toThrow('temporarily locked');
+            // La fila del usuario bloquea también desde otra IP.
+            await expect(service.assertStepUpAllowed(61, IP_B)).rejects.toThrow('temporarily locked');
+            now = new Date(NOW.getTime() + 15 * 60_000 + 1);
+            await expect(service.assertStepUpAllowed(61, IP_A)).resolves.toBeUndefined();
+        });
+
+        it('4 fallos desde IPs distintas no bloquean; el quinto bloquea al usuario (umbral 5, no 50)', async () => {
+            const shared = createSharedDatabase();
+            const service = new LoginAttemptService(shared.db, { now: () => NOW });
+            for (let i = 0; i < 4; i += 1) await service.recordStepUpFailure(62, `192.0.2.${i}`);
+            await expect(service.assertStepUpAllowed(62, IP_B)).resolves.toBeUndefined();
+            await service.recordStepUpFailure(62, '192.0.2.9');
+            await expect(service.assertStepUpAllowed(62, IP_B)).rejects.toThrow('temporarily locked');
+        });
+
+        it('assertAllowed del login no se ve afectado por fallos de step-up', async () => {
+            const shared = createSharedDatabase();
+            const service = new LoginAttemptService(shared.db, { now: () => NOW });
+            for (let i = 0; i < 5; i += 1) await service.recordStepUpFailure(63, IP_A);
+            await expect(service.assertStepUpAllowed(63, IP_A)).rejects.toThrow('temporarily locked');
+            await expect(service.assertAllowed(63, IP_A)).resolves.toBeUndefined();
+            await expect(service.recordSuccess(63, IP_A)).resolves.toBeUndefined();
+        });
+
+        it('recordStepUpSuccess limpia solo las filas de step-up y lanza el bloqueo si lo hay', async () => {
+            const shared = createSharedDatabase();
+            const service = new LoginAttemptService(shared.db, { now: () => NOW });
+            await service.recordFailure(64, IP_A);
+            await service.recordStepUpFailure(64, IP_A);
+            await service.recordStepUpSuccess(64, IP_A);
+            expect(shared.getRow(64, stepUpUserKey(64))).toBeNull();
+            expect(shared.getRow(64, `dot-stepup:${IP_A}`)).toBeNull();
+            expect(shared.getRow(64, GLOBAL_IP_KEY)?.failedCount).toBe(1);
+            for (let i = 0; i < 5; i += 1) await service.recordStepUpFailure(64, IP_A);
+            await expect(service.recordStepUpSuccess(64, IP_A)).rejects.toThrow('temporarily locked');
+        });
+
+        it('una IP larga o con forma de fila de usuario no desborda la columna ni choca con la fila del usuario', async () => {
+            const shared = createSharedDatabase();
+            const service = new LoginAttemptService(shared.db, { now: () => NOW });
+            await service.recordStepUpFailure(65, 'x'.repeat(200));
+            await service.recordStepUpFailure(65, 'user:65');
+            const keys = shared.keysOf(65);
+            expect(keys.every(k => k.length <= 64)).toBe(true);
+            expect(shared.getRow(65, stepUpUserKey(65))?.failedCount).toBe(2);
         });
     });
 });

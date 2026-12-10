@@ -37,6 +37,16 @@ async function loadRequest(kind: ProposeInput['kind'], id: number, companyId: nu
         : null;
 }
 
+/** Estado de la solicitud de RH con el nombre que ve el asistente (no el valor interno de la BD). */
+function estadoSolicitud(status: string): string {
+    switch (status) {
+        case 'APPROVED': return 'aprobada';
+        case 'REJECTED': return 'rechazada';
+        case 'CANCELLED': return 'cancelada';
+        default: return 'ya no está pendiente';
+    }
+}
+
 /** `dd/mm HH:MM` en la zona de la empresa. */
 function venceTexto(d: Date, tz: string): string {
     const parts = (zone: string) => {
@@ -62,7 +72,7 @@ export async function proposeDecision(input: ProposeInput, t: ToolCtx, d: Decisi
     const row = await loadRequest(input.kind, input.requestId, companyId);
     if (!row) throw new DotToolError('Solicitud no encontrada');
     if (row.status === 'DRAFT') throw new DotToolError('La solicitud todavía no se ha enviado');
-    if (row.status !== 'PENDING') throw new DotToolError(`Esta solicitud ya se resolvió en MiaPitza (estado: ${row.status})`);
+    if (row.status !== 'PENDING') throw new DotToolError(`Esta solicitud ya se resolvió en MiaPitza (estado: ${estadoSolicitud(row.status)})`);
     if (row.userId === userId) throw new DotToolError('No puedes decidir tu propia solicitud');
     if (input.decision === 'REJECTED' && input.approvedMinutes !== null) {
         throw new DotToolError('minutosAprobados solo aplica al aprobar');

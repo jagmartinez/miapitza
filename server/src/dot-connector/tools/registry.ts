@@ -62,6 +62,8 @@ export class DotToolError extends Error {
 }
 
 const MSG_TIMEOUT = 'La consulta tardó demasiado; prueba con un periodo o una sucursal más acotados';
+/** Una tool de decisión puede haber creado la propuesta aunque la respuesta tarde: repetir la llamada devuelve la misma. */
+const MSG_TIMEOUT_DECISION = 'La operación tardó demasiado; repite la misma llamada o consulta estado_propuesta';
 const MSG_INTERNAL = 'Error interno; intenta de nuevo';
 const MSG_NO_AUTH = 'No autenticado';
 const MSG_SIN_DECISION =
@@ -207,7 +209,7 @@ async function runTool(
         if (outcome === TIMEOUT) {
             resultado = 'TIEMPO';
             logDot('tool_tiempo', { tool: def.name, clientId, familyId });
-            return errorResult(MSG_TIMEOUT);
+            return errorResult(decision ? MSG_TIMEOUT_DECISION : MSG_TIMEOUT);
         }
         resultado = 'OK';
         const { out, moneda, datosA } = outcome;

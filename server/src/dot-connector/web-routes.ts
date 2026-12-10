@@ -119,6 +119,9 @@ export function buildDotWebRouter(h: DotConnectorHandle | null, deps: { now?: ()
     const mcpUrl = h.cfg.resourceUrl;
     const router = express.Router();
     router.use(authMiddleware, requireRole('SUPERADMIN', 'ADMIN'));
+    // Propuestas del asistente: tras la autenticación y el rol de arriba; el módulo se carga solo con el conector encendido.
+    const { buildDotProposalRouter } = require('./proposal-routes') as typeof import('./proposal-routes');
+    router.use('/proposals', buildDotProposalRouter({ now: clock }));
 
     const nombreCliente = async (clientId: string): Promise<string> => {
         const client = await repo.findClient(clientId);

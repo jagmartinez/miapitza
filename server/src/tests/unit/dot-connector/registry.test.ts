@@ -291,6 +291,7 @@ describe('registerDecisionTools', () => {
     });
 
     afterEach(async () => {
+        jest.useRealTimers();
         for (const c of closers) await c();
         closers = [];
     });
@@ -393,6 +394,19 @@ describe('registerDecisionTools', () => {
         await client.callTool({ name: 'estado_propuesta', arguments: {} });
         expect(audit.mock.calls.map(c => (c[0] as AuditCall).action)).toEqual(['DOT_TOOL_CALL', 'DOT_TOOL_READ']);
         expect(run.mock.calls[0][2]).toBe(deps);
+    });
+
+    it('tiempo agotado en una tool de decisión → aviso propio (repite la llamada o consulta estado_propuesta), no el de lectura', async () => {
+        jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+        const slow = (async () => new Promise(resolve => setTimeout(() => resolve({ resumen: 'tarde', datos: {} }), 9000))) as DecisionToolDef<any>['run'];
+        const client = await setup(stubs(slow), authWith(DECIDE));
+        const pending = client.callTool({ name: 'proponer_decision_permiso', arguments: {} });
+        await jest.advanceTimersByTimeAsync(8000);
+        const r = await pending;
+        expect(r.isError).toBe(true);
+        expect(textOf(r)).toBe('La operación tardó demasiado; repite la misma llamada o consulta estado_propuesta');
+        expect(textOf(r)).not.toMatch(/periodo|sucursal/);
+        await jest.advanceTimersByTimeAsync(2000);
     });
 
     it('tercera llamada concurrente de la familia (lectura o decisión) → MSG_OCUPADO', async () => {

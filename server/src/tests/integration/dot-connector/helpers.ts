@@ -1,4 +1,5 @@
-import { expect } from '@jest/globals';
+import { expect, jest } from '@jest/globals';
+import { generate } from 'otplib';
 import crypto from 'node:crypto';
 import request from 'supertest';
 import type { Express } from 'express';
@@ -86,9 +87,9 @@ export const refreshBody = (clientId: string, refreshToken: string, over: Record
  * de CSRF, luego un GET bajo /api fija la cookie `csrf_token` y expone el
  * mismo valor en `X-CSRF-Token`.
  */
-export async function webLogin(app: Express, username: string, password: string) {
+export async function webLogin(app: Express, username: string, password: string, twoFactorCode?: string) {
     const agent = request.agent(app);
-    const login = await agent.post('/api/auth/login').send({ username, password });
+    const login = await agent.post('/api/auth/login').send({ username, password, ...(twoFactorCode ? { twoFactorCode } : {}) });
     expect(login.status).toBe(200);
     expect(String(login.headers['set-cookie'] ?? '')).toContain('auth_token=');
     const status = await agent.get('/api/dot-connector/status');
@@ -103,4 +104,18 @@ export type WebSession = Awaited<ReturnType<typeof webLogin>>;
 export function preAuthorize(s: WebSession, body: Record<string, unknown> = {}, withCsrf = true) {
     const r = s.agent.post('/api/dot-connector/pre-authorizations');
     return (withCsrf ? r.set('X-CSRF-Token', s.csrf) : r).send(body);
+}
+
+/**
+ * Fija `Date.now` (y con ello el `verify` de otplib del servidor, que toma la
+ * época de `Date.now()`); `new Date()` no se toca. Devuelve la función que lo restaura.
+ */
+export function withClock(ms: number): () => void {
+    const spy = jest.spyOn(Date, 'now').mockReturnValue(ms);
+    return () => spy.mockRestore();
+}
+
+/** Código TOTP de 6 dígitos de `secret` para el instante `epochMs` (por defecto, ahora). */
+export function totp(secret: string, epochMs: number = Date.now()): Promise<string> {
+    return generate({ secret, epoch: Math.floor(epochMs / 1000) });
 }

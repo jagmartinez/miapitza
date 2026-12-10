@@ -19,7 +19,20 @@ export const discountUserKey = (userId: number) => `discount-auth:user:${userId}
 // Per supervisor across all tablets: 10 wrong discount PINs in 15 minutes lock them out.
 const DISCOUNT_USER_MAX_FAILURES = 10;
 const DISCOUNT_USER_WINDOW_MS = 15 * 60 * 1000;
+/**
+ * Step-up 2FA del conector dot (confirmar o rechazar propuestas): filas propias
+ * `dot-stepup:user:<id>` y `dot-stepup:<ip>`, con el umbral y el bloqueo del login
+ * (5 fallos, 15 min) en ambas. Nunca lee ni escribe la fila '*' ni las del login.
+ */
+export const STEP_UP_KEY_PREFIX = 'dot-stepup:';
+export const stepUpUserKey = (userId: number) => `dot-stepup:user:${userId}`;
 const MAX_IP_KEY_LENGTH = 64;
+/** Fila por origen del step-up; cabe en `LoginAttempt.ipKey` y no puede coincidir con la fila del usuario. */
+export function stepUpIpKey(ip?: string | null): string {
+    let source = normalizeIpKey(ip).slice(0, MAX_IP_KEY_LENGTH - STEP_UP_KEY_PREFIX.length);
+    if (source.startsWith('user:')) source = 'unknown';
+    return `${STEP_UP_KEY_PREFIX}${source}`;
+}
 
 type LoginAttemptDatabase = Pick<PrismaClient, '$transaction' | 'loginAttempt'>;
 
@@ -94,12 +107,17 @@ export class LoginAttemptService {
         return typeof ip === 'string' && ip.startsWith(DISCOUNT_AUTH_KEY_PREFIX);
     }
 
+    private isStepUpKey(ip?: string | null): boolean {
+        return typeof ip === 'string' && ip.startsWith(STEP_UP_KEY_PREFIX);
+    }
+
     /**
      * [user-level row, per-source row]. Password logins use the '*' row;
-     * discount-PIN attempts use their own per-user key so the two never mix.
+     * discount-PIN and dot step-up attempts use their own per-user key so they never mix.
      */
     private keysFor(userId: number, ip?: string | null): string[] {
         if (this.isDiscountKey(ip)) return [discountUserKey(userId), String(ip)];
+        if (this.isStepUpKey(ip)) return [stepUpUserKey(userId), String(ip)];
         return [GLOBAL_IP_KEY, normalizeIpKey(ip)];
     }
 
@@ -145,10 +163,12 @@ export class LoginAttemptService {
                         if (current.lockedUntil && current.lockedUntil > now) continue;
                         const isGlobal = current.ipKey === globalKey;
                         const discount = isGlobal && this.isDiscountKey(ip);
+                        // Step-up: both rows use the login's per-IP threshold and lock, never the user-wide backoff.
+                        const stepUp = this.isStepUpKey(ip);
                         const threshold = discount ? DISCOUNT_USER_MAX_FAILURES
-                            : isGlobal ? this.globalMaxAttempts : this.maxAttempts;
+                            : isGlobal && !stepUp ? this.globalMaxAttempts : this.maxAttempts;
                         const duration = discount ? this.lockoutDurationMs
-                            : isGlobal ? this.globalBackoffMs : this.lockoutDurationMs;
+                            : isGlobal && !stepUp ? this.globalBackoffMs : this.lockoutDurationMs;
                         // The supervisor cap is a rolling 15 minute budget: stale failures do not count.
                         const stale = discount
                             && now.getTime() - current.lastAttemptAt.getTime() > DISCOUNT_USER_WINDOW_MS;
@@ -202,6 +222,19 @@ export class LoginAttemptService {
                 });
             }
         });
+    }
+
+    assertStepUpAllowed(userId: number, ip?: string | null): Promise<void> {
+        return this.assertAllowed(userId, stepUpIpKey(ip));
+    }
+
+    recordStepUpFailure(userId: number, ip?: string | null): Promise<void> {
+        return this.recordFailure(userId, stepUpIpKey(ip));
+    }
+
+    /** Lanza el error de bloqueo si otro intento fijó uno mientras se verificaba el código. */
+    recordStepUpSuccess(userId: number, ip?: string | null): Promise<void> {
+        return this.recordSuccess(userId, stepUpIpKey(ip));
     }
 
     async purgeStale(): Promise<number> {

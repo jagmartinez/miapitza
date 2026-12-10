@@ -126,10 +126,10 @@ describe('tools de decisión', () => {
         expect(open).not.toHaveBeenCalled();
     });
 
-    it.each([['APPROVED'], ['REJECTED'], ['CANCELLED']])('estado %s → ya se resolvió', async status => {
+    it.each([['APPROVED', 'aprobada'], ['REJECTED', 'rechazada'], ['CANCELLED', 'cancelada']])('estado %s → ya se resolvió, con el nombre público', async (status, publico) => {
         overtimeFind.mockResolvedValue({ id: 9, status, userId: 12, requestedMinutes: 60, user: { name: 'Ana' } } as never);
         const r = await horas();
-        expect(text(r)).toBe(`Esta solicitud ya se resolvió en MiaPitza (estado: ${status})`);
+        expect(text(r)).toBe(`Esta solicitud ya se resolvió en MiaPitza (estado: ${publico})`);
         expect(open).not.toHaveBeenCalled();
     });
 
