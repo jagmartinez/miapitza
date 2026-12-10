@@ -143,12 +143,20 @@ async function seedActor(c: Company, mark: string): Promise<Actor> {
 }
 
 /**
- * Sesión web con cookie y CSRF. El login usa un TOTP del paso actual (una vez por
- * usuario): `AuthService.login` no admite códigos de recuperación porque `validateCode`
- * lanza con un token que no tiene 6 dígitos.
+ * Sesión web con cookie y CSRF. El login usa un TOTP con el reloj fijo (una vez por usuario): así un cambio de
+ * paso de 30 s entre generar y verificar no lo vuelve intermitente. `AuthService.login` no admite códigos de
+ * recuperación porque `validateCode` lanza con un token que no tiene 6 dígitos.
  */
 async function sessionOf(a: Actor): Promise<WebSession> {
-    if (!a.session) a.session = await webLogin(app, a.username, PW, await totp(a.secret));
+    if (!a.session) {
+        const T = Date.now();
+        const restore = withClock(T);
+        try {
+            a.session = await webLogin(app, a.username, PW, await totp(a.secret, T));
+        } finally {
+            restore();
+        }
+    }
     return a.session;
 }
 
@@ -690,9 +698,10 @@ describe('confirmar', () => {
             const s = await sessionOf(a);
             const ot = await newOvertime(A);
             const p = await newProposal(a, 'OVERTIME', ot);
-            hook.overtime = async () => { throw new HrWorkforceError('x', 403, 'HR_OWNER_SCOPE_REQUIRED'); };
+            const msg = 'Esta operación de RH requiere alcance Owner sobre toda la empresa';
+            hook.overtime = async () => { throw new HrWorkforceError(msg, 403, 'HR_OWNER_SCOPE_REQUIRED'); };
             const res = await confirm(s, [p.id], nextCode(a));
-            expect(res.body.resultados[0].resultado).toBe('fallida');
+            expect(res.body.resultados).toEqual([{ id: p.id, resultado: 'fallida', mensaje: msg }]);
             await stillPending(p.id);
             expect((await overtimeRow(ot)).status).toBe('PENDING');
         });

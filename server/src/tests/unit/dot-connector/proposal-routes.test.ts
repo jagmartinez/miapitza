@@ -161,10 +161,14 @@ describe('POST confirm y decline', () => {
 
     it('un error que no es de step-up pasa al manejador de errores (500) sin filtrar su mensaje', async () => {
         confirmMod.confirmProposals.mockRejectedValue(new Error('SELECT secreto'));
-        jest.spyOn(console, 'error').mockImplementation(() => undefined);
-        const res = await request(makeApp()).post('/api/dot-connector/proposals/confirm').send({ ids: [1], codigo: '123456' });
+        const logged: string[] = [];
+        jest.spyOn(console, 'error').mockImplementation((...a: unknown[]) => { logged.push(JSON.stringify(a)); });
+        const res = await request(makeApp()).post('/api/dot-connector/proposals/confirm').send({ ids: [1], codigo: '918273' });
         expect(res.status).toBe(500);
         expect(JSON.stringify(res.body)).not.toContain('secreto');
+        // El manejador de errores registra ruta y mensaje, nunca el cuerpo: el código no llega al log.
+        expect(logged.length).toBeGreaterThan(0);
+        expect(logged.join(' ')).not.toContain('918273');
     });
 
     it.each([

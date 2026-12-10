@@ -48,7 +48,6 @@ const MSG_REINTENTAR = 'No se pudo aplicar; intenta de nuevo';
 const MSG_APLICANDO = 'Se está aplicando en MiaPitza; consulta su estado en unos segundos';
 const MSG_NO_ENCONTRADA = 'Propuesta no encontrada';
 const MSG_GENERICO = 'No se pudo aplicar la decisión; revísala en MiaPitza';
-const MSG_OWNER_SCOPE = 'Tu usuario ya no puede decidir solicitudes de RH de toda la empresa';
 
 /**
  * Textos fijos por código de RH. Lo que se guarda en `closedMessage` lo lee el
@@ -291,7 +290,7 @@ async function confirmOne(user: DecisionUser, id: number, now: Date): Promise<Re
             if (error.code === 'HR_OWNER_SCOPE_REQUIRED') {
                 // Carrera con un cambio de rol: sigue pendiente y no se pierde.
                 await releaseClaim(id, scope, now);
-                return { id, resultado: 'fallida', mensaje: MSG_OWNER_SCOPE };
+                return { id, resultado: 'fallida', mensaje: error.message };
             }
             if (error.code === 'HR_WORKFLOW_CAS_CONFLICT') return afterReconcile(p, now);
             const closedCode = error.code.slice(0, 64);
