@@ -277,7 +277,7 @@
 .plan-area {
     position: absolute;
     box-sizing: border-box;
-    border: 1px dashed var(--line-strong);
+    border: 1px solid var(--line-strong);
     border-radius: var(--radius-m);
     pointer-events: none;
 }

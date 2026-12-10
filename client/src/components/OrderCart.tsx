@@ -207,20 +207,24 @@ export default function OrderCart({
                 )}
 
                 <div className="totals-section">
-                    <div className="total-line">
-                        <span>Subtotal:</span>
-                        <span>{formatMoney(subtotal)}</span>
-                    </div>
+                    {(taxRate > 0 || discount > 0) && (
+                        <div className="total-line">
+                            <span>Subtotal:</span>
+                            <span>{formatMoney(subtotal)}</span>
+                        </div>
+                    )}
                     {discount > 0 && (
                         <div className="total-line discount-line">
                             <span>Descuento ({formatNumber(discount)}%):</span>
                             <span>-{formatMoney(discountAmount)}</span>
                         </div>
                     )}
-                    <div className="total-line">
-                        <span>IVA ({formatNumber(taxRate)}%):</span>
-                        <span>{formatMoney(tax)}</span>
-                    </div>
+                    {taxRate > 0 && (
+                        <div className="total-line">
+                            <span>IVA ({formatNumber(taxRate)}%):</span>
+                            <span>{formatMoney(tax)}</span>
+                        </div>
+                    )}
                     {tipRate > 0 && onTipToggle && (
                         <div className="total-line tip-line">
                             <Checkbox

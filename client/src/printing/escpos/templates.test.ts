@@ -24,13 +24,15 @@ function decodeByte(b: number, page: 'CP850' | 'WPC1252'): string {
     return HIGH[key] ?? '?';
 }
 
-interface Row { text: string; double: boolean }
+interface Row { text: string; double: boolean; tall: boolean }
 /** Quita secuencias ESC/GS y decodifica con la página; devuelve cada línea con su tamaño. */
 function rows(bytes: Uint8Array, page: 'CP850' | 'WPC1252' = 'CP850'): Row[] {
     const out: Row[] = [];
     let cur = '';
     let dbl = false;
     let lineDouble = false;
+    let tall = false;
+    let lineTall = false;
     for (let i = 0; i < bytes.length; i++) {
         const b = bytes[i];
         if (b === 0x1b) {
@@ -38,14 +40,21 @@ function rows(bytes: Uint8Array, page: 'CP850' | 'WPC1252' = 'CP850'): Row[] {
             i += c === 0x40 ? 1 : 2;
         } else if (b === 0x1d) {
             const c = bytes[i + 1];
-            if (c === 0x21) dbl = bytes[i + 2] === 0x11;
+            if (c === 0x21) {
+                dbl = bytes[i + 2] === 0x11;
+                tall = bytes[i + 2] === 0x01;
+            }
             i += c === 0x56 ? 3 : 2;
         } else if (b === 0x0a) {
-            out.push({ text: cur, double: lineDouble });
+            out.push({ text: cur, double: lineDouble, tall: lineTall });
             cur = '';
             lineDouble = false;
+            lineTall = false;
         } else {
-            if (!cur) lineDouble = dbl;
+            if (!cur) {
+                lineDouble = dbl;
+                lineTall = tall;
+            }
             cur += decodeByte(b, page);
         }
     }
@@ -205,6 +214,17 @@ const snapshot: PrintableInvoiceSnapshot = {
 };
 
 describe('invoiceTicket', () => {
+    it('sin IVA (desactivado o 0%) no imprime IVA ni subtotales; con descuento conserva Subtotal bruto', () => {
+        const noTax = { ...snapshot, tax: 0, taxRatePercent: 0, discount: 0 };
+        const t = decode(invoiceTicket(noTax, 'factura', cfg, UTC));
+        for (const s of ['IVA', 'Subtotal bruto', 'Subtotal neto']) expect(t).not.toContain(s);
+        expect(t).toContain('TOTAL');
+        const withDiscount = decode(invoiceTicket({ ...noTax, discount: 2.5 }, 'factura', cfg, UTC));
+        expect(withDiscount).toContain('Subtotal bruto');
+        expect(withDiscount).toContain('Descuento');
+        expect(withDiscount).not.toContain('IVA');
+    });
+
     it('factura con rótulos del HTML', () => {
         const b = invoiceTicket(snapshot, 'factura', cfg, UTC);
         const t = decode(b);
@@ -336,7 +356,11 @@ describe('orderTicket (Imprimir comanda, sin dinero)', () => {
         const note = r.findIndex((x) => x.text.startsWith('NOTA:'));
         expect(note).toBeGreaterThan(r.findIndex((x) => x.text.startsWith('Personas')));
         expect(note).toBeLessThan(r.findIndex((x) => x.text.startsWith('2 x Pizza')));
-        expect(r[note].double).toBe(true);
+        expect(r[note].tall).toBe(true);
+        expect(r[note].double).toBe(false);
+        const item = r.find((x) => x.text.startsWith('2 x Pizza'))!;
+        expect(item.tall).toBe(true);
+        expect(r.find((x) => x.text.startsWith('  + Sin cebolla'))!.tall).toBe(false);
         expect(r[note - 1].text).toBe('='.repeat(48));
         expect(decode(b).replace(/\n/g, ' ')).toContain('NOTA: no agregar mariscos, cliente alérgico');
         expect(allFit(b)).toBe(true);

@@ -60,6 +60,11 @@ function writer(cfg: EscPosConfig) {
         wrapped(s: string, w = width) {
             for (const l of wrap(t(s), w)) b.text(l);
         },
+        tall(s: string) {
+            b.size('tall');
+            for (const l of wrap(t(s), width)) b.text(l);
+            b.size('normal');
+        },
         big(s: string, w = double) {
             b.size('double');
             for (const l of wrap(t(s), w)) b.text(l);
@@ -198,10 +203,14 @@ export function invoiceTicket(s: PrintableInvoiceSnapshot, kind: 'cuenta' | 'fac
     b.rule('-');
 
     if (s.displayMode !== 'SUMMARY') b.line('Artículos', String(s.items.reduce((sum, it) => sum + it.quantity, 0)));
-    b.line('Subtotal bruto', m(s.grossSubtotal));
+    // IVA off or 0%: no IVA line; the subtotals only when a discount needs them to add up.
+    const taxed = Number(s.tax) > 0;
+    if (taxed || s.discount > 0) b.line('Subtotal bruto', m(s.grossSubtotal));
     if (s.discount > 0) b.line('Descuento', `-${m(s.discount)}`);
-    b.line('Subtotal neto', m(s.subtotal));
-    b.line(`IVA (${s.taxRatePercent}%)`, m(s.tax));
+    if (taxed) {
+        b.line('Subtotal neto', m(s.subtotal));
+        b.line(`IVA (${s.taxRatePercent}%)`, m(s.tax));
+    }
     if (s.tipAmount > 0) b.line(`Propina (${s.tipRatePercent}%)`, m(s.tipAmount));
     // TOTAL in double size, amount flush right; on narrow paper a large amount goes under the label, never cut.
     const total = m(s.total);
@@ -286,14 +295,14 @@ export function orderTicket(o: OrderTicketData, cfg: EscPosConfig, opts: Templat
     const comment = o.comment?.replace(/\s+/g, ' ').trim().slice(0, ORDER_COMMENT_MAX);
     if (comment) {
         b.rule('=').bold(true);
-        w.big(`NOTA: ${comment}`);
+        w.tall(`NOTA: ${comment}`);
         b.bold(false).rule('=');
     } else b.rule('-');
 
     const printLine = (it: OrderTicketLine) => {
-        b.bold(true);
+        b.bold(true).size('tall');
         w.lines(w.bullet('', w.t(`${it.quantity} x ${it.name}${it.unsent ? ' (sin enviar)' : ''}`)));
-        b.bold(false);
+        b.size('normal').bold(false);
         lineDetails(w, it.modifiers, it.notes?.trim() || null);
     };
     const seated = o.items.some((it) => it.seat != null);

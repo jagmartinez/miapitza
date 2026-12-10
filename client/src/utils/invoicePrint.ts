@@ -209,6 +209,8 @@ function renderTicket(
     const issuedAt = new Date(invoice.date).toLocaleString('es-NI', { dateStyle: 'short', timeStyle: 'short' });
     const isPreInvoice = documentType === 'PRE_INVOICE';
     const isSummary = invoice.displayMode === 'SUMMARY';
+    // IVA off or 0%: no IVA line; the subtotals only when a discount needs them to add up.
+    const taxed = Number(invoice.tax) > 0;
     const title = isPreInvoice
         ? `Prefactura de orden #${invoice.orderId}`
         : `Factura ${invoice.invoiceNumber}`;
@@ -248,10 +250,10 @@ function renderTicket(
     <hr class="sep">
     <div class="totals">
         ${isSummary ? '' : `<div class="row small"><span class="label">Artículos</span><span>${e(itemCount)}</span></div>`}
-        <div class="row"><span>Subtotal bruto</span><span>${amount(invoice.grossSubtotal)}</span></div>
+        ${taxed || invoice.discount > 0 ? `<div class="row"><span>Subtotal bruto</span><span>${amount(invoice.grossSubtotal)}</span></div>` : ''}
         ${invoice.discount > 0 ? `<div class="row"><span>Descuento</span><span>-${amount(invoice.discount)}</span></div>` : ''}
-        <div class="row"><span>Subtotal neto</span><span>${amount(invoice.subtotal)}</span></div>
-        <div class="row"><span>IVA (${e(invoice.taxRatePercent)}%)</span><span>${amount(invoice.tax)}</span></div>
+        ${taxed ? `<div class="row"><span>Subtotal neto</span><span>${amount(invoice.subtotal)}</span></div>
+        <div class="row"><span>IVA (${e(invoice.taxRatePercent)}%)</span><span>${amount(invoice.tax)}</span></div>` : ''}
         ${invoice.tipAmount > 0 ? `<div class="row"><span>Propina (${e(invoice.tipRatePercent)}%)</span><span>${amount(invoice.tipAmount)}</span></div>` : ''}
         <div class="row grand"><span>TOTAL</span><span>${amount(invoice.total)}</span></div>
     </div>

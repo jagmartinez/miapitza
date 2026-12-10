@@ -265,7 +265,11 @@ type FooterProps = Pick<TicketPanelProps, 'total' | 'pricing' | 'unsentTotal' | 
 export function TicketFooter({ total, pricing, unsentTotal, sendCount, sending, canEdit, actions, onSend }: FooterProps) {
     const [moreOpen, setMoreOpen] = useState(false);
     const { unsentGross, rateKnown } = unsentWithTax(pricing, unsentTotal);
-    const hasPricing = !!pricing && pricing.subtotal > 0;
+    // IVA is the server field; an order without one shows what is left between subtotal, discount, tip and total.
+    const tax = pricing ? (pricing.tax ?? Math.max(0, total - (pricing.subtotal - pricing.discount) - pricing.tip)) : 0;
+    // IVA off or 0%: no IVA row, and Subtotal only when a discount or tip needs it to add up.
+    const taxed = tax > 0.005;
+    const hasPricing = !!pricing && pricing.subtotal > 0 && (taxed || pricing.discount > 0 || pricing.tip > 0);
     return (
         <footer className="ticket-foot">
             {/* Same rows in every state: without sent lines the block is a hidden placeholder so the buttons never jump. */}
@@ -287,11 +291,12 @@ export function TicketFooter({ total, pricing, unsentTotal, sendCount, sending, 
                             <span>{`− ${money(pricing.discount)}`}</span>
                         </div>
                     )}
-                    {/* IVA is the server field; an order without one shows what is left between subtotal, discount, tip and total. */}
-                    <div className="ticket-line">
-                        <span>IVA</span>
-                        <span>{money(pricing.tax ?? Math.max(0, total - (pricing.subtotal - pricing.discount) - pricing.tip))}</span>
-                    </div>
+                    {taxed && (
+                        <div className="ticket-line">
+                            <span>IVA</span>
+                            <span>{money(tax)}</span>
+                        </div>
+                    )}
                     {pricing.tip > 0 && (
                         <div className="ticket-line">
                             <span>Propina</span>

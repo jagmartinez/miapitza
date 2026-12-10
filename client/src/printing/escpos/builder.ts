@@ -34,8 +34,9 @@ export class EscPosBuilder {
     bold(on: boolean) {
         return this.raw(ESC, 0x45, on ? 1 : 0);
     }
-    size(s: 'normal' | 'double') {
-        return this.raw(GS, 0x21, s === 'double' ? 0x11 : 0x00);
+    /** 'tall' = double height at normal width (a line still fits `width` characters). */
+    size(s: 'normal' | 'tall' | 'double') {
+        return this.raw(GS, 0x21, s === 'double' ? 0x11 : s === 'tall' ? 0x01 : 0x00);
     }
     invert(on: boolean) {
         return this.raw(GS, 0x42, on ? 1 : 0);
