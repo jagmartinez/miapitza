@@ -42,6 +42,8 @@ async function checkCode(token: string, storedSecret: string, userId?: number): 
     const result = await verify({
         secret,
         token,
+        // Un paso (30 s) hacia atrás: tolera el reloj del teléfono y el cambio de paso al teclear. Nunca hacia delante.
+        epochTolerance: [30, 0],
         ...(afterTimeStep !== undefined ? { afterTimeStep } : {}),
     });
     if (result.valid !== true) return false;
