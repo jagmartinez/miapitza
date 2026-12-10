@@ -150,6 +150,52 @@ describe('detector de stock crítico (BD real)', () => {
         expect(await filas(A)).toHaveLength(2);
     });
 
+    it('aviso nuevo en silencio (23:30 local) sella la fecha del fin del silencio: a las 07:05 no sale el recordatorio; al día siguiente sí', async () => {
+        const { A, wA } = await escenario();
+        const p = await producto(A, wA, 10, 4);
+        expect(await correr(A, new Date('2026-12-11T05:30:00.000Z'))).toBe(1); // 23:30 local del 10-dic
+        expect((await estado(A, p)).fecha).toBe('2026-12-11');
+        const [aviso] = await filas(A);
+        // Retenida hasta el fin del silencio (07:00 local del 11-dic).
+        expect(aviso.visibleDesde).toEqual(new Date('2026-12-11T13:00:00.000Z'));
+        expect(await correr(A, new Date('2026-12-11T13:05:00.000Z'))).toBe(0); // 07:05 local
+        expect(await filas(A)).toHaveLength(1);
+        expect(await correr(A, new Date('2026-12-12T13:05:00.000Z'))).toBe(1); // 07:05 del día siguiente
+        expect((await filas(A))[1]).toMatchObject({ dedupeKey: 'stock:rec:2026-12-12' });
+    });
+
+    it('aviso nuevo de madrugada (03:00 local) sella el mismo día; fuera de silencio sella hoy', async () => {
+        const { A, wA } = await escenario();
+        const p = await producto(A, wA, 10, 4);
+        expect(await correr(A, new Date('2026-12-11T09:00:00.000Z'))).toBe(1); // 03:00 local del 11-dic
+        expect((await estado(A, p)).fecha).toBe('2026-12-11');
+        expect(await correr(A, new Date('2026-12-11T13:05:00.000Z'))).toBe(0);
+        const q = await producto(A, wA, 10, 4);
+        expect(await correr(A, new Date('2026-12-11T18:00:00.000Z'))).toBe(1); // 12:00 local, un producto nuevo
+        expect((await estado(A, q)).fecha).toBe('2026-12-11');
+    });
+
+    it('stock negativo con mínimo 0: al volver a ≥ 0 se rearma y una nueva sobreventa avisa; dentro de las 4 h reactiva sin avisar', async () => {
+        const { A, wA } = await escenario();
+        const p = await producto(A, wA, 0, -3);
+        expect(await correr(A)).toBe(1);
+        expect((await estado(A, p)).activo).toBe(true);
+        await poner(p, 0);
+        await correr(A, new Date(T0.getTime() + 15 * MIN));
+        expect((await estado(A, p)).activo).toBe(false);
+        // Nueva sobreventa pasadas las 4 h del episodio anterior: otro aviso.
+        await poner(p, -2);
+        expect(await correr(A, new Date(T0.getTime() + 5 * HOUR))).toBe(1);
+        expect(await filas(A)).toHaveLength(2);
+        expect((await estado(A, p)).episodio).toBe(2);
+        // Se repone y vuelve a caer en menos de 4 h: sin tercer aviso.
+        await poner(p, 1);
+        await correr(A, new Date(T0.getTime() + 5 * HOUR + 15 * MIN));
+        await poner(p, -1);
+        expect(await correr(A, new Date(T0.getTime() + 5 * HOUR + 30 * MIN))).toBe(0);
+        expect(await filas(A)).toHaveLength(2);
+    });
+
     it('dos correrDetectores concurrentes (Promise.all) → una sola novedad', async () => {
         const { A, wA } = await escenario();
         const ids: number[] = [];

@@ -349,7 +349,18 @@ describe('barrido de respaldo', () => {
         expect(await d.correr(1, DIA)).toBe(1);
         expect(emitidas().map((e) => e.dedupeKey)).toEqual(['nps:resp:41', 'nps:resp:42']);
         expect(estados.get('barrido:encuestas')!.episodio).toBe(41);
-        expect((prisma.surveyResponse.findMany as any).mock.calls[0][0].where).toEqual({ companyId: 1, id: { gt: 40 }, nps: { lte: 6 } });
+        expect((prisma.surveyResponse.findMany as any).mock.calls[0][0].where).toEqual({
+            companyId: 1, id: { gt: 40 }, nps: { lte: 6 }, createdAt: { gte: new Date(DIA.getTime() - 2 * HOUR) },
+        });
+    });
+
+    it('barrido de encuestas: solo mira las de las últimas 2 h (reloj de la corrida), no las de antes de una caída larga', async () => {
+        const d = preparar({ maxEncuesta: 40 });
+        await d.correr(1, DIA);
+        const find = jest.spyOn(prisma.surveyResponse, 'findMany').mockResolvedValue([] as never);
+        const luego = new Date(DIA.getTime() + 10 * HOUR);
+        await d.correr(1, luego);
+        expect((find.mock.calls[0][0] as any).where.createdAt).toEqual({ gte: new Date(luego.getTime() - 2 * HOUR) });
     });
 
     it('barrido de encuestas: sin errores avanza hasta la última', async () => {

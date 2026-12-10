@@ -55,12 +55,15 @@ export const detectorBarrido: Detector = {
             await emitirCajaDescuadrada(companyId, c.id, { diferencia: Number(c.difference), tolerancia, forzado: true });
             faltantes += 1;
         }
-        return faltantes + (await barrerEncuestas(companyId));
+        return faltantes + (await barrerEncuestas(companyId, desde));
     },
 };
 
-/** `episodio` del estado hace de `ultimoId`; avanza solo hasta la última emisión correcta. */
-async function barrerEncuestas(companyId: number): Promise<number> {
+/**
+ * `episodio` del estado hace de `ultimoId`; avanza solo hasta la última emisión correcta. Solo mira encuestas de la
+ * ventana (2 h, reloj de la BD): tras una caída larga no se inunda de avisos viejos.
+ */
+async function barrerEncuestas(companyId: number, desde: Date): Promise<number> {
     await asegurarEstado(companyId, [CLAVE_ENCUESTAS]);
     const ultimoId = (await leerEstado(companyId, CLAVE_ENCUESTAS))?.episodio ?? 0;
     if (ultimoId === 0) {
@@ -71,7 +74,7 @@ async function barrerEncuestas(companyId: number): Promise<number> {
     }
     const umbral = await SettingsScopeService.getNumber(companyId, null, 'dot_nps_low_score');
     const filas = await prisma.surveyResponse.findMany({
-        where: { companyId, id: { gt: ultimoId }, nps: { lte: umbral } },
+        where: { companyId, id: { gt: ultimoId }, nps: { lte: umbral }, createdAt: { gte: desde } },
         select: { id: true, branchId: true, nps: true },
         orderBy: { id: 'asc' },
         take: TOPE,

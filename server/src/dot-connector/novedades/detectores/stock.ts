@@ -12,7 +12,7 @@ import {
     activarSinEpisodio, asegurarEstado, devolverFlanco, devolverRecordatorio, listarEstados, reclamarFlanco,
     reclamarRecordatorio, soltarFlancos,
 } from '../repo';
-import { enSilencio } from '../silencio';
+import { enSilencio, finDelSilencio } from '../silencio';
 import type { Detector } from './index';
 
 /**
@@ -30,7 +30,10 @@ interface Bajo { productId: number; currentStock: number; minStock: number }
 
 const item = (b: Bajo) => ({ productoId: b.productId, existencia: b.currentStock, minimo: b.minStock });
 
-/** Bloquea las filas de estado en orden de id: dos réplicas se serializan y la segunda ya no gana nada. */
+/**
+ * Bloquea las filas de estado: InnoDB toma los bloqueos en el orden del índice (companyId, clave), igual en toda réplica,
+ * así que dos réplicas se serializan sin interbloqueo y la segunda ya no gana nada.
+ */
 async function bloquear(tx: Prisma.TransactionClient, companyId: number, claves: string[]): Promise<void> {
     await tx.$queryRaw`SELECT id FROM \`DotDetectorEstado\` WHERE companyId = ${companyId} AND clave IN (${Prisma.join(claves)}) ORDER BY id FOR UPDATE`;
 }
@@ -41,10 +44,14 @@ export const detectorStock: Detector = {
     nombre: 'stock',
     cadaMs: STOCK_EVERY_MS,
     async correr(companyId: number, now: Date): Promise<number> {
-        const [tz, pagina] = await Promise.all([
+        const num = (k: string) => SettingsScopeService.getNumber(companyId, null, k);
+        const [tz, pagina, inicio, fin] = await Promise.all([
             SettingService.getTimezone(companyId),
             StockAlertService.getLowStockProductsPaged(companyId, { skip: 0, take: TOPE_PRODUCTOS }),
+            num('dot_quiet_start_hour'),
+            num('dot_quiet_end_hour'),
         ]);
+        const silencio: Silencio = { tz, inicio, fin };
         if (pagina.total > TOPE_PRODUCTOS) logDot('stock_truncado', { companyId, total: pagina.total });
         const hoy = zonedDateKey(now, tz);
         const bajos: Bajo[] = pagina.items.map((p) => ({
@@ -54,16 +61,24 @@ export const detectorStock: Detector = {
         const estados = new Map((await listarEstados(companyId, 'stock:')).map((e) => [e.clave, e]));
 
         let creadas = 0;
-        creadas += await avisarNuevos(companyId, now, hoy, bajos, estados);
-        creadas += await recordarCronicos(companyId, now, hoy, tz, bajos, estados);
+        creadas += await avisarNuevos(companyId, now, hoy, silencio, bajos, estados);
+        creadas += await recordarCronicos(companyId, now, hoy, silencio, bajos, estados);
         await soltarRecuperados(companyId, now, bajos, estados);
         return creadas;
     },
 };
 
+interface Silencio { tz: string; inicio: number; fin: number }
+
 type Estados = Map<string, Awaited<ReturnType<typeof listarEstados>>[number]>;
 
-async function avisarNuevos(companyId: number, now: Date, hoy: string, bajos: Bajo[], estados: Estados): Promise<number> {
+async function avisarNuevos(
+    companyId: number, now: Date, hoy: string, silencio: Silencio, bajos: Bajo[], estados: Estados,
+): Promise<number> {
+    // El aviso nuevo se retiene hasta el fin del silencio: se sella con la fecha local en que termina, para que a esa
+    // hora el recordatorio diario no lo repita (nuevo + recordatorio).
+    const { tz, inicio, fin } = silencio;
+    const fecha = enSilencio(now, tz, inicio, fin) ? zonedDateKey(finDelSilencio(now, tz, inicio, fin), tz) : hoy;
     const inactivos = bajos.filter((b) => !estados.get(clave(b.productId))?.activo);
     if (inactivos.length === 0) return 0;
     const antesDe = new Date(now.getTime() - STOCK_EPISODIO_MIN_MS);
@@ -73,7 +88,7 @@ async function avisarNuevos(companyId: number, now: Date, hoy: string, bajos: Ba
         const ganados: Array<{ bajo: Bajo; episodio: number; cambioEnAnterior: Date | null; fechaAnterior: string | null }> = [];
         for (const bajo of inactivos) {
             const k = clave(bajo.productId);
-            const r = await reclamarFlanco(companyId, k, now, { cambioAntesDe: antesDe, fecha: hoy }, tx);
+            const r = await reclamarFlanco(companyId, k, now, { cambioAntesDe: antesDe, fecha }, tx);
             if (r) ganados.push({ bajo, ...r });
             // Dentro de la ventana de 4 h se reactiva sin avisar; si otra réplica lo activó, no pasa nada.
             else await activarSinEpisodio(companyId, k, now, antesDe, tx);
@@ -82,6 +97,7 @@ async function avisarNuevos(companyId: number, now: Date, hoy: string, bajos: Ba
     }, TX);
     if (nuevos.length === 0) return 0;
 
+    // Si el proceso cae entre reclamar el flanco y emitir, el aviso nuevo se pierde; lo recupera el recordatorio del día siguiente.
     const resultado = await emitirNovedad({
         companyId, tipo: 'stock_critico', branchId: null,
         datos: { productos: nuevos.slice(0, STOCK_MAX_ITEMS).map((n) => item(n.bajo)), total: nuevos.length, recordatorio: false },
@@ -96,11 +112,9 @@ async function avisarNuevos(companyId: number, now: Date, hoy: string, bajos: Ba
 }
 
 async function recordarCronicos(
-    companyId: number, now: Date, hoy: string, tz: string, bajos: Bajo[], estados: Estados,
+    companyId: number, now: Date, hoy: string, silencio: Silencio, bajos: Bajo[], estados: Estados,
 ): Promise<number> {
-    const num = (k: string) => SettingsScopeService.getNumber(companyId, null, k);
-    const [inicio, fin] = await Promise.all([num('dot_quiet_start_hour'), num('dot_quiet_end_hour')]);
-    if (enSilencio(now, tz, inicio, fin)) return 0;
+    if (enSilencio(now, silencio.tz, silencio.inicio, silencio.fin)) return 0;
     // Solo los que ya estaban activos al empezar la corrida: los nuevos ya avisaron.
     const candidatos = bajos.filter((b) => {
         const e = estados.get(clave(b.productId));
@@ -140,6 +154,8 @@ async function soltarRecuperados(companyId: number, now: Date, bajos: Bajo[], es
         const sueltos = lote.filter((id) => {
             const min = minimo.get(id);
             if (min === undefined) return true; // producto borrado o inactivo: el estado quedó huérfano
+            // Sin mínimo: solo era "bajo" por un saldo negativo; si ya no hay ninguno, el episodio termina (sin banda).
+            if (min <= 0) return true;
             return (existencia.get(id) ?? 0) > min + Math.max(1, (min * STOCK_HISTERESIS_PCT) / 100);
         });
         await soltarFlancos(companyId, sueltos.map(clave), now);
