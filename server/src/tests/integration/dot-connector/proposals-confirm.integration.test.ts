@@ -46,6 +46,18 @@ jest.mock('../../../controllers/hr-workforce.controller', () => {
     };
 });
 
+// Igual para el cierre de propuestas: sin configurar llama al real; las pruebas de M6 le inyectan fallos.
+const closeHook: { fn?: (real: Real, ...a: any[]) => Promise<unknown> } = {};
+jest.mock('../../../dot-connector/proposals/repo', () => {
+    const actual = jest.requireActual('../../../dot-connector/proposals/repo') as typeof import('../../../dot-connector/proposals/repo');
+    return {
+        ...actual,
+        closeProposal: (...a: any[]) => closeHook.fn
+            ? closeHook.fn(actual.closeProposal as Real, ...a)
+            : (actual.closeProposal as Real)(...a),
+    };
+});
+
 const RUN = `${Date.now()}_${process.pid}`;
 const PW = 'Clave-Correcta-123!';
 const CLIENT = `dot-prop-${RUN}`;
@@ -277,6 +289,7 @@ beforeEach(async () => {
 afterEach(() => {
     hook.overtime = undefined;
     hook.leave = undefined;
+    closeHook.fn = undefined;
     jest.restoreAllMocks();
 });
 
@@ -681,15 +694,58 @@ describe('confirmar', () => {
             expect(await proposalRow(p.id)).toMatchObject({ status: 'CANCELLED', closedCode: 'YA_RESUELTA' });
         });
 
-        it('reconcile con la misma decisión del propio usuario → CONFIRMED', async () => {
+        it('reconcile tras aplicar de verdad (marca via dot en la auditoría) y fallar después → CONFIRMED', async () => {
             const a = await seedActor(A, 'REC2');
+            const s = await sessionOf(a);
+            const ot = await newOvertime(A, { requestedMinutes: 60 });
+            const p = await newProposal(a, 'OVERTIME', ot, { approvedMinutes: 45 });
+            hook.overtime = async (real, ...args) => {
+                await real(...args);
+                throw new HrWorkforceError('La solicitud cambió concurrentemente', 409, 'HR_WORKFLOW_CAS_CONFLICT');
+            };
+            const res = await confirm(s, [p.id], nextCode(a));
+            expect(res.body.resultados).toEqual([{ id: p.id, resultado: 'confirmada', mensaje: null }]);
+            expect(await proposalRow(p.id)).toMatchObject({ status: 'CONFIRMED', resultJson: { estadoFinal: 'APPROVED', minutosAprobados: 45 } });
+        });
+
+        it('M1: el mismo usuario decide a mano en la web con la misma decisión (sin marca del dot) → YA_RESUELTA, no CONFIRMED', async () => {
+            const a = await seedActor(A, 'REC2B');
             const s = await sessionOf(a);
             const ot = await newOvertime(A, { requestedMinutes: 60 });
             const p = await newProposal(a, 'OVERTIME', ot, { approvedMinutes: 45 });
             decideElsewhereThenConflict(a, ot, 45);
             const res = await confirm(s, [p.id], nextCode(a));
+            expect(res.body.resultados).toEqual([{ id: p.id, resultado: 'cancelada', mensaje: CLOSED_MESSAGES.YA_RESUELTA }]);
+            expect(await proposalRow(p.id)).toMatchObject({ status: 'CANCELLED', closedCode: 'YA_RESUELTA' });
+            expect(await audits(A.companyId, 'DOT_DECISION_CONFIRMED', p.id)).toBe(0);
+        });
+
+        it('M6: RH se aplicó y el cierre falla siempre → «aplicando», nunca «fallida»; la fila queda APPLYING y RH aprobada', async () => {
+            const a = await seedActor(A, 'REC6');
+            const s = await sessionOf(a);
+            const ot = await newOvertime(A, { requestedMinutes: 60 });
+            const p = await newProposal(a, 'OVERTIME', ot, { approvedMinutes: 45 });
+            closeHook.fn = (real, ...args) => args[2] === 'CONFIRMED' ? Promise.reject(new Error('deadlock simulado')) : real(...args);
+            const res = await confirm(s, [p.id], nextCode(a));
+            expect(res.status).toBe(200);
+            expect(res.body.resultados[0]).toMatchObject({ id: p.id, resultado: 'aplicando' });
+            expect(await overtimeRow(ot)).toMatchObject({ status: 'APPROVED', approvedMinutes: 45 });
+            expect((await proposalRow(p.id)).status).toBe('APPLYING');
+        });
+
+        it('M6: un solo fallo transitorio al cerrar → se cierra como confirmada tras re-leer RH', async () => {
+            const a = await seedActor(A, 'REC6B');
+            const s = await sessionOf(a);
+            const ot = await newOvertime(A, { requestedMinutes: 60 });
+            const p = await newProposal(a, 'OVERTIME', ot, { approvedMinutes: 45 });
+            let failed = false;
+            closeHook.fn = (real, ...args) => {
+                if (args[2] === 'CONFIRMED' && !failed) { failed = true; return Promise.reject(new Error('deadlock simulado')); }
+                return real(...args);
+            };
+            const res = await confirm(s, [p.id], nextCode(a));
             expect(res.body.resultados).toEqual([{ id: p.id, resultado: 'confirmada', mensaje: null }]);
-            expect(await proposalRow(p.id)).toMatchObject({ status: 'CONFIRMED', resultJson: { estadoFinal: 'APPROVED', minutosAprobados: 45 } });
+            expect((await proposalRow(p.id)).status).toBe('CONFIRMED');
         });
 
         it('un error inesperado con la solicitud todavía PENDING → se libera el reclamo y sigue pendiente', async () => {

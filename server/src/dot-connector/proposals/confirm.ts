@@ -193,6 +193,21 @@ async function currentResult(id: number, scope: ProposalScope, now: Date): Promi
 // Conciliación
 // ---------------------------------------------------------------------------
 
+/** ¿La auditoría de la decisión lleva el `proposalId` de esta propuesta (la dejó `applyDecision`)? */
+async function decidedByThisProposal(row: DotDecisionProposal): Promise<boolean> {
+    const updates = await prisma.auditLog.findMany({
+        where: {
+            companyId: row.companyId, action: 'UPDATE', entityId: row.requestId,
+            entityType: row.kind === 'OVERTIME' ? 'OvertimeRequest' : 'LeaveRequest',
+        },
+        select: { details: true },
+    });
+    return updates.some(u => {
+        const d = u.details as { via?: unknown; proposalId?: unknown } | null;
+        return d !== null && typeof d === 'object' && d.via === 'dot' && d.proposalId === row.id;
+    });
+}
+
 /**
  * Compara contra `firstApplyingAt` y cierra por sí misma (C9). Con
  * `still_pending` deja la fila en APPLYING: el llamador hace `releaseClaim`.
@@ -215,7 +230,8 @@ export async function reconcile(
         || (request as Overtime).approvedMinutes === (row.approvedMinutes ?? (request as Overtime).requestedMinutes);
     const byUs = request.decidedById === row.userId && request.decidedAt !== null && request.decidedAt.getTime() >= since.getTime();
 
-    if (byUs && sameDecision && sameMinutes) {
+    // Solo esta propuesta pudo dejar su marca en la auditoría de la decisión: una decisión igual tomada a mano en RH no cuenta.
+    if (byUs && sameDecision && sameMinutes && await decidedByThisProposal(row)) {
         const minutosAprobados = row.kind === 'OVERTIME' ? (request as Overtime).approvedMinutes ?? null : null;
         await closeProposal(row.id, scope, 'CONFIRMED', ['APPLYING'],
             { resultJson: { estadoFinal: row.decision, minutosAprobados } }, now);
@@ -269,6 +285,7 @@ async function confirmOne(user: DecisionUser, id: number, now: Date): Promise<Re
     if (claim !== 'claimed') return currentResult(id, scope, now);
 
     // Desde aquí toda salida cierra, concilia o libera, incluso si algo lanza.
+    let applied = false;
     try {
         const request = await loadRequest(p);
         const caps = await readDotCaps(user.companyId);
@@ -282,8 +299,10 @@ async function confirmOne(user: DecisionUser, id: number, now: Date): Promise<Re
             return { id, resultado: 'fallida', mensaje: CLOSED_MESSAGES.TOPE };
         }
 
-        const applied = await applyDecision(user, p);
-        const approved = (applied as { approvedMinutes?: unknown } | null)?.approvedMinutes;
+        const result = await applyDecision(user, p);
+        // La decisión de RH ya se confirmó: un fallo posterior nunca debe presentarse como «fallida».
+        applied = true;
+        const approved = (result as { approvedMinutes?: unknown } | null)?.approvedMinutes;
         const minutosAprobados = p.kind === 'OVERTIME' && typeof approved === 'number' ? approved : null;
         await closeProposal(id, scope, 'CONFIRMED', ['APPLYING'], { resultJson: { estadoFinal: p.decision, minutosAprobados } }, now);
         return { id, resultado: 'confirmada', mensaje: null };
@@ -300,8 +319,14 @@ async function confirmOne(user: DecisionUser, id: number, now: Date): Promise<Re
             await closeProposal(id, scope, 'FAILED', ['APPLYING'], { closedCode, closedMessage }, now);
             return { id, resultado: 'fallida', mensaje: closedMessage };
         }
-        logDot('propuesta_aplicar_fallo', { proposalId: id, error: error instanceof Error ? error.name : 'desconocido' });
-        return afterReconcile(p, now);
+        logDot('propuesta_aplicar_fallo', { proposalId: id, applied, error: error instanceof Error ? error.name : 'desconocido' });
+        try {
+            return await afterReconcile(p, now);
+        } catch (reconcileError) {
+            // Con RH ya aplicado, la fila queda en APPLYING y el mantenimiento la cierra como confirmada.
+            if (applied) return { id, resultado: 'aplicando', mensaje: MSG_APLICANDO };
+            throw reconcileError;
+        }
     }
 }
 
@@ -315,7 +340,13 @@ async function eachId(
             out.push(await one(user, id, now));
         } catch (error) {
             logDot('propuesta_lote_fallo', { proposalId: id, error: error instanceof Error ? error.name : 'desconocido' });
-            out.push({ id, resultado: 'fallida', mensaje: MSG_REINTENTAR });
+            // Si la fila quedó en APPLYING la decisión pudo aplicarse: se informa su estado real, no «fallida».
+            let fallback: ResultadoLote = { id, resultado: 'fallida', mensaje: MSG_REINTENTAR };
+            try {
+                const current = await findProposalOfUser(id, { companyId: user.companyId, userId: user.userId });
+                if (current?.status === 'APPLYING') fallback = { id, resultado: 'aplicando', mensaje: MSG_APLICANDO };
+            } catch { /* sin lectura posible: se mantiene el mensaje de reintento */ }
+            out.push(fallback);
         }
     }
     return out;
