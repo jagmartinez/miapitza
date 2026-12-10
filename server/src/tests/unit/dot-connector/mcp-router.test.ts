@@ -11,7 +11,7 @@ import { SettingsScopeService } from '../../../services/settings-scope.service';
 import type { AuthContext } from '../../../services/auth-context.service';
 import { buildMcpRouter } from '../../../dot-connector/mcp-server';
 import { dotResponseLogger } from '../../../dot-connector/log';
-import type { ReadToolDef } from '../../../dot-connector/tools/registry';
+import type { DecisionToolDef, ReadToolDef } from '../../../dot-connector/tools/registry';
 import { makeTestCfg } from '../../integration/dot-connector/test-app';
 
 const TOKEN = 'tok-AAAA-secreto-1234567890';
@@ -53,6 +53,18 @@ const tool: ReadToolDef<any> = {
     },
 };
 
+const decisionStub = (name: string, readOnly: boolean): DecisionToolDef<any> => ({
+    name,
+    title: name,
+    description: 'Prueba.',
+    inputSchema: { id: z.number().int().optional() },
+    gate: { tipo: 'autenticado', requiereEmpresa: false },
+    readOnly,
+    async run() {
+        return { resumen: 'ok', datos: {} };
+    },
+});
+
 const ACCEPT = 'application/json, text/event-stream';
 const init = {
     jsonrpc: '2.0',
@@ -88,12 +100,22 @@ describe('/mcp sin estado', () => {
                 const ctxB = { ...ctx, companyId: 4, userId: 10 };
                 return authInfo(token, { clientId: 'cli-B', extra: { ctx: ctxB, familyId: 'fam-B', clientId: 'cli-B', scopes: ['dot:read'] } });
             }
+            if (token === 'tok-decide') {
+                const scopes = ['dot:read', 'dot:hr.decide'];
+                return authInfo(token, { extra: { ctx, familyId: 'fam-D', clientId: 'cli-1', scopes: ['dot:read'], familyScopes: scopes } });
+            }
             if (token === 'otro-resource') return authInfo(token, { resource: new URL('https://otro.test/mcp') });
             if (token === 'sin-scope') return authInfo(token, { scopes: [] });
             throw new InvalidTokenError('Token inválido o vencido');
         });
         const verifier: OAuthTokenVerifier = { verifyAccessToken: verify };
-        const mcp = buildMcpRouter({ verifier, cfg: makeTestCfg(), tools: [tool] });
+        const mcp = buildMcpRouter({ verifier, cfg: makeTestCfg(), tools: [tool],
+            decisionTools: [
+                decisionStub('proponer_decision_horas_extra', false),
+                decisionStub('proponer_decision_permiso', false),
+                decisionStub('estado_propuesta', true),
+            ],
+        });
         stop = mcp.stop;
         const app = express();
         app.use(dotResponseLogger);
@@ -143,6 +165,18 @@ describe('/mcp sin estado', () => {
         const c = await post({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'eco', arguments: {} } });
         expect(c.status).toBe(200);
         expect(sse(c.text)[0].result.structuredContent).toMatchObject({ ok: true, moneda: 'C$' });
+    });
+
+    it('dos POST independientes sin sesión con familia de decisión y los stubs → mismas tools', async () => {
+        const expected = ['eco', 'proponer_decision_horas_extra', 'proponer_decision_permiso', 'estado_propuesta'];
+        for (const id of [1, 2]) {
+            const r = await post({ ...list, id }, 'tok-decide');
+            expect(r.status).toBe(200);
+            expect(sse(r.text)[0].result.tools.map((t: { name: string }) => t.name)).toEqual(expect.arrayContaining(expected));
+        }
+        // La familia sin decisión (token normal) no ve los stubs.
+        const plain = await post(list);
+        expect(sse(plain.text)[0].result.tools.map((t: { name: string }) => t.name)).toEqual(['eco']);
     });
 
     it('GET /mcp → 405', async () => {

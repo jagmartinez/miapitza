@@ -9,7 +9,16 @@ import { invalidatePermissionCache } from '../../../middlewares/auth';
 import { AuditLogService } from '../../../services/audit-log.service';
 import { SettingsScopeService } from '../../../services/settings-scope.service';
 import type { AuthContext } from '../../../services/auth-context.service';
-import { DotToolError, registerReadTools, type ReadToolDef, type ToolCtx } from '../../../dot-connector/tools/registry';
+import {
+    DotToolError,
+    registerDecisionTools,
+    registerReadTools,
+    willRegisterDecisionTools,
+    type DecisionDeps,
+    type DecisionToolDef,
+    type ReadToolDef,
+    type ToolCtx,
+} from '../../../dot-connector/tools/registry';
 import { resolveBranchIds } from '../../../dot-connector/tools/scope';
 import type { DotAuthExtra } from '../../../dot-connector/tokens';
 
@@ -263,6 +272,171 @@ describe('registerReadTools', () => {
         expect(Buffer.byteLength(args.json)).toBeLessThanOrEqual(1024);
         expect(JSON.stringify(audit.mock.calls)).not.toContain('secreto-xyz');
     });
+});
+
+describe('registerDecisionTools', () => {
+    let audit: jest.SpiedFunction<typeof AuditLogService.log>;
+    let closers: Array<() => Promise<void>> = [];
+    const deps: DecisionDeps = { cfg: {} as never, now: () => new Date('2026-12-10T12:00:00Z') };
+    const DECIDE = ['dot:read', 'dot:hr.decide'];
+
+    beforeEach(() => {
+        invalidatePermissionCache();
+        jest.spyOn(console, 'log').mockImplementation(() => undefined);
+        audit = jest.spyOn(AuditLogService, 'log').mockResolvedValue({} as never);
+        jest.spyOn(SettingsScopeService, 'resolve').mockResolvedValue({
+            currency_symbol: { key: 'currency_symbol', value: '$', source: 'company', companyValue: '$' },
+        });
+        jest.spyOn(prisma.user, 'findFirst').mockResolvedValue({ twoFactorEnabled: true } as never);
+    });
+
+    afterEach(async () => {
+        for (const c of closers) await c();
+        closers = [];
+    });
+
+    function stub(name: string, readOnly: boolean, run: DecisionToolDef<any>['run'] = async () => ({ resumen: 'listo', datos: { ok: true } })): DecisionToolDef<any> {
+        return {
+            name,
+            title: name,
+            description: 'Prueba.',
+            inputSchema: { id: z.number().int().optional() },
+            gate: { tipo: 'autenticado', requiereEmpresa: false },
+            readOnly,
+            run,
+        };
+    }
+
+    function stubs(run?: DecisionToolDef<any>['run']): DecisionToolDef<any>[] {
+        return [
+            stub('proponer_decision_horas_extra', false, run),
+            stub('proponer_decision_permiso', false, run),
+            stub('estado_propuesta', true, run),
+        ];
+    }
+
+    function authWith(familyScopes: string[], tokenScopes = ['dot:read']): AuthInfo {
+        const ctx = makeCtx();
+        const extra: DotAuthExtra = { ctx, familyId: 'fam-d', clientId: 'cli-1', scopes: tokenScopes, familyScopes };
+        return { token: 't', clientId: 'cli-1', scopes: tokenScopes, expiresAt: Math.floor(Date.now() / 1000) + 3600, extra: extra as unknown as Record<string, unknown> };
+    }
+
+    async function setup(defs: DecisionToolDef<any>[], registerAuth: AuthInfo, callAuth: AuthInfo = registerAuth) {
+        const server = new McpServer({ name: 'miapitza', version: 't' });
+        registerReadTools(server, [], registerAuth, !willRegisterDecisionTools(defs, registerAuth));
+        registerDecisionTools(server, defs, registerAuth, deps);
+        const [clientT, serverT] = InMemoryTransport.createLinkedPair();
+        const send = clientT.send.bind(clientT);
+        clientT.send = (m, o) => send(m, { ...o, authInfo: callAuth });
+        await server.connect(serverT);
+        const client = new Client({ name: 'c', version: '1' });
+        await client.connect(clientT);
+        closers.push(async () => { await client.close(); await server.close(); });
+        return client;
+    }
+
+    it('familia sin decisión → tools/list no contiene los stubs', async () => {
+        const client = await setup(stubs(), authWith(['dot:read']));
+        const names = (await client.listTools()).tools.map(t => t.name);
+        expect(names).not.toContain('proponer_decision_horas_extra');
+        expect(names).not.toContain('estado_propuesta');
+    });
+
+    it("familia con decisión y token con scope 'dot:read' → lista los 3 stubs con sus anotaciones", async () => {
+        const client = await setup(stubs(), authWith(DECIDE, ['dot:read']));
+        const tools = (await client.listTools()).tools;
+        expect(tools.map(t => t.name)).toEqual(expect.arrayContaining(['proponer_decision_horas_extra', 'proponer_decision_permiso', 'estado_propuesta']));
+        for (const n of ['proponer_decision_horas_extra', 'proponer_decision_permiso']) {
+            expect(tools.find(t => t.name === n)!.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false });
+        }
+        expect(tools.find(t => t.name === 'estado_propuesta')!.annotations).toMatchObject({ readOnlyHint: true, openWorldHint: false });
+    });
+
+    it('llamada con extra sin autoridad de decisión → isError con verificación en dos pasos, run no llamado, DENEGADO', async () => {
+        const run = jest.fn(async () => ({ resumen: 'x', datos: {} }));
+        const client = await setup(stubs(run), authWith(DECIDE), authWith(['dot:read']));
+        const r = await client.callTool({ name: 'proponer_decision_permiso', arguments: {} });
+        expect(r.isError).toBe(true);
+        expect(textOf(r)).toContain('verificación en dos pasos');
+        expect(run).not.toHaveBeenCalled();
+        expect((audit.mock.calls[0][0] as AuditCall).details.resultado).toBe('DENEGADO');
+    });
+
+    it('el usuario desactivó el 2FA después de consentir → mismo rechazo en vivo', async () => {
+        jest.spyOn(prisma.user, 'findFirst').mockResolvedValue({ twoFactorEnabled: false } as never);
+        const run = jest.fn(async () => ({ resumen: 'x', datos: {} }));
+        const client = await setup(stubs(run), authWith(DECIDE));
+        for (const name of ['proponer_decision_horas_extra', 'estado_propuesta']) {
+            const r = await client.callTool({ name, arguments: {} });
+            expect(r.isError).toBe(true);
+            expect(textOf(r)).toContain('verificación en dos pasos');
+        }
+        expect(run).not.toHaveBeenCalled();
+        expect(prisma.user.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 77, companyId: 5 } }));
+    });
+
+    it('usuario sin hr.workforce.approve (gate de permiso) → DENEGADO en vivo aunque la familia decida', async () => {
+        jest.spyOn(prisma.user, 'findUnique').mockResolvedValue({ role: { permissions: [] }, userRoles: [] } as never);
+        jest.spyOn(prisma.permission, 'findUnique').mockResolvedValue({ id: 1 } as never);
+        const run = jest.fn(async () => ({ resumen: 'x', datos: {} }));
+        const defs = [{ ...stub('proponer_decision_permiso', false, run), gate: { tipo: 'permiso' as const, permiso: 'hr.workforce.approve', rolesRespaldo: ['SUPERADMIN'], requiereEmpresa: true } }];
+        const client = await setup(defs, authWith(DECIDE));
+        const r = await client.callTool({ name: 'proponer_decision_permiso', arguments: {} });
+        expect(textOf(r)).toBe('No tienes permiso para esta consulta (hr.workforce.approve)');
+        expect(run).not.toHaveBeenCalled();
+    });
+
+    it('readOnly:false audita DOT_TOOL_CALL y readOnly:true DOT_TOOL_READ; run recibe las deps', async () => {
+        const run = jest.fn(async (..._a: unknown[]) => ({ resumen: 'listo', datos: {} }));
+        const client = await setup(stubs(run as never), authWith(DECIDE));
+        await client.callTool({ name: 'proponer_decision_horas_extra', arguments: {} });
+        await client.callTool({ name: 'estado_propuesta', arguments: {} });
+        expect(audit.mock.calls.map(c => (c[0] as AuditCall).action)).toEqual(['DOT_TOOL_CALL', 'DOT_TOOL_READ']);
+        expect(run.mock.calls[0][2]).toBe(deps);
+    });
+
+    it('tercera llamada concurrente de la familia (lectura o decisión) → MSG_OCUPADO', async () => {
+        const gates: Array<() => void> = [];
+        const run = jest.fn(() => new Promise<{ resumen: string; datos: Record<string, unknown> }>(resolve => {
+            gates.push(() => resolve({ resumen: 'listo', datos: {} }));
+        }));
+        const read = { ...okRead(), name: 'lectura' } as ReadToolDef<any>;
+        const auth = authWith(DECIDE);
+        const server = new McpServer({ name: 'miapitza', version: 't' });
+        registerReadTools(server, [{ ...read, run: run as never }], auth);
+        registerDecisionTools(server, [stub('proponer_decision_permiso', false, run as never)], auth, deps);
+        const [clientT, serverT] = InMemoryTransport.createLinkedPair();
+        const send = clientT.send.bind(clientT);
+        clientT.send = (m, o) => send(m, { ...o, authInfo: auth });
+        await server.connect(serverT);
+        const client = new Client({ name: 'c', version: '1' });
+        await client.connect(clientT);
+        closers.push(async () => { await client.close(); await server.close(); });
+
+        const a = client.callTool({ name: 'lectura', arguments: {} });
+        const b = client.callTool({ name: 'proponer_decision_permiso', arguments: {} });
+        await new Promise(resolve => setTimeout(resolve, 30));
+        expect(run).toHaveBeenCalledTimes(2);
+        const c = await client.callTool({ name: 'proponer_decision_permiso', arguments: {} });
+        expect(c.isError).toBe(true);
+        expect(textOf(c)).toBe('Hay otra consulta en curso, intenta en unos segundos');
+        const d = await client.callTool({ name: 'lectura', arguments: {} });
+        expect(textOf(d)).toBe('Hay otra consulta en curso, intenta en unos segundos');
+        for (const open of gates) open();
+        await a;
+        await b;
+    });
+
+    function okRead(): ReadToolDef<any> {
+        return {
+            name: 'lectura',
+            title: 'Lectura',
+            description: 'Prueba.',
+            inputSchema: {},
+            gate: { tipo: 'autenticado', requiereEmpresa: false },
+            run: async () => ({ resumen: 'x', datos: {} }),
+        };
+    }
 });
 
 describe('resolveBranchIds', () => {

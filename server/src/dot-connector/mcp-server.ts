@@ -12,7 +12,7 @@ import { MCP_RATE_PER_MIN, READ_SCOPE } from './constants';
 import { sha256Hex } from './crypto';
 import { MCP_INSTRUCTIONS } from './instructions';
 import { logDot } from './log';
-import { registerReadTools, type ReadToolDef } from './tools/registry';
+import { registerDecisionTools, registerReadTools, willRegisterDecisionTools, type DecisionDeps, type DecisionToolDef, type ReadToolDef } from './tools/registry';
 
 export const DOT_MCP_NAME = 'miapitza';
 export const DOT_MCP_VERSION = '1.0.0';
@@ -24,9 +24,16 @@ function rpcError(res: Response, status: number, code: number, message: string):
 }
 
 /** Un `McpServer` por petición: sus tools salen de los scopes del token de esa petición. */
-export function buildMcpServer(authInfo: AuthInfo, tools: ReadToolDef<any>[]): McpServer {
+export function buildMcpServer(
+    authInfo: AuthInfo,
+    tools: ReadToolDef<any>[],
+    decisionTools: DecisionToolDef<any>[] = [],
+    deps?: DecisionDeps,
+): McpServer {
     const server = new McpServer({ name: DOT_MCP_NAME, version: DOT_MCP_VERSION }, { instructions: MCP_INSTRUCTIONS });
-    registerReadTools(server, tools, authInfo);
+    const withDecisions = deps !== undefined && willRegisterDecisionTools(decisionTools, authInfo);
+    registerReadTools(server, tools, authInfo, !withDecisions);
+    if (withDecisions) registerDecisionTools(server, decisionTools, authInfo, deps);
     server.server.fallbackRequestHandler = async request => {
         logDot('mcp_metodo_desconocido', { method: String(request.method).slice(0, 100), clientId: authInfo.clientId });
         throw new McpError(ErrorCode.MethodNotFound, 'Método no soportado');
@@ -38,6 +45,8 @@ export interface McpRouterOptions {
     verifier: OAuthTokenVerifier;
     cfg: DotConfig;
     tools: ReadToolDef<any>[];
+    decisionTools?: DecisionToolDef<any>[];
+    now?: () => Date;
 }
 
 export interface McpRouterHandle {
@@ -80,7 +89,7 @@ export function buildMcpRouter(opts: McpRouterOptions): McpRouterHandle {
 
     router.post('/mcp', auth, limiter, express.json({ limit: MCP_BODY_LIMIT }), async (req: Request, res: Response) => {
         const authInfo = req.auth!;
-        const server = buildMcpServer(authInfo, opts.tools);
+        const server = buildMcpServer(authInfo, opts.tools, opts.decisionTools ?? [], { cfg: opts.cfg, now: opts.now ?? (() => new Date()) });
         const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: false });
         res.on('close', () => {
             transport.close().catch(() => undefined);

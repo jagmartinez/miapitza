@@ -16,7 +16,7 @@ function clipArgs(args: unknown): unknown {
 }
 
 /**
- * `AuditLog` `DOT_TOOL_READ` de cada llamada a una tool. Nunca lanza: si la
+ * `AuditLog` `DOT_TOOL_READ` (o `DOT_TOOL_CALL` en tools que no son de lectura) de cada llamada a una tool. Nunca lanza: si la
  * escritura falla se registra en log y la respuesta de la tool no cambia.
  */
 export async function auditToolRead(e: {
@@ -26,6 +26,7 @@ export async function auditToolRead(e: {
     tool: string;
     args: unknown;
     resultado: ToolResultado;
+    action?: 'DOT_TOOL_READ' | 'DOT_TOOL_CALL';
 }): Promise<void> {
     try {
         await AuditLogService.log({
@@ -33,7 +34,7 @@ export async function auditToolRead(e: {
             userId: e.ctx.userId,
             entityType: 'DotConnector',
             entityId: e.ctx.companyId,
-            action: 'DOT_TOOL_READ',
+            action: e.action ?? 'DOT_TOOL_READ',
             details: {
                 via: 'dot',
                 tool: e.tool,

@@ -3,12 +3,14 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { AuthInfo } from '@modelcontextprotocol/sdk/server/auth/types.js';
 import { ListToolsRequestSchema, type CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { hasPermission } from '../../middlewares/auth';
+import prisma from '../../utils/prisma';
+import type { DotConfig } from '../config';
 import type { AuthContext } from '../../services/auth-context.service';
 import { SettingsScopeService } from '../../services/settings-scope.service';
 import { isCompanyWide } from '../../utils/branch-scope';
 import { READ_SCOPE, TOOL_BUDGET_MS } from '../constants';
 import { logDot } from '../log';
-import type { DotAuthExtra } from '../tokens';
+import { familyCanDecide, type DotAuthExtra } from '../tokens';
 import { auditToolRead, type ToolResultado } from './audit';
 
 export type ToolGate =
@@ -34,6 +36,23 @@ export interface ReadToolDef<S extends ZodRawShape> {
     run(args: z.infer<z.ZodObject<S>>, t: ToolCtx): Promise<{ resumen: string; datos: Record<string, unknown> }>;
 }
 
+export interface DecisionDeps {
+    cfg: DotConfig;
+    now: () => Date;
+}
+
+/** Tool que propone o consulta decisiones de RH. Solo se registra si la familia tiene `dot:hr.decide`. */
+export interface DecisionToolDef<S extends ZodRawShape> {
+    name: string;
+    title: string;
+    description: string;
+    inputSchema: S;
+    gate: ToolGate;
+    /** `true`: solo consulta (auditoría `DOT_TOOL_READ`); `false`: crea o cambia algo (`DOT_TOOL_CALL`). */
+    readOnly: boolean;
+    run(args: z.infer<z.ZodObject<S>>, t: ToolCtx, d: DecisionDeps): Promise<{ resumen: string; datos: Record<string, unknown> }>;
+}
+
 /** Error esperado de una tool: su mensaje (en español, sin datos internos) llega al usuario. */
 export class DotToolError extends Error {
     constructor(message: string) {
@@ -45,6 +64,8 @@ export class DotToolError extends Error {
 const MSG_TIMEOUT = 'La consulta tardó demasiado; prueba con un periodo o una sucursal más acotados';
 const MSG_INTERNAL = 'Error interno; intenta de nuevo';
 const MSG_NO_AUTH = 'No autenticado';
+const MSG_SIN_DECISION =
+    'Tu conexión no permite proponer decisiones; activa la verificación en dos pasos y reconéctala desde MiaPitza marcando «Proponer decisiones»';
 export const MSG_OCUPADO = 'Hay otra consulta en curso, intenta en unos segundos';
 /** Consultas en curso por familia (en memoria, por réplica): evita que se apilen las pesadas. */
 export const MAX_EN_CURSO_POR_FAMILIA = 2;
@@ -123,7 +144,32 @@ function where(error: unknown): string | undefined {
     return stack?.split('\n').find(l => l.trim().startsWith('at '))?.trim().slice(0, 200);
 }
 
-async function runTool(def: ReadToolDef<any>, args: Record<string, unknown>, authInfo: AuthInfo | undefined): Promise<CallToolResult> {
+/** Una tool de decisión se ejecuta con sus dependencias; una de lectura no lleva nada. */
+type DecisionRun = { deps: DecisionDeps; readOnly: boolean };
+
+/**
+ * Autoridad de decisión en vivo: la familia conserva `dot:hr.decide` y el usuario
+ * sigue con 2FA activo en su empresa. (`hr.workforce.approve` lo comprueba el gate.)
+ */
+function familyDecides(extra: DotAuthExtra): boolean {
+    return Array.isArray(extra.familyScopes) && familyCanDecide(extra);
+}
+
+async function canDecideNow(extra: DotAuthExtra): Promise<boolean> {
+    if (!familyDecides(extra)) return false;
+    const user = await prisma.user.findFirst({
+        where: { id: extra.ctx.userId, companyId: extra.ctx.companyId },
+        select: { twoFactorEnabled: true },
+    });
+    return user?.twoFactorEnabled === true;
+}
+
+async function runTool(
+    def: ReadToolDef<any> | DecisionToolDef<any>,
+    args: Record<string, unknown>,
+    authInfo: AuthInfo | undefined,
+    decision?: DecisionRun,
+): Promise<CallToolResult> {
     const extra = extraOf(authInfo);
     if (!extra) {
         logDot('tool_sin_contexto', { tool: def.name });
@@ -140,6 +186,10 @@ async function runTool(def: ReadToolDef<any>, args: Record<string, unknown>, aut
     let trabajo: Promise<unknown> = Promise.resolve();
     let resultado: ToolResultado = 'ERROR';
     try {
+        if (decision && !(await canDecideNow(extra))) {
+            resultado = 'DENEGADO';
+            return errorResult(MSG_SIN_DECISION);
+        }
         const denied = await deniedBy(def.gate, ctx);
         if (denied !== null) {
             resultado = 'DENEGADO';
@@ -149,7 +199,9 @@ async function runTool(def: ReadToolDef<any>, args: Record<string, unknown>, aut
             const moneda = await monedaDe(ctx.companyId);
             const datosA = horaLocal(new Date(), ctx.timezone);
             const t: ToolCtx = { ctx, familyId, clientId, tz: ctx.timezone, moneda, datosA };
-            const out = await def.run(args, t);
+            const out = decision
+                ? await (def as DecisionToolDef<any>).run(args, t, decision.deps)
+                : await (def as ReadToolDef<any>).run(args, t);
             return { out, moneda, datosA };
         }, work => { trabajo = work; });
         if (outcome === TIMEOUT) {
@@ -177,7 +229,15 @@ async function runTool(def: ReadToolDef<any>, args: Record<string, unknown>, aut
         return errorResult(MSG_INTERNAL);
     } finally {
         trabajo.then(() => liberar(familyId), () => liberar(familyId));
-        await auditToolRead({ ctx, familyId, clientId, tool: def.name, args, resultado });
+        await auditToolRead({
+            ctx,
+            familyId,
+            clientId,
+            tool: def.name,
+            args,
+            resultado,
+            action: decision && !decision.readOnly ? 'DOT_TOOL_CALL' : 'DOT_TOOL_READ',
+        });
     }
 }
 
@@ -186,7 +246,7 @@ async function runTool(def: ReadToolDef<any>, args: Record<string, unknown>, aut
  * de esta petición. Cada llamada vuelve a leer `extra.authInfo`, aplica el
  * gate, el presupuesto de tiempo y deja un `AuditLog` `DOT_TOOL_READ`.
  */
-export function registerReadTools(server: McpServer, defs: ReadToolDef<any>[], authInfo: AuthInfo): void {
+export function registerReadTools(server: McpServer, defs: ReadToolDef<any>[], authInfo: AuthInfo, emptyFallback = true): void {
     const allowed = authInfo.scopes.includes(READ_SCOPE) ? defs : [];
     for (const def of allowed) {
         server.registerTool(
@@ -200,9 +260,39 @@ export function registerReadTools(server: McpServer, defs: ReadToolDef<any>[], a
             ((args: Record<string, unknown>, extra: { authInfo?: AuthInfo }) => runTool(def, args, extra.authInfo)) as never,
         );
     }
-    if (allowed.length === 0) {
+    if (allowed.length === 0 && emptyFallback) {
         // Sin tools, McpServer no instala `tools/list`: se responde una lista vacía.
         server.server.registerCapabilities({ tools: {} });
         server.server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: [] }));
+    }
+}
+
+/** ¿Se registrará alguna tool de decisión con este token? (la familia decide y hay tools). */
+export function willRegisterDecisionTools(defs: DecisionToolDef<any>[], authInfo: AuthInfo): boolean {
+    const extra = extraOf(authInfo);
+    return defs.length > 0 && extra !== null && familyDecides(extra);
+}
+
+/**
+ * Registra las tools de decisión solo si la familia tiene `dot:hr.decide`
+ * (el `scope` del token no cuenta). Cada llamada lo vuelve a comprobar, junto
+ * con el 2FA del usuario, antes de ejecutar nada.
+ */
+export function registerDecisionTools(server: McpServer, defs: DecisionToolDef<any>[], authInfo: AuthInfo, deps: DecisionDeps): void {
+    if (!willRegisterDecisionTools(defs, authInfo)) return;
+    for (const def of defs) {
+        server.registerTool(
+            def.name,
+            {
+                title: def.title,
+                description: def.description,
+                inputSchema: def.inputSchema,
+                annotations: def.readOnly
+                    ? { title: def.title, readOnlyHint: true, openWorldHint: false }
+                    : { title: def.title, readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+            },
+            ((args: Record<string, unknown>, e: { authInfo?: AuthInfo }) =>
+                runTool(def, args, e.authInfo, { deps, readOnly: def.readOnly })) as never,
+        );
     }
 }

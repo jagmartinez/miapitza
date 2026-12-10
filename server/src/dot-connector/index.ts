@@ -12,7 +12,7 @@ import { buildOAuthRouter } from './oauth-routes';
 import { esc, sendMessagePage } from './pages';
 import { isDotConnectorPath } from './paths';
 import { DotOAuthProvider } from './provider';
-import type { ReadToolDef } from './tools/registry';
+import type { DecisionToolDef, ReadToolDef } from './tools/registry';
 import { READ_TOOLS } from './tools';
 
 export { isDotConnectorPath } from './paths';
@@ -51,7 +51,7 @@ function dotErrorHandler(cfg: DotConfig) {
  */
 export function createDotConnector(
     cfg: DotConfig,
-    deps: Partial<{ now: () => Date; tools: ReadToolDef<any>[] }> = {},
+    deps: Partial<{ now: () => Date; tools: ReadToolDef<any>[]; decisionTools: DecisionToolDef<any>[] }> = {},
 ): DotConnectorHandle {
     const now = deps.now ?? (() => new Date());
     const consentDeps: ConsentDeps = {
@@ -62,7 +62,7 @@ export function createDotConnector(
         twoFactor: TwoFactorService,
     };
     const provider = new DotOAuthProvider({ ...consentDeps, clients: new DotClientsStore(cfg, { now }) });
-    const mcp = buildMcpRouter({ verifier: provider, cfg, tools: deps.tools ?? READ_TOOLS });
+    const mcp = buildMcpRouter({ verifier: provider, cfg, tools: deps.tools ?? READ_TOOLS, decisionTools: deps.decisionTools ?? [], now });
 
     const router = express.Router();
     router.use((req, _res, next) => (isDotConnectorPath(req.path) ? next() : next('router')));
