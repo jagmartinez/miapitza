@@ -490,10 +490,10 @@
     flex: 1;
 }
 
-/* Cuentas por silla: one row of seat chips above the lines; scrolls sideways when the table is large. */
+/* Cuentas por silla: every seat chip is visible; they wrap onto more rows on a large table (never scroll sideways). */
 .seat-bar {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     gap: 8px;
     padding: 6px 14px 8px;
     border-bottom: var(--hair) solid var(--line);
@@ -502,33 +502,34 @@
 .seat-bar-label {
     flex: none;
     font-size: 12px;
+    line-height: 44px;
 }
 
 .seat-bar-chips {
+    flex: 1;
     display: flex;
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
     gap: 6px;
-    overflow-x: auto;
-    scrollbar-width: none;
     min-width: 0;
 }
 
 .seat-chip {
     flex: none;
-    min-width: 48px;
-    min-height: 40px;
+    min-width: 52px;
+    min-height: 44px;
     padding: 0 12px;
-    font-size: 14px;
+    font-size: 15px;
     color: var(--text);
     background: transparent;
     border: var(--hair) solid var(--line-strong);
-    border-radius: 20px;
+    border-radius: 22px;
 }
 
 .seat-chip[aria-checked='true'] {
     background: var(--text);
     border-color: var(--text);
     color: var(--on-text);
+    font-weight: 600;
 }
 
 .seat-sheet-grid {

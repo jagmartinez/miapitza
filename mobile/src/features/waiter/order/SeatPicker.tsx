@@ -3,7 +3,7 @@ import { seatLabel } from './seats';
 
 const seatsOf = (count: number) => Array.from({ length: Math.max(0, count) }, (_, i) => i + 1);
 
-/** "Agregar a: Mesa | 1 | 2 …": where the next product goes (cuentas por silla). One row, scrolls sideways. */
+/** "Agregar a: Mesa | 1 | 2 …": where the next product goes (cuentas por silla). Every option is visible: the chips wrap, never scroll. */
 export function SeatBar({ count, active, onSelect }: { count: number; active: number | null; onSelect: (seat: number | null) => void }) {
     return (
         <div className="seat-bar">
