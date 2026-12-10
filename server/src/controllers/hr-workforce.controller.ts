@@ -51,10 +51,42 @@ function selfUserId(req: Request): number {
     return req.user!.userId;
 }
 
-function requireCompanyOwner(req: Request): void {
-    if (!isCompanyWide(req.user!)) {
+export type DecisionUser = NonNullable<Request['user']>;
+
+export function requireCompanyOwnerOf(user: DecisionUser): void {
+    if (!isCompanyWide(user)) {
         throw new HrWorkforceError('Esta operación de RH requiere alcance Owner sobre toda la empresa', 403, 'HR_OWNER_SCOPE_REQUIRED');
     }
+}
+
+function requireCompanyOwner(req: Request): void {
+    requireCompanyOwnerOf(req.user!);
+}
+
+/**
+ * Decisión de horas extra: la única implementación, compartida por la ruta web y
+ * por el conector dot (`auditExtra` marca el origen en la auditoría).
+ */
+export async function applyOvertimeDecision(
+    user: DecisionUser,
+    id: number,
+    body: { decision: 'APPROVED' | 'REJECTED'; approvedMinutes?: number; reason: string },
+    idempotencyKey: string,
+    auditExtra?: Record<string, unknown>,
+): Promise<unknown> {
+    requireCompanyOwnerOf(user);
+    return OvertimeService.decide(id, user.companyId, user.userId, body, idempotencyKey, auditExtra);
+}
+
+/** Decisión de permisos: ver `applyOvertimeDecision`. */
+export async function applyLeaveDecision(
+    user: DecisionUser,
+    id: number,
+    body: { decision: 'APPROVED' | 'REJECTED'; reason: string },
+    auditExtra?: Record<string, unknown>,
+): Promise<unknown> {
+    requireCompanyOwnerOf(user);
+    return LeaveRequestService.decide(id, user.companyId, user.userId, body.decision, body.reason, auditExtra);
 }
 
 function idempotencyKey(req: Request): string {
@@ -268,8 +300,7 @@ export class HrWorkforceController {
 
     static async decideOvertime(req: Request, res: Response, next: NextFunction) {
         try {
-            requireCompanyOwner(req);
-            const data = await OvertimeService.decide(Number(req.params.id), req.user!.companyId, req.user!.userId, req.body, idempotencyKey(req));
+            const data = await applyOvertimeDecision(req.user!, Number(req.params.id), req.body, idempotencyKey(req));
             res.json({ success: true, data, message: 'Solicitud de horas extra decidida' });
         } catch (error) { handleError(error, res, next); }
     }
@@ -333,8 +364,7 @@ export class HrWorkforceController {
 
     static async decideLeaveRequest(req: Request, res: Response, next: NextFunction) {
         try {
-            requireCompanyOwner(req);
-            const data = await LeaveRequestService.decide(Number(req.params.id), req.user!.companyId, req.user!.userId, req.body.decision, req.body.reason);
+            const data = await applyLeaveDecision(req.user!, Number(req.params.id), req.body);
             res.json({ success: true, data, message: 'Solicitud de ausencia decidida' });
         } catch (error) { handleError(error, res, next); }
     }

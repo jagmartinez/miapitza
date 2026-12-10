@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, jest } from '@jest/globals';
 import prisma from '../../utils/prisma';
+import { HR_DECIDE_PERMISSION } from '../../constants/hr-decide-rules';
 import {
     deriveWorkedMinutes,
     deriveWorkedIntervals,
@@ -283,7 +284,9 @@ describe('HR workforce route and migration contract', () => {
         expect(routes).toContain("requirePermission('hr.workforce.self'");
         expect(routes).toContain("requirePermission('hr.workforce.read', ROLES.SUPERADMIN)");
         expect(routes).toContain("requirePermission('hr.workforce.manage', ROLES.SUPERADMIN)");
-        expect(routes).toContain("requirePermission('hr.workforce.approve', ROLES.SUPERADMIN)");
+        // El permiso de aprobación viene de la hoja de reglas compartida con el conector dot.
+        expect(routes).toContain('requirePermission(HR_DECIDE_PERMISSION, ROLES.SUPERADMIN)');
+        expect(HR_DECIDE_PERMISSION).toBe('hr.workforce.approve');
     });
 
     it('makes the vacation ledger append-only at the database layer', () => {

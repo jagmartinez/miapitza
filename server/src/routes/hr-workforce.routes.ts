@@ -1,14 +1,18 @@
 import { Router } from 'express';
 import { HrWorkforceController } from '../controllers/hr-workforce.controller';
 import { ROLES } from '../constants/roles';
+import { HR_DECIDE_PERMISSION, LEAVE_DECIDE_BODY, OVERTIME_DECIDE_BODY } from '../constants/hr-decide-rules';
 import { requirePermission } from '../middlewares/auth';
 import { allowHrBodyFields } from '../middlewares/hr-dto';
 import { validate } from '../middlewares/validate';
 
+// Las reglas de decisión viven en la hoja; se re-exportan para quien las busque aquí.
+export { OVERTIME_DECIDE_BODY, LEAVE_DECIDE_BODY, HR_DECIDE_PERMISSION } from '../constants/hr-decide-rules';
+
 const router = Router();
 const ownerRead = requirePermission('hr.workforce.read', ROLES.SUPERADMIN);
 const ownerManage = requirePermission('hr.workforce.manage', ROLES.SUPERADMIN);
-const ownerApprove = requirePermission('hr.workforce.approve', ROLES.SUPERADMIN);
+const ownerApprove = requirePermission(HR_DECIDE_PERMISSION, ROLES.SUPERADMIN);
 const selfWorkforce = requirePermission('hr.workforce.self', ...Object.values(ROLES));
 const idParam = { id: { type: 'number' as const, required: true, integer: true, min: 1 } };
 const date = { type: 'string' as const, pattern: /^\d{4}-\d{2}-\d{2}$/ };
@@ -93,11 +97,7 @@ router.post('/overtime/requests', selfWorkforce, allowHrBodyFields(['userId', 'd
 } }), HrWorkforceController.createOvertime);
 router.post('/overtime/requests/:id/decide', ownerApprove, allowHrBodyFields(['decision', 'approvedMinutes', 'reason']), validate({
     params: idParam,
-    body: {
-        decision: { type: 'string', required: true, enum: ['APPROVED', 'REJECTED'] },
-        approvedMinutes: { type: 'number', integer: true, min: 1, max: 10080 },
-        reason: { type: 'string', required: true, min: 3, max: 2000 },
-    },
+    body: OVERTIME_DECIDE_BODY,
 }), HrWorkforceController.decideOvertime);
 router.post('/overtime/requests/:id/cancel', selfWorkforce, allowHrBodyFields(['reason']), validate({
     params: idParam,
@@ -152,10 +152,7 @@ router.post('/leave/requests', selfWorkforce, allowHrBodyFields(leaveRequestFiel
 router.post('/leave/requests/:id/submit', selfWorkforce, allowHrBodyFields([]), validate({ params: idParam }), HrWorkforceController.submitLeaveRequest);
 router.post('/leave/requests/:id/decide', ownerApprove, allowHrBodyFields(['decision', 'reason']), validate({
     params: idParam,
-    body: {
-        decision: { type: 'string', required: true, enum: ['APPROVED', 'REJECTED'] },
-        reason: { type: 'string', required: true, min: 3, max: 2000 },
-    },
+    body: LEAVE_DECIDE_BODY,
 }), HrWorkforceController.decideLeaveRequest);
 router.post('/leave/requests/:id/cancel', selfWorkforce, allowHrBodyFields(['reason']), validate({
     params: idParam,

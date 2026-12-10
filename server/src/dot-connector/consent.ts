@@ -11,6 +11,7 @@ import { DUMMY_PASSWORD_HASH } from '../services/auth.service';
 import type { AuthContextResult } from '../services/auth-context.service';
 import type { LoginAttemptService } from '../services/login-attempt.service';
 import type { DotConfig } from './config';
+import { HR_DECIDE_PERMISSION } from '../constants/hr-decide-rules';
 import { DECIDE_SCOPE, MAX_CONSENT_ATTEMPTS, READ_SCOPE } from './constants';
 import { newOpaqueToken, sha256Hex } from './crypto';
 import { assertDotEligible } from './eligibility';
@@ -54,8 +55,6 @@ const CLIENT_ID_MAX = 191;
 const LOCK_RE = /temporarily locked/i;
 const MSG_SIN_PERMISO = 'Tu usuario no puede aprobar solicitudes de RH; desmarca «Proponer decisiones»';
 const MSG_SIN_2FA = 'Activa la verificación en dos pasos para proponer decisiones';
-// TODO(Task 4): importar HR_DECIDE_PERMISSION de constants/hr-decide-rules.ts
-const HR_DECIDE_PERMISSION = 'hr.workforce.approve';
 
 // ------------------------------------------------------------------ Puras
 

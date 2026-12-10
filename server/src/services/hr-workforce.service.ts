@@ -1494,7 +1494,7 @@ export class OvertimeService {
         });
     }
 
-    static async decide(id: number, companyId: number, actorId: number, body: Record<string, unknown>, idempotencyKey: string) {
+    static async decide(id: number, companyId: number, actorId: number, body: Record<string, unknown>, idempotencyKey: string, auditExtra?: Record<string, unknown>) {
         const decision = requiredText(body.decision, 'decision', 16) as Decision;
         if (!['APPROVED', 'REJECTED'].includes(decision)) throw new HrWorkforceError('decision inválida');
         const reason = requiredText(body.reason, 'reason');
@@ -1550,7 +1550,7 @@ export class OvertimeService {
                     const approved = await tx.overtimeRequest.aggregate({ where: { dailySummaryId: current.dailySummaryId, status: 'APPROVED' }, _sum: { approvedMinutes: true } });
                     await tx.attendanceDailySummary.update({ where: { id: current.dailySummaryId }, data: { approvedOvertimeMinutes: approved._sum.approvedMinutes || 0, sourceRevision: { increment: 1 } } });
                 }
-                await AuditLogService.log({ companyId, userId: actorId, entityType: 'OvertimeRequest', entityId: id, action: 'UPDATE', details: { transition: `PENDING->${status}`, approvedMinutes, reason } }, tx);
+                await AuditLogService.log({ companyId, userId: actorId, entityType: 'OvertimeRequest', entityId: id, action: 'UPDATE', details: { ...auditExtra, transition: `PENDING->${status}`, approvedMinutes, reason } }, tx);
                 const updated = await tx.overtimeRequest.findUniqueOrThrow({ where: { id }, include: overtimeInclude });
                 return { entityId: id, value: overtimeApi(updated) };
             },
@@ -1887,7 +1887,7 @@ export class LeaveRequestService {
         }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
     }
 
-    static async decide(id: number, companyId: number, actorId: number, decisionValue: unknown, reasonValue: unknown) {
+    static async decide(id: number, companyId: number, actorId: number, decisionValue: unknown, reasonValue: unknown, auditExtra?: Record<string, unknown>) {
         const decision = requiredText(decisionValue, 'decision', 16) as Decision;
         if (!['APPROVED', 'REJECTED'].includes(decision)) throw new HrWorkforceError('decision inválida');
         const reason = requiredText(reasonValue, 'reason');
@@ -1925,7 +1925,7 @@ export class LeaveRequestService {
                 status, decidedById: actorId, decisionReason: reason, decidedAt: new Date(), revision: { increment: 1 },
             } });
             if (changed.count !== 1) throw new HrWorkforceError('La solicitud cambió concurrentemente', 409, 'HR_WORKFLOW_CAS_CONFLICT');
-            await AuditLogService.log({ companyId, userId: actorId, entityType: 'LeaveRequest', entityId: id, action: 'UPDATE', details: { transition: `PENDING->${status}`, reason } }, tx);
+            await AuditLogService.log({ companyId, userId: actorId, entityType: 'LeaveRequest', entityId: id, action: 'UPDATE', details: { ...auditExtra, transition: `PENDING->${status}`, reason } }, tx);
             return leaveRequestApi(await tx.leaveRequest.findUniqueOrThrow({ where: { id }, include: leaveRequestInclude }));
         }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
     }
