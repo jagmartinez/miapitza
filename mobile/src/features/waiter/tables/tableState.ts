@@ -18,6 +18,12 @@ export interface PlanTable {
 export interface PlanArea {
     id: number;
     name: string;
+    /** Area box on the same canvas as the tables (drawn in the "General" view). */
+    mapX?: number;
+    mapY?: number;
+    mapWidth?: number;
+    mapHeight?: number;
+    color?: string | null;
 }
 export interface Plan {
     canvasWidth: number;

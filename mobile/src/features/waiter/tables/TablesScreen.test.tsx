@@ -45,22 +45,35 @@ describe('TablesScreen', () => {
         expect(screen.getByTestId('tile-3')).toBeInTheDocument();
     });
 
+    it('opens on "General" with every area, like the web map', async () => {
+        const plan = {
+            ...planData,
+            areas: planData.areas.map((a: { id: number }, i: number) => ({ ...a, mapX: 10 + i * 400, mapY: 10, mapWidth: 380, mapHeight: 300 })),
+        };
+        setup({ api: makeApi({ floorPlan: vi.fn().mockResolvedValue(result(plan)) }) });
+        await screen.findByTestId('tile-1');
+        expect(screen.getByRole('tab', { name: `General ${planData.tables.length}` })).toHaveAttribute('aria-selected', 'true');
+        expect(screen.getByTestId('tile-5')).toBeInTheDocument();
+        expect(screen.getAllByTestId('plan-area')).toHaveLength(planData.areas.length);
+    });
+
     it('area tabs show counts and switch the plan', async () => {
         setup();
         await screen.findByTestId('tile-1');
+        fireEvent.click(screen.getByRole('tab', { name: 'Salón 5' }));
         expect(screen.getByRole('tab', { name: 'Salón 5' })).toHaveAttribute('aria-selected', 'true');
         expect(screen.getByRole('tab', { name: 'Terraza 2' })).toBeInTheDocument();
         expect(screen.queryByTestId('tile-5')).toBeNull();
+        expect(screen.queryByTestId('plan-area')).toBeNull();
         fireEvent.click(screen.getByRole('tab', { name: 'Terraza 2' }));
         expect(screen.getByTestId('tile-5')).toBeInTheDocument();
         expect(screen.queryByTestId('tile-1')).toBeNull();
     });
 
-    it('opens on the first area that has tables and says when an area is empty', async () => {
+    it('says when an area is empty', async () => {
         const plan = { ...planData, areas: [{ id: 9, name: 'Salón 2', kind: 'DINING' }, ...planData.areas] };
         setup({ api: makeApi({ floorPlan: vi.fn().mockResolvedValue(result(plan)) }) });
         await screen.findByTestId('tile-1');
-        expect(screen.getByRole('tab', { name: 'Salón 5' })).toHaveAttribute('aria-selected', 'true');
         expect(screen.queryByText('Esta área no tiene mesas.')).toBeNull();
         fireEvent.click(screen.getByRole('tab', { name: 'Salón 2 0' }));
         expect(screen.getByText('Esta área no tiene mesas.')).toBeInTheDocument();

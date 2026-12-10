@@ -51,6 +51,8 @@ const LIVE_EVENTS = ['ORDER_UPDATE', 'TABLE_STATUS_CHANGED', 'ORDER_READY', 'KIT
 const REFETCH_DEBOUNCE_MS = 300;
 const CLOCK_TICK_MS = 30_000;
 const NO_AREA = -1;
+/** "General": the whole plan with every area, like the web map. */
+const ALL_AREAS = -2;
 
 const NO_NOTICES: ReadyNotice[] = [];
 
@@ -208,6 +210,8 @@ export function TablesScreen({ session, api, realtime, queue, invalidate, onOpen
         const list = plan.areas.map((a) => ({ id: a.id, name: a.name, count: plan.tables.filter((t) => t.floorAreaId === a.id).length }));
         const orphans = plan.tables.filter((t) => t.floorAreaId == null).length;
         if (orphans > 0) list.push({ id: NO_AREA, name: 'Sin área', count: orphans });
+        // With more than one area, "General" comes first and is where the screen opens.
+        if (list.length > 1) list.unshift({ id: ALL_AREAS, name: 'General', count: plan.tables.length });
         return list;
     }, [plan]);
 
@@ -221,7 +225,8 @@ export function TablesScreen({ session, api, realtime, queue, invalidate, onOpen
     const dueCount = useMemo(() => {
         if (!plan || !currentTab) return 0;
         const areaOf = currentTab.id === NO_AREA ? null : currentTab.id;
-        return plan.tables.filter((t) => (t.floorAreaId ?? null) === areaOf && tableState(t, byTable.get(t.id)) === 'due').length;
+        const inTab = (t: PlanTable) => currentTab.id === ALL_AREAS || (t.floorAreaId ?? null) === areaOf;
+        return plan.tables.filter((t) => inTab(t) && tableState(t, byTable.get(t.id)) === 'due').length;
     }, [plan, byTable, currentTab]);
     // Nothing left to collect: the hidden chip must not keep hiding the free tables.
     useEffect(() => {
@@ -395,7 +400,7 @@ export function TablesScreen({ session, api, realtime, queue, invalidate, onOpen
                 {plan && currentTab && (
                     <FloorPlan
                         plan={plan}
-                        areaId={currentTab.id === NO_AREA ? null : currentTab.id}
+                        areaId={currentTab.id === ALL_AREAS ? 'all' : currentTab.id === NO_AREA ? null : currentTab.id}
                         orders={byTable}
                         now={now}
                         onlyUserId={mineOnly && !picking.mode ? session.user.id : null}

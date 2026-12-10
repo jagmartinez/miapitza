@@ -4,8 +4,8 @@ import { buildUnits, elapsedMinutes, formatElapsed, tableState, unitOrder, type 
 
 export interface FloorPlanProps {
     plan: Plan;
-    /** Area shown; null shows tables with no area. */
-    areaId: number | null;
+    /** Area shown; null shows tables with no area; 'all' shows the whole plan with every area outlined. */
+    areaId: number | null | 'all';
     orders: Map<number, ActiveOrder>;
     now: number;
     /** When set, only units whose order belongs to this user are drawn. */
@@ -33,20 +33,32 @@ export function tileLines(label: string, state: TableState, order: ActiveOrder |
 
 /** Read-only floor plan scaled to the available width (positions and sizes in canvas units, as percentages). */
 export function FloorPlan({ plan, areaId, orders, now, onlyUserId, onlyState, canPick, onTap, onLongPress }: FloorPlanProps) {
+    const all = areaId === 'all';
     const units = useMemo(
-        () => buildUnits(plan.tables.filter((t) => (t.floorAreaId ?? null) === areaId)),
-        [plan.tables, areaId],
+        () => buildUnits(all ? plan.tables : plan.tables.filter((t) => (t.floorAreaId ?? null) === areaId)),
+        [plan.tables, areaId, all],
     );
-    // Fit to the tables of this area (not the whole canvas): no empty bands around them.
+    // General view: the area boxes the web map draws, behind the tables.
+    const areaBoxes = useMemo(
+        () => (all
+            ? plan.areas
+                .filter((a) => typeof a.mapX === 'number' && typeof a.mapY === 'number' && (a.mapWidth ?? 0) > 0 && (a.mapHeight ?? 0) > 0)
+                .map((a) => ({ id: a.id, name: a.name, color: a.color ?? null, x: a.mapX!, y: a.mapY!, w: a.mapWidth!, h: a.mapHeight! }))
+            : []),
+        [plan.areas, all],
+    );
+    // Fit to what is drawn (not the whole canvas): no empty bands around it.
     const box = useMemo(() => {
-        if (units.length === 0) return { x: 0, y: 0, w: plan.canvasWidth, h: plan.canvasHeight };
+        const rects = [...units, ...areaBoxes];
+        if (rects.length === 0) return { x: 0, y: 0, w: plan.canvasWidth, h: plan.canvasHeight };
         const PAD = 24;
-        const x = Math.max(0, Math.min(...units.map((u) => u.x)) - PAD);
-        const y = Math.max(0, Math.min(...units.map((u) => u.y)) - PAD);
-        const x2 = Math.max(...units.map((u) => u.x + u.w)) + PAD;
-        const y2 = Math.max(...units.map((u) => u.y + u.h)) + PAD;
+        const x = Math.max(0, Math.min(...rects.map((u) => u.x)) - PAD);
+        const y = Math.max(0, Math.min(...rects.map((u) => u.y)) - PAD);
+        const x2 = Math.max(...rects.map((u) => u.x + u.w)) + PAD;
+        const y2 = Math.max(...rects.map((u) => u.y + u.h)) + PAD;
         return { x, y, w: Math.max(1, x2 - x), h: Math.max(1, y2 - y) };
-    }, [units, plan.canvasWidth, plan.canvasHeight]);
+    }, [units, areaBoxes, plan.canvasWidth, plan.canvasHeight]);
+    const pct = (v: number, origin: number, size: number) => `${((v - origin) / size) * 100}%`;
     // Fit the plan inside the space left (contain), measured in px: no container-query units,
     // which some Android WebViews resolve to 0 (the whole plan collapsed to a point).
     const fitRef = useRef<HTMLDivElement>(null);
@@ -68,6 +80,23 @@ export function FloorPlan({ plan, areaId, orders, now, onlyUserId, onlyState, ca
     return (
         <div className="plan-fit" ref={fitRef}>
         <div className="plan" style={planStyle} data-testid="floor-plan">
+            {areaBoxes.map((area) => (
+                <div
+                    key={`area-${area.id}`}
+                    className="plan-area"
+                    data-testid="plan-area"
+                    aria-hidden="true"
+                    style={{
+                        left: pct(area.x, box.x, box.w),
+                        top: pct(area.y, box.y, box.h),
+                        width: `${(area.w / box.w) * 100}%`,
+                        height: `${(area.h / box.h) * 100}%`,
+                        ...(area.color ? { borderColor: area.color } : {}),
+                    }}
+                >
+                    <span className="plan-area-name">{area.name}</span>
+                </div>
+            ))}
             {units.map((unit) => {
                 const order = unitOrder(unit, orders);
                 if (onlyUserId != null && order?.user?.id !== onlyUserId) return null;
