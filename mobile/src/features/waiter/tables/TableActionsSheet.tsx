@@ -4,10 +4,11 @@ import { isAmbiguousMutationFailure } from '@web/utils/idempotency';
 import { can } from '../../../core/permissions';
 import type { LoginUser } from '../../../core/session';
 import { plural } from '../../../core/text';
-import { PrinterError, printerErrorMessage } from '@web/printing/transport';
 import { IconArrowRight, IconFileInvoice, IconHistory, IconLink, IconPrinter } from '../../../ui/Icon';
 import { money } from '../order/orderModel';
 import { Sheet } from './Sheet';
+import { BillConfirm } from './BillConfirm';
+import { printFailureMessage } from '../../print/billPrint';
 // The confirm dialogs below are styled by sheets.css (the cash screens' stylesheet is lazy and may be absent).
 import './sheets.css';
 import { elapsedMinutes, formatElapsed, type ActiveOrder, type PlanTable } from './tableState';
@@ -122,7 +123,7 @@ export function TableActionsSheet({ table, areaName, order, user, online, now, l
         try {
             await action(order);
         } catch (cause) {
-            setPrintError(cause instanceof PrinterError ? `No se pudo imprimir ${what}: ${printerErrorMessage(cause.kind)}.` : isAmbiguousMutationFailure(cause) ? `No se pudo imprimir ${what}. Revisa la conexión e inténtalo de nuevo.` : `No se pudo imprimir ${what}. ${getApiErrorMessage(cause)}`);
+            setPrintError(printFailureMessage(cause, what));
         } finally {
             printRef.current = false;
             setPrintBusy(false);
@@ -235,27 +236,13 @@ export function TableActionsSheet({ table, areaName, order, user, online, now, l
                 </div>
             )}
             {confirmBill && (
-                <div className="sheet-backdrop" onClick={(e) => e.stopPropagation()}>
-                    <div className="sheet sheet-confirm" role="alertdialog" aria-modal="true" aria-label="Imprimir cuenta">
-                        <h2 className="sheet-title">Imprimir cuenta</h2>
-                        <p className="muted">Se emitirá la prefactura y la mesa ya no podrá agregar productos, propina ni datos fiscales. ¿Continuar?</p>
-                        <div className="sheet-confirm-actions">
-                            <button type="button" className="btn" onClick={() => setConfirmBill(false)}>
-                                Cancelar
-                            </button>
-                            <button
-                                type="button"
-                                className="btn btn-primary"
-                                onClick={() => {
-                                    setConfirmBill(false);
-                                    void printWith(onPrintBill, 'la cuenta');
-                                }}
-                            >
-                                Continuar
-                            </button>
-                        </div>
-                    </div>
-                </div>
+                <BillConfirm
+                    onCancel={() => setConfirmBill(false)}
+                    onConfirm={() => {
+                        setConfirmBill(false);
+                        void printWith(onPrintBill, 'la cuenta');
+                    }}
+                />
             )}
             {reverseOpen && (
                 <div className="sheet-backdrop" onClick={(e) => e.stopPropagation()}>

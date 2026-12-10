@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { TicketList, type ListRow } from './TicketList';
 import { IconCheck, IconDots, IconX } from '../../../ui/Icon';
 import { minutesSince, money, sumQuantity, type LineState, type ServerLine } from './orderModel';
-import { MoreActionsSheet, seatLabelFor, type SeatTables, type SeatTarget, type TicketActions, type TicketSeats } from './TicketPanel';
+import { hasMoreActions, MoreActionsSheet, seatLabelFor, type SeatTables, type SeatTarget, type TicketActions, type TicketSeats } from './TicketPanel';
 import { SeatSheet } from './SeatPicker';
 import type { QueuedLine } from '../../../data/offlineQueue';
 import type { DraftTicketLine } from './useOrderDraft';
@@ -52,7 +52,7 @@ export interface FullTicketProps {
     sendCount: number;
     sending: boolean;
     error: string | null;
-    actions: Pick<TicketActions, 'canPay' | 'canSplit' | 'onPay' | 'onSplit' | 'canDiscount' | 'onDiscount' | 'onMore'>;
+    actions: Pick<TicketActions, 'canPay' | 'canSplit' | 'onPay' | 'onSplit' | 'canDiscount' | 'onDiscount' | 'onMore' | 'onPrintOrder' | 'onPrintBill' | 'printing'>;
     onDeliver: (itemIds: number[]) => void;
     onSend: () => void;
     onBack: () => void;
@@ -76,7 +76,7 @@ export function FullTicketScreen({ title, subtitle, total, drafts, serverLines, 
         const id = setInterval(() => setNow(Date.now()), CLOCK_TICK_MS);
         return () => clearInterval(id);
     }, []);
-    const showMore = (actions.canDiscount && !!actions.onDiscount) || !!actions.onMore;
+    const showMore = hasMoreActions(actions);
 
     const all = useMemo<FullRow[]>(
         () => [

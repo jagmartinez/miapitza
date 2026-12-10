@@ -17,6 +17,7 @@ import { ReadyBanner, type ReadyNotice } from './ReadyBanner';
 import { TableActionsSheet, type SheetAction } from './TableActionsSheet';
 import { IconCash, IconClipboardList, IconLock, IconPrinter, IconUser, IconX } from '../../../ui/Icon';
 import { printOut, type PrintOut } from '../../print/printOut';
+import { issueAndPrintBill } from '../../print/billPrint';
 import { useTablePicking } from './useTablePicking';
 import { initialsOf, normalizeOrders, normalizePlan, ordersByTable, tableState, type ActiveOrder, type Plan, type PlanTable, type TableState } from './tableState';
 import './tables.css';
@@ -88,12 +89,7 @@ export function TablesScreen({ session, api, realtime, queue, invalidate, onOpen
     }, [printer]);
 
     /** Issues the pre-invoice (as the web does) and prints the cuenta. A print failure leaves the pre-invoice issued. */
-    const printBill = async (order: ActiveOrder) => {
-        if (!api.preinvoice || !printer.printInvoice) return;
-        const snapshot = await api.preinvoice(Number(order.id));
-        if (!snapshot || typeof snapshot !== 'object' || !('invoiceNumber' in snapshot) || !snapshot.invoiceNumber) throw new Error('El documento no devolvió una referencia imprimible.');
-        await printer.printInvoice(async () => snapshot, 'cuenta');
-    };
+    const printBill = (order: ActiveOrder) => issueAndPrintBill(api, printer, Number(order.id));
     const printInvoice = async (order: ActiveOrder) => {
         const loadSnapshot = api.invoiceData;
         if (!loadSnapshot || !printer.printInvoice) return;

@@ -15,6 +15,12 @@ export interface TicketActions {
     onSplit?: () => void;
     onDiscount?: () => void;
     onMore?: () => void;
+    /** "Imprimir pedido" (non-fiscal ticket of the order); only when this tablet has a printer. */
+    onPrintOrder?: () => void;
+    /** "Imprimir cuenta" (issues the pre-invoice and prints it); only when this tablet has a printer and the user may bill. */
+    onPrintBill?: () => void;
+    /** A print is in progress: the print buttons wait. */
+    printing?: boolean;
     canPay: boolean;
     canSplit: boolean;
     canDiscount: boolean;
@@ -135,7 +141,12 @@ const EMPTY_QUEUED: QueuedLine[] = [];
 export const STATE_LABEL: Record<Exclude<LineState, 'new'>, string> = { ready: 'Listo', preparing: 'En preparación', delivered: 'Entregado' };
 
 /** "···" sheet: Descuento and the table actions. Shared by the panel and the full ticket. */
-export function MoreActionsSheet({ actions, onClose }: { actions: Pick<TicketActions, 'canDiscount' | 'onDiscount' | 'onMore'>; onClose: () => void }) {
+type MoreActions = Pick<TicketActions, 'canDiscount' | 'onDiscount' | 'onMore' | 'onPrintOrder' | 'onPrintBill' | 'printing'>;
+
+/** Whether the "···" button has anything to offer. */
+export const hasMoreActions = (actions: MoreActions): boolean => (actions.canDiscount && !!actions.onDiscount) || !!actions.onMore || !!actions.onPrintOrder || !!actions.onPrintBill;
+
+export function MoreActionsSheet({ actions, onClose }: { actions: MoreActions; onClose: () => void }) {
     return (
         <Sheet label="Más acciones" title="Más acciones" onClose={onClose}>
             <div className="more-actions">
@@ -164,6 +175,32 @@ export function MoreActionsSheet({ actions, onClose }: { actions: Pick<TicketAct
                         Acciones de la mesa
                     </button>
                 )}
+                {actions.onPrintOrder && (
+                    <button
+                        type="button"
+                        className="btn btn-ghost"
+                        disabled={actions.printing}
+                        onClick={() => {
+                            onClose();
+                            actions.onPrintOrder?.();
+                        }}
+                    >
+                        Imprimir pedido
+                    </button>
+                )}
+                {actions.onPrintBill && (
+                    <button
+                        type="button"
+                        className="btn btn-ghost"
+                        disabled={actions.printing}
+                        onClick={() => {
+                            onClose();
+                            actions.onPrintBill?.();
+                        }}
+                    >
+                        Imprimir cuenta
+                    </button>
+                )}
             </div>
         </Sheet>
     );
@@ -186,7 +223,7 @@ type FooterProps = Pick<TicketPanelProps, 'total' | 'pricing' | 'unsentTotal' | 
 /** Pinned footer: total, one primary "Enviar a cocina · N" and the outlined secondary row (Cobrar | Dividir | ···). Never scrolls with the list. */
 export function TicketFooter({ total, pricing, unsentTotal, sendCount, sending, canEdit, actions, onSend }: FooterProps) {
     const [moreOpen, setMoreOpen] = useState(false);
-    const showMore = (actions.canDiscount && !!actions.onDiscount) || !!actions.onMore;
+    const showMore = hasMoreActions(actions);
     const { unsentGross, rateKnown } = unsentWithTax(pricing, unsentTotal);
     const hasPricing = !!pricing && pricing.subtotal > 0;
     return (

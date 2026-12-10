@@ -10,7 +10,7 @@
  * The Capacitor plugins are imported lazily, so they stay out of the initial bundle.
  */
 import { PrinterError } from '@web/printing/transport';
-import { invoiceTicket, textDocument } from '@web/printing/escpos/templates';
+import { invoiceTicket, orderTicket, textDocument, type OrderTicketData } from '@web/printing/escpos/templates';
 import type { PrintableInvoiceSnapshot } from '@web/utils/invoicePrint';
 import type { PrintService } from './printService';
 
@@ -38,6 +38,8 @@ export interface PrintOut {
      * without printer does no work and fails with `PrinterError('not-configured')`.
      */
     printInvoice(load: () => Promise<PrintableInvoiceSnapshot>, kind: InvoiceKind): Promise<void>;
+    /** "Imprimir pedido": the non-fiscal ticket of the order as the tablet shows it. Issues nothing on the server. */
+    printOrder(order: OrderTicketData): Promise<void>;
     shareText(text: string): Promise<void>;
     sharePdf(blob: Blob, name: string): Promise<void>;
 }
@@ -88,6 +90,11 @@ export const printOut: PrintOut = {
         if (!(await printService.config())) throw new PrinterError('not-configured');
         const snapshot = await load();
         await printService.printBytes((cfg) => invoiceTicket(snapshot, kind, cfg));
+    },
+    async printOrder(order) {
+        if (!printService) throw new PrinterUnavailable();
+        if (!(await printService.config())) throw new PrinterError('not-configured');
+        await printService.printBytes((cfg) => orderTicket(order, cfg));
     },
     async shareText(text) {
         const { Share } = await import('@capacitor/share');

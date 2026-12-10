@@ -207,6 +207,113 @@ export function invoiceTicket(s: PrintableInvoiceSnapshot, kind: 'cuenta' | 'fac
     return b.feed(4).cut().bytes();
 }
 
+/** One line of the order as the tablet shows it (only what is saved on the order; local drafts never print). */
+export interface OrderTicketLine {
+    quantity: number;
+    name: string;
+    modifiers: string[];
+    notes: string | null;
+    /** Line total (quantity x price, modifiers included). */
+    subtotal: number;
+    /** Cuentas por silla: null = the table. */
+    seat?: number | null;
+    /** Number of the table the line came from (join / partial transfer). */
+    originTableNumber?: string | null;
+}
+
+/** Non-fiscal ticket of the current order ("Imprimir pedido" on the tablet): built client-side, issues nothing. */
+export interface OrderTicketData {
+    branchName?: string | null;
+    /** "Mesa 5". */
+    table: string;
+    orderNumber?: string | number | null;
+    /** ISO date of the print. */
+    date: string;
+    waiter?: string | null;
+    guests?: number | null;
+    currencySymbol: string;
+    items: OrderTicketLine[];
+    subtotal: number;
+    discount?: number;
+    discountLabel?: string | null;
+    tax: number;
+    tip?: number;
+    total: number;
+}
+
+export const ORDER_TICKET_FOOTER = 'PRE-CUENTA - NO ES FACTURA';
+
+/** Seat groups in table order: Mesa first, then Silla 1, 2…; lines from another table after the ones of this table. */
+function seatGroups(items: OrderTicketLine[]): { label: string; items: OrderTicketLine[] }[] {
+    const groups = new Map<string, { seat: number | null; origin: string | null; items: OrderTicketLine[] }>();
+    for (const it of items) {
+        const seat = it.seat ?? null;
+        const origin = it.originTableNumber?.trim() || null;
+        const key = `${origin ?? ''}|${seat ?? ''}`;
+        const g = groups.get(key) ?? { seat, origin, items: [] };
+        g.items.push(it);
+        groups.set(key, g);
+    }
+    return [...groups.values()]
+        .sort((a, b) => (a.seat ?? 0) - (b.seat ?? 0) || (a.origin ?? '').localeCompare(b.origin ?? ''))
+        .map((g) => ({ label: seatLabel(g.seat, g.origin) ?? (g.origin ? `De mesa ${g.origin}` : 'Mesa'), items: g.items }));
+}
+
+export function orderTicket(o: OrderTicketData, cfg: EscPosConfig, opts: TemplateOpts = {}): Uint8Array {
+    const w = writer(cfg);
+    const { b } = w;
+    const cur = w.t(o.currencySymbol);
+    const m = (v: number) => `${cur} ${money(v)}`;
+
+    b.init().align('center').bold(true);
+    if (o.branchName?.trim()) w.big(o.branchName.trim());
+    b.bold(false);
+    w.wrapped('PEDIDO');
+    b.bold(true);
+    w.big(o.table);
+    b.bold(false);
+    if (o.orderNumber != null && String(o.orderNumber).trim()) w.wrapped(`Orden #${o.orderNumber}`);
+    b.text(full(o.date, opts.timeZone));
+    b.align('left').rule('-');
+    if (o.waiter?.trim()) w.lines(bullet('Mesero: ', w.t(o.waiter.trim())));
+    if (o.guests != null && o.guests > 0) b.text(`Personas: ${o.guests}`);
+    b.rule('-');
+
+    const printLine = (it: OrderTicketLine) => {
+        const amount = m(it.subtotal);
+        const [first = '', ...rest] = wrap(w.t(`${it.quantity} x ${it.name}`), TICKET_WIDTH - amount.length - 1);
+        b.text(padLine(first, amount));
+        for (const l of rest) b.text(`    ${l}`);
+        lineDetails(w, it.modifiers, it.notes?.trim() || null);
+    };
+    const seated = o.items.some((it) => it.seat != null);
+    if (seated) {
+        for (const g of seatGroups(o.items)) {
+            b.bold(true);
+            w.wrapped(`-- ${g.label} --`);
+            b.bold(false);
+            g.items.forEach(printLine);
+        }
+    } else {
+        for (const it of o.items) {
+            printLine(it);
+            if (it.originTableNumber?.trim()) b.text(`  De mesa ${w.t(it.originTableNumber.trim())}`);
+        }
+    }
+    b.rule('-');
+
+    b.line('Subtotal', m(o.subtotal));
+    if ((o.discount ?? 0) > 0) b.line(w.t(o.discountLabel?.trim() ? `Descuento (${o.discountLabel.trim()})` : 'Descuento'), `-${m(o.discount ?? 0)}`);
+    b.line('IVA', m(o.tax));
+    if ((o.tip ?? 0) > 0) b.line('Propina', m(o.tip ?? 0));
+    b.rule('=').bold(true).size('double').text(padLine('TOTAL', m(o.total), DOUBLE_WIDTH)).size('normal').bold(false);
+    b.align('center').text('').bold(true);
+    w.wrapped(ORDER_TICKET_FOOTER);
+    b.bold(false);
+    w.wrapped('Consulta del pedido. No es válido como factura.');
+    return b.feed(4).cut().bytes();
+}
+
 /** Plain text document (e.g. the cash-close ticket): init, text, cut. */
 export function textDocument(text: string, cfg: EscPosConfig): Uint8Array {
     const w = writer(cfg);

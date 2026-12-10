@@ -150,6 +150,7 @@ export function WaiterHome({ session, services, onSwitchUser, branchName }: { se
                     tableNumber={route.tableNumber}
                     intent={route.intent}
                     readyCount={inbox.notices.filter((n) => n.orderId !== openedId).length}
+                    branchName={branchName}
                     invalidate={invalidate}
                     loadCash={loadCash}
                     onOpenCash={() => setRoute({ name: 'cash' })}
