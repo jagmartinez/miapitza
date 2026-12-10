@@ -56,6 +56,8 @@ export interface User {
   hasPin?: boolean;
   /** Users list only: the PIN was assigned by an admin and must be replaced on the tablet. */
   pinMustChange?: boolean;
+  /** Pending temporary PIN assigned more than 48 h ago: it no longer opens a tablet. */
+  pinTemporaryExpired?: boolean;
 }
 
 export interface LoginResponse {

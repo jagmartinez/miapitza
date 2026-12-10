@@ -162,12 +162,15 @@ describe('PUT /users/:id/pin route guard and controller', () => {
 describe('UserService.getAll hasPin', () => {
     it('exposes hasPin and never the hash', async () => {
         jest.spyOn(prisma.user, 'findMany').mockResolvedValue([
-            { id: 1, name: 'A', pinHash: '$2b$x', pinMustChange: true },
-            { id: 2, name: 'B', pinHash: null, pinMustChange: false },
+            { id: 1, name: 'A', pinHash: '$2b$x', pinMustChange: true, pinUpdatedAt: new Date() },
+            { id: 2, name: 'B', pinHash: null, pinMustChange: false, pinUpdatedAt: null },
+            { id: 3, name: 'C', pinHash: '$2b$x', pinMustChange: true, pinUpdatedAt: new Date(Date.now() - 49 * 3600e3) },
         ] as never);
         const rows = await UserService.getAll(5) as Array<Record<string, unknown>>;
-        expect(rows[0]).toMatchObject({ id: 1, hasPin: true, pinMustChange: true });
-        expect(rows[1]).toMatchObject({ id: 2, hasPin: false });
+        expect(rows[0]).toMatchObject({ id: 1, hasPin: true, pinMustChange: true, pinTemporaryExpired: false });
+        expect(rows[1]).toMatchObject({ id: 2, hasPin: false, pinTemporaryExpired: false });
+        expect(rows[2]).toMatchObject({ id: 3, pinTemporaryExpired: true });
+        expect(rows.every((row) => !('pinUpdatedAt' in row))).toBe(true);
         expect(rows.every((row) => !('pinHash' in row))).toBe(true);
     });
 });
@@ -208,7 +211,8 @@ describe('AuthService.pinLogin pinMustChange flag', () => {
     it('rejects an unused temporary PIN older than 48 h with the generic error', async () => {
         mockLogin(waiter({ pinMustChange: true, pinUpdatedAt: new Date(Date.now() - 49 * 60 * 60 * 1000) }));
         const failure = jest.spyOn(loginAttemptService, 'recordFailure').mockResolvedValue(undefined);
-        await expect(AuthService.pinLogin({ deviceToken: 'tok', userId: 21, pin: TEMP })).rejects.toThrow();
+        await expect(AuthService.pinLogin({ deviceToken: 'tok', userId: 21, pin: TEMP }))
+            .rejects.toThrow('Credenciales inválidas');
         expect(failure).toHaveBeenCalled();
     });
 

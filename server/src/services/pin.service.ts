@@ -220,11 +220,7 @@ export class PinService {
         });
     }
 
-    /**
-     * An admin assigns a temporary PIN to a service-staff account of their company so the
-     * person can sign in on a shared tablet; the tablet then forces them to choose their own.
-     * Clears that user's per-tablet PIN lockouts (not the password counter). Never logged.
-     */
+    /** True when a pending temporary PIN was assigned more than 48 h ago (or has no date). */
     static temporaryPinExpired(
         user: { pinMustChange?: boolean | null; pinUpdatedAt?: Date | null },
         now: number = Date.now(),
@@ -234,6 +230,11 @@ export class PinService {
         return now - user.pinUpdatedAt.getTime() > TEMPORARY_PIN_TTL_MS;
     }
 
+    /**
+     * An admin assigns a temporary PIN to a service-staff account of their company so the
+     * person can sign in on a shared tablet; the tablet then forces them to choose their own.
+     * Clears that user's per-tablet PIN lockouts (not the password counter). Never logged.
+     */
     static async setTemporaryPin(input: {
         targetUserId: number;
         companyId: number;

@@ -5,6 +5,7 @@ import { assertStrongPassword, BCRYPT_ROUNDS } from '../utils/password-policy';
 import { ROLES } from '../constants/roles';
 import { invalidatePermissionCache } from '../middlewares/auth';
 import { AuditLogService } from './audit-log.service';
+import { PinService } from './pin.service';
 
 type UserAccountTypeValue = 'INTERNAL' | 'EXTERNAL';
 
@@ -181,10 +182,15 @@ export class UserService {
                 },
                 // Read only to derive `hasPin`; the hash itself never leaves this method.
                 pinHash: true,
-                pinMustChange: true
+                pinMustChange: true,
+                pinUpdatedAt: true
             }
         });
-        return rows.map(({ pinHash, ...row }) => ({ ...row, hasPin: Boolean(pinHash) }));
+        return rows.map(({ pinHash, pinUpdatedAt, ...row }) => ({
+            ...row,
+            hasPin: Boolean(pinHash),
+            pinTemporaryExpired: PinService.temporaryPinExpired({ pinMustChange: row.pinMustChange, pinUpdatedAt }),
+        }));
     }
 
     /** Resolve owning company for a user id (platform-operator cross-tenant lookups). */

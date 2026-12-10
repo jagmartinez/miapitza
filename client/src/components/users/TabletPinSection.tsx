@@ -11,6 +11,7 @@ interface Props {
     userId: number;
     hasPin?: boolean;
     pinMustChange?: boolean;
+    pinTemporaryExpired?: boolean;
     step: number;
     onAssigned?: () => void;
 }
@@ -19,7 +20,7 @@ interface Props {
  * "PIN de tablet" in the user edit modal. Lives inside the user form, so it never
  * submits it: its own button saves only the PIN, and Enter in the field does the same.
  */
-export function TabletPinSection({ userId, hasPin, pinMustChange, step, onAssigned }: Props) {
+export function TabletPinSection({ userId, hasPin, pinMustChange, pinTemporaryExpired, step, onAssigned }: Props) {
     const { success: showSuccess } = useAppToast();
     const [open, setOpen] = useState(false);
     const [pin, setPin] = useState('');
@@ -37,9 +38,12 @@ export function TabletPinSection({ userId, hasPin, pinMustChange, step, onAssign
     }, [userId]);
 
     const pending = assigned || pinMustChange === true;
+    const expired = !assigned && pinMustChange === true && pinTemporaryExpired === true;
     // Replacing a PIN the person chose themself needs an explicit second click.
     const replacesOwnPin = hasPin === true && !pending;
-    const status = pending
+    const status = expired
+        ? { tone: 'danger' as const, label: 'PIN temporal vencido: asigna uno nuevo' }
+        : pending
         ? { tone: 'warning' as const, label: 'PIN temporal pendiente de cambio' }
         : hasPin
             ? { tone: 'success' as const, label: 'Tiene PIN' }
@@ -60,7 +64,7 @@ export function TabletPinSection({ userId, hasPin, pinMustChange, step, onAssign
             setVisible(false);
             setOpen(false);
             setAssigned(true);
-            showSuccess('PIN temporal asignado. Vence en 48 horas si no se usa; la persona lo cambiará al entrar en la tablet.');
+            showSuccess('PIN temporal asignado. Vence 48 horas después de asignarlo; la persona lo cambiará al entrar en la tablet.');
             onAssigned?.();
         } catch (err) {
             setError(getApiErrorMessage(err, 'No se pudo asignar el PIN temporal'));
@@ -80,7 +84,7 @@ export function TabletPinSection({ userId, hasPin, pinMustChange, step, onAssign
         <FormSection
             step={step}
             title="PIN de tablet"
-            description="Para entrar en las tablets compartidas. La persona cambia el PIN temporal la primera vez que entra; si no lo usa en 48 horas, vence."
+            description="Para entrar en las tablets compartidas. La persona cambia el PIN temporal la primera vez que entra. Vence 48 horas después de asignarlo."
             actions={!open ? (
                 <Button size="sm" icon={KeyRound} onClick={() => { setOpen(true); setError(null); }}>
                     Asignar PIN temporal

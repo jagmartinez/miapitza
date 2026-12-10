@@ -266,13 +266,21 @@ describe('AuthService.deviceRoster', () => {
         const args = find.mock.calls[0][0] as { where: Record<string, unknown>; select: Record<string, boolean> };
         expect(args.select).toEqual({ id: true, name: true, color: true });
         expect(args.where).toMatchObject({ companyId: 5, status: 'ACTIVE', pinHash: { not: null } });
+        // Expired temporary PINs (older than 48 h, or undated) are not offered.
+        const expired = (args.where.AND as Array<Record<string, unknown>>)[2] as {
+            NOT: { pinMustChange: boolean; OR: Array<{ pinUpdatedAt: null | { lt: Date } }> };
+        };
+        expect(expired.NOT.pinMustChange).toBe(true);
+        expect(expired.NOT.OR[0]).toEqual({ pinUpdatedAt: null });
+        const cutoff = (expired.NOT.OR[1].pinUpdatedAt as { lt: Date }).lt.getTime();
+        expect(Math.abs(Date.now() - 48 * 3600e3 - cutoff)).toBeLessThan(60_000);
         expect(JSON.stringify(args.where)).toContain('MESERO');
         expect(JSON.stringify(args.where)).not.toContain('ADMIN');
         // EMPLEADO may accompany a PIN role, but a PIN role is still required.
         expect(JSON.stringify(args.where)).toContain('EMPLEADO');
         expect(args.where).toMatchObject({
             AND: [{ OR: [{ role: { name: { in: expect.not.arrayContaining(['EMPLEADO']) } } },
-                { userRoles: { some: { role: { name: { in: expect.not.arrayContaining(['EMPLEADO']) } } } } }] }, expect.anything()],
+                { userRoles: { some: { role: { name: { in: expect.not.arrayContaining(['EMPLEADO']) } } } } }] }, expect.anything(), expect.anything()],
         });
     });
 

@@ -14,7 +14,7 @@ import { collectPermissionNames } from '../utils/permission-names';
 import { AuditLogService } from './audit-log.service';
 import { loginAttemptService } from './login-attempt.service';
 import { OperationalDeviceService, deviceLockKey, deviceSessionTag, isKitchenDeviceUser } from './operational-device.service';
-import { PinService } from './pin.service';
+import { PinService, TEMPORARY_PIN_TTL_MS } from './pin.service';
 import type { AuditAction } from './audit-log.service';
 
 export { BCRYPT_ROUNDS, PASSWORD_REGEX } from '../utils/password-policy';
@@ -585,6 +585,16 @@ export class AuthService {
                             { branchId: device.branchId },
                             { branchId: null, allowedBranches: { some: { branchId: device.branchId } } },
                         ],
+                    },
+                    // An expired temporary PIN cannot sign in, so the person is not offered.
+                    {
+                        NOT: {
+                            pinMustChange: true,
+                            OR: [
+                                { pinUpdatedAt: null },
+                                { pinUpdatedAt: { lt: new Date(Date.now() - TEMPORARY_PIN_TTL_MS) } },
+                            ],
+                        },
                     },
                 ],
             },

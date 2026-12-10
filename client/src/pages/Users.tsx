@@ -669,6 +669,7 @@ export default function Users() {
                                     userId={editingUser.id}
                                     hasPin={editingUser.hasPin}
                                     pinMustChange={editingUser.pinMustChange}
+                                    pinTemporaryExpired={editingUser.pinTemporaryExpired}
                                     onAssigned={() => usersList.reload()}
                                 />
                             )}

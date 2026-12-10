@@ -54,7 +54,7 @@ describe('TabletPinSection', () => {
         await userEvent.click(screen.getByRole('button', { name: 'Guardar PIN' }));
 
         await waitFor(() => expect(h.setTemporaryPin).toHaveBeenCalledWith(21, '2580'));
-        expect(h.success).toHaveBeenCalledWith('PIN temporal asignado. Vence en 48 horas si no se usa; la persona lo cambiará al entrar en la tablet.');
+        expect(h.success).toHaveBeenCalledWith('PIN temporal asignado. Vence 48 horas después de asignarlo; la persona lo cambiará al entrar en la tablet.');
         expect(screen.queryByText('Esta persona ya tiene su propio PIN')).toBeNull();
         expect(onAssigned).toHaveBeenCalled();
         expect(screen.getByText('PIN temporal pendiente de cambio')).toBeTruthy();
@@ -103,6 +103,13 @@ describe('TabletPinSection', () => {
         await userEvent.type(screen.getByLabelText('PIN temporal'), '2580');
         await userEvent.click(screen.getByRole('button', { name: 'Reemplazar PIN' }));
         await waitFor(() => expect(h.setTemporaryPin).toHaveBeenCalledWith(21, '2580'));
+    });
+
+    it('shows an expired temporary PIN and lets the admin assign a new one without the replace warning', async () => {
+        render(<TabletPinSection step={4} userId={21} hasPin pinMustChange pinTemporaryExpired />);
+        expect(screen.getByText('PIN temporal vencido: asigna uno nuevo')).toBeTruthy();
+        await userEvent.click(screen.getByRole('button', { name: 'Asignar PIN temporal' }));
+        expect(screen.queryByText('Esta persona ya tiene su propio PIN')).toBeNull();
     });
 
     it('does not warn when only a pending temporary PIN exists', async () => {
