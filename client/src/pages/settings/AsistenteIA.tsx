@@ -6,6 +6,8 @@ import {
   DOT_CONNECTOR_CHANGED, dotConnectorAPI,
   type DotMotivoRevocacion, type DotPreAutorizacion, type DotRejected, type DotStatus,
 } from '../../services/dotConnector';
+import { useAuth } from '../../hooks/useAuth';
+import { hasPermission } from '../../utils/authz';
 import { useConfirmDialog } from '../../context/ConfirmContext';
 import { useAppToast } from '../../context/ToastContext';
 import { getApiErrorMessage } from '../../utils/apiError';
@@ -40,6 +42,10 @@ const avisarCambio = () => window.dispatchEvent(new Event(DOT_CONNECTOR_CHANGED)
 export default function AsistenteIA() {
   const { confirm } = useConfirmDialog();
   const toast = useAppToast();
+  const { user } = useAuth();
+  const puedeDecidir = hasPermission(user, 'hr.workforce.approve', ['SUPERADMIN', 'ADMIN']);
+  const puedeDecidirRef = useRef(puedeDecidir);
+  puedeDecidirRef.current = puedeDecidir;
 
   const [status, setStatus] = useState<DotStatus | null>(null);
   const [loading, setLoading] = useState(true);
@@ -88,7 +94,9 @@ export default function AsistenteIA() {
       setStatus(s);
       setLoadError(null);
       if (s.habilitado && s.puedeVerRechazos) void cargarRechazos();
-      if (s.habilitado) void cargarPendientes();
+      // Solo quien puede decidir y tiene 2FA (según /status) consulta el número; el resto no hace una llamada que fallaría.
+      if (s.habilitado && puedeDecidirRef.current && !s.conexion?.requiere2fa) void cargarPendientes();
+      else setPendientes(null);
       if (opts.segundoPlano) avisarCambio();
     } catch (err) {
       if (consulta !== consultaRef.current) return;
@@ -254,7 +262,7 @@ export default function AsistenteIA() {
                   )}
                   <p className="asistente-ia__muted">{`Solo inicia sesión si la dirección empieza con ${window.location.origin}`}</p>
                   <p className="asistente-ia__muted">
-                    <Link to="/configuracion">Topes del asistente</Link>: límites de horas extra, días y propuestas por hora y por día.
+                    <Link to="/settings">Topes del asistente</Link>: límites de horas extra, días y propuestas por hora y por día.
                   </p>
                   {!status.conexion && status.ultimaRevocacion && (
                     <p className="asistente-ia__muted">

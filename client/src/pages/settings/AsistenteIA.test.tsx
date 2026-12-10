@@ -308,6 +308,6 @@ describe('AsistenteIA', () => {
     mocks.status.mockResolvedValue({ ...conConexion, conexion: { ...conConexion.conexion, venceEn: '2027-01-08T15:00:00.000Z' } });
     renderPage();
     expect(await screen.findByText(/El permiso para proponer decisiones vence el/)).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'Topes del asistente' })).toHaveAttribute('href', '/configuracion');
+    expect(screen.getByRole('link', { name: 'Topes del asistente' })).toHaveAttribute('href', '/settings');
   });
 });

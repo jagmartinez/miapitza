@@ -51,8 +51,10 @@ async function cancelFamilies(companyId: number, familyIds: string[], code: 'CON
  * `revokedAt` → `CONEXION_VENCIDA`. Una `APPLYING` no se toca.
  */
 export async function cancelProposalsOfRevokedFamilies(now: Date): Promise<number> {
+    // Igual que `revokeGrant`: una familia revocada por `VENCIDA` cancela con el texto de conexión vencida.
     const groups: Array<[Record<string, unknown>, 'CONEXION_REVOCADA' | 'CONEXION_VENCIDA']> = [
-        [{ revokedAt: { not: null } }, 'CONEXION_REVOCADA'],
+        [{ revokedAt: { not: null }, OR: [{ revokedReason: null }, { revokedReason: { not: 'VENCIDA' } }] }, 'CONEXION_REVOCADA'],
+        [{ revokedAt: { not: null }, revokedReason: 'VENCIDA' }, 'CONEXION_VENCIDA'],
         [{ revokedAt: null, familyExpiresAt: { lte: now } }, 'CONEXION_VENCIDA'],
     ];
     let total = 0;
@@ -83,14 +85,21 @@ export async function cancelProposalsOfRevokedFamilies(now: Date): Promise<numbe
  * (que cierra por sí misma) y, con `still_pending`, `releaseClaim`. No reaplica nada.
  */
 export async function reconcileStaleApplying(now: Date): Promise<number> {
+    const cutoff = new Date(now.getTime() - APPLYING_STALE_MS);
     const stale = await prisma.dotDecisionProposal.findMany({
-        where: { status: 'APPLYING', applyingAt: { lt: new Date(now.getTime() - APPLYING_STALE_MS) } },
+        where: { status: 'APPLYING', applyingAt: { lt: cutoff } },
         orderBy: { id: 'asc' },
     });
     let n = 0;
     for (const p of stale) {
         try {
-            if ((await reconcile(p, now)) === 'still_pending') await releaseClaim(p.id, scopeOf(p), now);
+            if ((await reconcile(p, now)) === 'still_pending') {
+                // La lectura puede ser vieja: solo se libera si el reclamo sigue siendo anterior al corte.
+                await releaseClaim(p.id, scopeOf(p), now, cutoff);
+                // No cuenta una fila que otro proceso ya cerró o renovó.
+                const after = await prisma.dotDecisionProposal.findUnique({ where: { id: p.id }, select: { status: true } });
+                if (after?.status === 'APPLYING') continue;
+            }
             n += 1;
         } catch (error) {
             failed('reconciliar', p.id, error);

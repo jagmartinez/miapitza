@@ -214,6 +214,9 @@ export default function PropuestasAsistente() {
       setDetalleId(null);
       avisarLote(dialogo.modo, resultados);
       await cargar({ silencioso: true });
+      // Libera la guarda antes de sondear: un diálogo nuevo puede enviarse mientras se espera.
+      enviandoRef.current = false;
+      setEnviando(false);
       const aplicando = resultados.filter((r) => r.resultado === 'aplicando').map((r) => r.id);
       if (aplicando.length > 0) await esperarAplicando(aplicando);
     } catch (err) {

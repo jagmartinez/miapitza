@@ -5,6 +5,7 @@ import { sha256Hex } from '../../../dot-connector/crypto';
 import { createCode, createPreAuth, upsertClient } from '../../../dot-connector/repo';
 import { logDotAlerts, runDotMaintenance, startDotMaintenance } from '../../../dot-connector/maintenance';
 import { proposalFingerprint } from '../../../dot-connector/proposals/repo';
+import { releaseClaim } from '../../../dot-connector/proposals/repo';
 import { CLOSED_MESSAGES } from '../../../dot-connector/proposals/cancel';
 import { makeTestCfg } from './test-app';
 
@@ -51,7 +52,7 @@ async function client(tag: string, kind: 'DCR' | 'CIMD', createdAt: Date, lastUs
     return clientId;
 }
 
-async function grant(s: Seeded, clientId: string, over: { revokedAt?: Date; revokedReason?: 'SEGURIDAD' | 'MANUAL'; familyExpiresAt?: Date } = {}) {
+async function grant(s: Seeded, clientId: string, over: { revokedAt?: Date; revokedReason?: 'SEGURIDAD' | 'MANUAL' | 'VENCIDA'; familyExpiresAt?: Date } = {}) {
     const familyId = randomUUID();
     await prisma.oAuthGrant.create({
         data: {
@@ -272,7 +273,8 @@ describe('mantenimiento de propuestas (BD real)', () => {
         expect(await row(vencida.id)).toMatchObject({ status: 'EXPIRED', pendingKey: null });
         expect((await row(vencida.id))!.closedAt).not.toBeNull();
         expect(await row(vigente.id)).toMatchObject({ status: 'PENDING_CONFIRMATION' });
-        expect(r2).toMatchObject({ vencidas: expect.any(Number) });
+        // La segunda corrida no vuelve a vencer esta fila.
+        expect(r2.vencidas).toBeLessThan(r1.vencidas);
         expect(await auditCount(c.s.companyId, 'DOT_DECISION_EXPIRED')).toBe(1);
     });
 
@@ -360,6 +362,30 @@ describe('mantenimiento de propuestas (BD real)', () => {
         await runDotMaintenance(NOW, cfg);
 
         expect(await row(p.id)).toMatchObject({ status: 'APPLYING' });
+    });
+
+    it('una reclamación renovada después de la lectura no se libera (releaseClaim con corte de antigüedad)', async () => {
+        const c = await ctx('rc7');
+        const p = await proposal(c, await leave(c), { status: 'APPLYING', applyingAt: ago(MIN), firstApplyingAt: ago(20 * MIN) });
+        const scope = { companyId: c.s.companyId, userId: c.s.userId };
+
+        // Instantánea vieja: el corte (now - 10 min) es anterior al `applyingAt` nuevo.
+        await releaseClaim(p.id, scope, NOW, ago(10 * MIN));
+        expect(await row(p.id)).toMatchObject({ status: 'APPLYING' });
+
+        // Con un reclamo realmente viejo sí se libera.
+        const vieja = await proposal(c, await leave(c), { status: 'APPLYING', applyingAt: ago(11 * MIN), firstApplyingAt: ago(11 * MIN) });
+        await releaseClaim(vieja.id, scope, NOW, ago(10 * MIN));
+        expect(await row(vieja.id)).toMatchObject({ status: 'PENDING_CONFIRMATION', applyingAt: null });
+    });
+
+    it('familia revocada por VENCIDA y con pendiente → CONEXION_VENCIDA (no REVOCADA)', async () => {
+        const c = await ctx('revv', { revokedAt: ago(HOUR), revokedReason: 'VENCIDA', familyExpiresAt: ago(2 * HOUR) });
+        const abierta = await proposal(c, await leave(c));
+
+        await runDotMaintenance(NOW, cfg);
+
+        expect(await row(abierta.id)).toMatchObject({ status: 'CANCELLED', closedCode: 'CONEXION_VENCIDA' });
     });
 
     it('cerrada hace 31 días → borrada; hace 29 → se conserva; las abiertas nunca', async () => {

@@ -244,8 +244,10 @@ export async function closeProposal(
     });
 }
 
-/** APPLYING → PENDING_CONFIRMATION (o EXPIRED si venció). Conserva `firstApplyingAt`. */
-export async function releaseClaim(id: number, scope: ProposalScope, now: Date): Promise<'pending' | 'expired'> {
+/** APPLYING → PENDING_CONFIRMATION (o EXPIRED si venció). Conserva `firstApplyingAt`. Con `staleBefore`, solo si `applyingAt` es anterior. */
+export async function releaseClaim(
+    id: number, scope: ProposalScope, now: Date, staleBefore?: Date,
+): Promise<'pending' | 'expired'> {
     const initial = await prisma.dotDecisionProposal.findFirst({ where: { id, ...sc(scope) } });
     if (!initial) return 'pending';
     return prisma.$transaction(async (tx) => {
@@ -253,6 +255,8 @@ export async function releaseClaim(id: number, scope: ProposalScope, now: Date):
         const current = await tx.dotDecisionProposal.findFirst({ where: { id, ...sc(scope) } });
         if (!current) return 'pending';
         if (current.status !== 'APPLYING') return current.status === 'EXPIRED' ? 'expired' : 'pending';
+        // Con `staleBefore` (mantenimiento) solo se libera un reclamo todavía viejo: otro proceso pudo renovarlo.
+        if (staleBefore && (current.applyingAt === null || current.applyingAt.getTime() >= staleBefore.getTime())) return 'pending';
         if (current.expiresAt.getTime() <= now.getTime()) {
             await closeInTx(tx, id, scope, 'EXPIRED', ['APPLYING'], {}, now);
             return 'expired';

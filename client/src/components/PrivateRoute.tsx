@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { Navigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
 import { rememberReturnPath } from '../utils/returnPath';
@@ -5,6 +6,12 @@ import { rememberReturnPath } from '../utils/returnPath';
 export default function PrivateRoute({ children }: { children: React.ReactNode }) {
     const { user, isLoading, mustChangePassword, passwordExpired } = useAuth();
     const location = useLocation();
+    const sinSesion = !isLoading && !user;
+    const ruta = location.pathname + location.search;
+
+    useEffect(() => {
+        if (sinSesion) rememberReturnPath(ruta);
+    }, [sinSesion, ruta]);
 
     if (isLoading) {
         return (
@@ -19,10 +26,7 @@ export default function PrivateRoute({ children }: { children: React.ReactNode }
         );
     }
 
-    if (!user) {
-        rememberReturnPath(location.pathname + location.search);
-        return <Navigate to="/login" replace />;
-    }
+    if (!user) return <Navigate to="/login" replace />;
 
     // Force password change — allow only the change-password route
     if ((mustChangePassword || passwordExpired) && location.pathname !== '/change-password') {
