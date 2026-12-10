@@ -107,6 +107,7 @@ export default function Layout() {
                         accentColor={getUserAccentColor(user)}
                         controls={
                             <>
+                                {showDotBanner && <DotConnectorBanner />}
                                 <NetworkStatus />
                                 <ThemeToggle />
                                 <LanguageSelector />
@@ -117,7 +118,6 @@ export default function Layout() {
             >
                 {/* A crashing page keeps the shell (menu, sync, toasts) usable; navigating resets it. */}
                 <ErrorBoundary variant="page" resetKey={location.pathname}>
-                    {showDotBanner && !isTableWorkspace && !pageBare && <DotConnectorBanner />}
                     <Outlet />
                 </ErrorBoundary>
                 <SyncStatus />

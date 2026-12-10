@@ -42,7 +42,8 @@ describe('DotConnectorBanner', () => {
     renderBanner();
     expect(await screen.findByText(MENSAJE)).toBeInTheDocument();
     expect(screen.queryByText('Otro aviso')).not.toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'Ir a Asistente IA' })).toHaveAttribute('href', '/configuracion/asistente-ia');
+    expect(screen.getByRole('link', { name: `${MENSAJE} Ir a Asistente IA` })).toHaveAttribute('href', '/configuracion/asistente-ia');
+    expect(screen.getByText('Asistente IA desconectado')).toBeInTheDocument();
   });
 
   it('no se muestra para MESERO', async () => {

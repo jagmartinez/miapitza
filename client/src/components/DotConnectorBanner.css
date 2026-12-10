@@ -1,4 +1,6 @@
-/* Banner de avisos del conector, dentro del flujo de la página (no fijo: el de versión nueva ya ocupa la parte de arriba). */
-.dot-banner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--ui-space-2) var(--ui-space-4); margin: 0 0 var(--ui-space-3); padding: var(--ui-space-2) var(--ui-space-4); border: 1px solid var(--ui-warning); border-radius: var(--ui-radius-md); background: var(--ui-warning-soft); color: var(--ui-text); font-size: var(--ui-text-sm); }
-.dot-banner__msg { display: flex; align-items: center; gap: var(--ui-space-2); margin: 0; min-width: 0; }
-.dot-banner__link { color: var(--ui-primary); font-weight: 600; white-space: nowrap; }
+/* Indicador compacto del asistente IA en el encabezado, junto a los controles. Mensaje completo en el tooltip. */
+.dot-banner { display: flex; align-items: center; min-width: 0; }
+.dot-banner__chip { display: inline-flex; align-items: center; gap: var(--ui-space-2); height: 36px; padding: 0 var(--ui-space-3); border: 1px solid var(--ui-warning); border-radius: var(--ui-radius-md); background: var(--ui-warning-soft); color: var(--ui-text); font-size: var(--ui-text-sm); font-weight: 600; white-space: nowrap; text-decoration: none; }
+.dot-banner[data-tipo="CONECTADO"] .dot-banner__chip { border-color: var(--ui-border); background: transparent; }
+a.dot-banner__chip:hover { border-color: var(--ui-primary); }
+@media (max-width: 900px) { .dot-banner__label { display: none; } .dot-banner__chip { padding: 0 var(--ui-space-2); } }
