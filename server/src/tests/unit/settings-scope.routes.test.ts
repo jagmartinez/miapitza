@@ -44,6 +44,31 @@ describe('SettingController scoped API', () => {
         expect(data.definitions.length).toBeGreaterThan(0);
     });
 
+    describe('sección Asistente IA según DOT_CONNECTOR_ENABLED', () => {
+        const saved = process.env.DOT_CONNECTOR_ENABLED;
+        afterEach(() => {
+            if (saved === undefined) delete process.env.DOT_CONNECTOR_ENABLED; else process.env.DOT_CONNECTOR_ENABLED = saved;
+        });
+        const registry = async () => (await call(SettingController.getRegistry as never, makeReq())).res.body as {
+            data: { sections: Array<{ id: string }>; definitions: Array<{ section: string; key: string }> };
+        };
+
+        it('apagado: no aparece la sección ni sus topes', async () => {
+            process.env.DOT_CONNECTOR_ENABLED = 'false';
+            const { data } = await registry();
+            expect(data.sections.some((s) => s.id === 'asistente-ia')).toBe(false);
+            expect(data.definitions.some((d) => d.section === 'asistente-ia' || d.key.startsWith('dot_'))).toBe(false);
+            expect(data.sections.some((s) => s.id === 'seguridad')).toBe(true);
+        });
+
+        it('encendido: aparece la sección con sus 5 topes', async () => {
+            process.env.DOT_CONNECTOR_ENABLED = 'true';
+            const { data } = await registry();
+            expect(data.sections.some((s) => s.id === 'asistente-ia')).toBe(true);
+            expect(data.definitions.filter((d) => d.section === 'asistente-ia')).toHaveLength(5);
+        });
+    });
+
     it('404s a branch from another company without touching the service', async () => {
         jest.spyOn(prisma.branch, 'findFirst').mockResolvedValue(null as never);
         const resolve = jest.spyOn(SettingsScopeService, 'resolveWithVersion');

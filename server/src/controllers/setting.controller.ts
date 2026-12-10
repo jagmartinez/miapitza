@@ -5,6 +5,9 @@ import { getErrorMessage } from '../utils/error';
 import prisma from '../utils/prisma';
 import { assertBranchAccess, BranchScopeError, isCompanyWide } from '../utils/branch-scope';
 import { SETTINGS_REGISTRY, SETTINGS_SECTIONS } from '../constants/settings-registry';
+import { parseDotConnectorFlag } from '../dot-connector/flag';
+
+const DOT_SETTINGS_SECTION = 'asistente-ia';
 import { SettingConflictError, SettingsScopeService, SettingValidationError } from '../services/settings-scope.service';
 
 class SettingBranchNotFoundError extends Error {
@@ -70,7 +73,11 @@ export class SettingController {
     }
 
     static async getRegistry(_req: Request, res: Response) {
-        res.json({ success: true, data: { sections: SETTINGS_SECTIONS, definitions: SETTINGS_REGISTRY } });
+        // La sección del asistente IA y sus topes solo existen con el conector encendido.
+        const dotOn = parseDotConnectorFlag(process.env.DOT_CONNECTOR_ENABLED) === true;
+        const sections = dotOn ? SETTINGS_SECTIONS : SETTINGS_SECTIONS.filter((s) => s.id !== DOT_SETTINGS_SECTION);
+        const definitions = dotOn ? SETTINGS_REGISTRY : SETTINGS_REGISTRY.filter((d) => d.section !== DOT_SETTINGS_SECTION);
+        res.json({ success: true, data: { sections, definitions } });
     }
 
     static async getResolved(req: Request, res: Response, next: NextFunction) {
