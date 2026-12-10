@@ -117,6 +117,45 @@ public class BluetoothPrinterPlugin extends Plugin {
         }
     }
 
+    /**
+     * Cheap SPP printers often refuse the secure (authenticated) RFCOMM socket Android uses by
+     * default. Try secure, then insecure, then the raw RFCOMM channel 1; stop if the watchdog fired.
+     */
+    private static BluetoothSocket connectWithFallback(
+        BluetoothDevice device, AtomicReference<BluetoothSocket> socketRef, AtomicBoolean settled
+    ) throws Exception {
+        Exception last = null;
+        for (int attempt = 0; attempt < 3; attempt++) {
+            if (settled.get()) break;
+            BluetoothSocket s = null;
+            try {
+                if (attempt == 0) {
+                    s = device.createRfcommSocketToServiceRecord(SPP);
+                } else if (attempt == 1) {
+                    s = device.createInsecureRfcommSocketToServiceRecord(SPP);
+                } else {
+                    s = (BluetoothSocket) device.getClass()
+                        .getMethod("createRfcommSocket", int.class)
+                        .invoke(device, 1);
+                }
+                socketRef.set(s);
+                s.connect();
+                return s;
+            } catch (SecurityException e) {
+                throw e;
+            } catch (Exception e) {
+                last = e;
+                if (s != null) {
+                    try {
+                        s.close();
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        }
+        throw last != null ? last : new IOException("Sin conexion");
+    }
+
     @PluginMethod
     public void send(final PluginCall call) {
         final String address = call.getString("address");
@@ -190,9 +229,7 @@ public class BluetoothPrinterPlugin extends Plugin {
                     } catch (Exception ignored) {
                     }
                 }
-                socket = device.createRfcommSocketToServiceRecord(SPP);
-                socketRef.set(socket);
-                socket.connect();
+                socket = connectWithFallback(device, socketRef, settled);
                 OutputStream out = socket.getOutputStream();
                 for (int off = 0; off < data.length; off += CHUNK) {
                     out.write(data, off, Math.min(CHUNK, data.length - off));
@@ -205,7 +242,10 @@ public class BluetoothPrinterPlugin extends Plugin {
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             } catch (Exception e) {
-                if (settled.compareAndSet(false, true)) call.reject("Impresora apagada o fuera de alcance", "IO");
+                if (settled.compareAndSet(false, true)) {
+                    String detail = e.getClass().getSimpleName() + (e.getMessage() == null ? "" : ": " + e.getMessage());
+                    call.reject("No se pudo conectar con la impresora (" + detail + ")", "IO");
+                }
             } finally {
                 watchdog.cancel(false);
                 if (socket != null) {

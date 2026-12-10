@@ -13,7 +13,7 @@ const admin: LoginUser = { ...user, id: 1, role: { id: 9, name: 'ADMIN' }, roles
 const cfgSalon: DevicePrinterConfig = { address: 'AA:01', name: 'POS-80', role: 'SALON', codePage: 'CP850', codePageIndex: 2 };
 const cfgCocina: DevicePrinterConfig = { ...cfgSalon, role: 'COCINA' };
 
-function setup(opts: { user?: LoginUser; config?: DevicePrinterConfig; granted?: boolean; deviceType?: 'SERVICE_TABLET' | 'KITCHEN_TABLET'; branchId?: number; testFails?: boolean; adminUser?: LoginUser; denyOnSave?: boolean } = {}) {
+function setup(opts: { user?: LoginUser; config?: DevicePrinterConfig; granted?: boolean; deviceType?: 'SERVICE_TABLET' | 'KITCHEN_TABLET'; branchId?: number; testFails?: boolean | 'native'; adminUser?: LoginUser; denyOnSave?: boolean } = {}) {
     const api = fakeApi((c) => {
         const p = pathOf(c);
         if (p === 'POST /auth/login') return { data: { success: true, data: { token: 'admin-tok', user: opts.adminUser ?? admin } } };
@@ -26,6 +26,9 @@ function setup(opts: { user?: LoginUser; config?: DevicePrinterConfig; granted?:
         send: vi.fn(async () => undefined),
     };
     const printTest = vi.fn(async () => {
+        if (opts.testFails === 'native') {
+            throw new PrinterError('io', { cause: { code: 'IO', message: 'No se pudo conectar con la impresora (IOException: read failed)' } });
+        }
         if (opts.testFails) throw new PrinterError('unavailable');
     });
     const run = async () => {
@@ -66,6 +69,15 @@ describe('PrinterScreen', () => {
         fireEvent.click(await screen.findByRole('button', { name: 'Imprimir prueba' }));
         expect(await screen.findByRole('alert')).toHaveTextContent('Impresora apagada o fuera de alcance');
         expect(printTest).toHaveBeenCalled();
+    });
+
+    it('shows the native reason of a failed test print for on-site diagnosis', async () => {
+        const { mount } = setup({ config: cfgSalon, testFails: 'native' });
+        await mount();
+        fireEvent.click(await screen.findByRole('button', { name: 'Imprimir prueba' }));
+        expect(await screen.findByRole('alert')).toHaveTextContent(
+            'Error al enviar a la impresora · No se pudo conectar con la impresora (IOException: read failed)',
+        );
     });
 
     it('"Cambiar (administrador)" with a valid admin shows the controls and drops the admin token on exit', async () => {

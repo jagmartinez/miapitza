@@ -28,8 +28,21 @@ const CODE_PAGES: CodePage[] = ['CP850', 'CP858', 'WPC1252'];
 const ENABLE_PATH = '/orders/kitchen/print-settings/enable';
 const mayManage = (u: LoginUser) => can(u, 'printers.manage') || isCompanyAdmin(u);
 
+/** Native reason (e.g. "IOException: read failed") so a failed test print can be diagnosed on site. */
+function nativeDetail(e: unknown): string | null {
+    let cause = (e as { cause?: unknown } | null)?.cause;
+    for (let depth = 0; cause && depth < 3; depth += 1) {
+        const message = (cause as { message?: unknown }).message;
+        if (typeof message === 'string' && message.trim()) return message.trim();
+        cause = (cause as { cause?: unknown }).cause;
+    }
+    return null;
+}
+
 function printMessage(e: unknown): string {
-    return e instanceof PrinterError ? e.message : 'No se pudo imprimir';
+    if (!(e instanceof PrinterError)) return 'No se pudo imprimir';
+    const detail = nativeDetail(e);
+    return detail && detail !== e.message ? `${e.message} · ${detail}` : e.message;
 }
 
 export function PrinterScreen({ services, user, onBack, plugin = BluetoothPrinter }: Props) {
