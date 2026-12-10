@@ -6,11 +6,12 @@ import { applyOrientation } from '../core/orientation';
 import type { Services } from '../core/services';
 import type { DeviceType, Session } from '../core/session';
 import { IdleLockBoundary } from '../core/IdleLockBoundary';
-import { can } from '../core/permissions';
+import { can, isCompanyAdmin } from '../core/permissions';
 import { AccountShell } from '../features/account/AccountShell';
 import { DeviceSetupScreen } from '../features/device/DeviceSetupScreen';
 import { PinChangeScreen } from '../features/pin/PinChangeScreen';
 import { PinScreen } from '../features/pin/PinScreen';
+import { AdminBar, AdminLoginScreen, NOT_ADMIN_MESSAGE } from '../features/pin/AdminEntry';
 import { WaiterHome } from '../features/waiter/WaiterHome';
 import { loadWaiterData, wipeWaiterData } from '../data/loadWaiterData';
 
@@ -45,6 +46,8 @@ export function Router({ services }: { services: Services }) {
     const [branchName, setBranchName] = useState<string | null>(null);
     // Forced "Crea tu PIN": `tempPin` is the PIN just typed (memory only), null when the server asked mid-session.
     const [pinChange, setPinChange] = useState<{ tempPin: string | null } | null>(null);
+    // "Entrar como administrador" on a paired service tablet: 'login' shows the password form, 'in' the account screens.
+    const [admin, setAdmin] = useState<'login' | 'in' | null>(null);
     const mode = deviceType === undefined ? null : resolveMode(deviceType);
     // Queued offline work per user, so the PIN screen can call its author back (ruling a). Loads the data layer lazily.
     const loadPending = useCallback(async () => (await loadWaiterData(services)).queue.pendingByUser(), [services]);
@@ -108,6 +111,8 @@ export function Router({ services }: { services: Services }) {
                 realtime.close();
                 setSession(null);
                 setPinChange(null);
+                // An expired admin session goes back to the PIN screen, never to a password form left open.
+                setAdmin(null);
             }),
         [realtime],
     );
@@ -116,6 +121,7 @@ export function Router({ services }: { services: Services }) {
     useEffect(() => appEvents.on('pin-change-required', () => setPinChange((cur) => cur ?? { tempPin: null })), []);
 
     const handlePinLogin = useCallback((next: Session, tempPin?: string) => {
+        setAdmin(null);
         setPinChange(next.pinMustChange ? { tempPin: tempPin ?? null } : null);
         setSession(next);
     }, []);
@@ -138,6 +144,7 @@ export function Router({ services }: { services: Services }) {
             // Best effort: the local database is also unreachable without a paired device.
         }
         setSession(null);
+        setAdmin(null);
         // The name belongs to the unpaired branch: a re-registration must not inherit it.
         setBranchName(null);
         setDeviceType(null);
@@ -164,12 +171,51 @@ export function Router({ services }: { services: Services }) {
         setSession(null);
     }, [pinApi]);
 
+    const { accountApi } = services;
+    /** Only company admins stay signed in; anyone else is signed out at once (no session remains). */
+    const handleAdminLogin = useCallback(
+        async (next: Session): Promise<string | void> => {
+            if (!isCompanyAdmin(next.user)) {
+                try {
+                    await accountApi.logout();
+                } catch {
+                    // lockAndRevoke already dropped the local session; the server revoke is best effort.
+                }
+                return NOT_ADMIN_MESSAGE;
+            }
+            setPinChange(null);
+            setSession(next);
+            setAdmin('in');
+        },
+        [accountApi],
+    );
+    /** Back to the PIN screen: the admin session ends, the device stays paired. */
+    const endAdmin = useCallback(() => {
+        setAdmin(null);
+        setSession(null);
+    }, []);
+    const leaveAdmin = useCallback(() => {
+        void accountApi.logout().catch(() => undefined);
+        endAdmin();
+    }, [accountApi, endAdmin]);
+
     if (mode === null) return null;
 
     switch (mode) {
         case 'setup':
             return <DeviceSetupScreen api={deviceApi} onDone={setDeviceType} />;
         case 'waiter':
+            if (admin === 'in' && session && isCompanyAdmin(session.user)) {
+                return (
+                    <IdleLockBoundary onLock={leaveAdmin}>
+                        <AdminBar name={session.user.name} onExit={leaveAdmin} />
+                        <AccountShell session={session} services={services} onSession={setSession} onSessionEnd={endAdmin} />
+                    </IdleLockBoundary>
+                );
+            }
+            if (admin === 'login' && !session) {
+                return <AdminLoginScreen api={accountApi} onLoggedIn={handleAdminLogin} onCancel={() => setAdmin(null)} />;
+            }
             if (session && (pinChange || session.pinMustChange)) {
                 // The waiter screens never mount (nor sync the queue) until the temporary PIN is replaced.
                 return (
@@ -187,7 +233,7 @@ export function Router({ services }: { services: Services }) {
             return session ? (
                 <WaiterSession session={session} services={services} onSwitchUser={switchUser} branchName={branchName} />
             ) : (
-                <PinScreen api={pinApi} onLoggedIn={handlePinLogin} onRevoked={handleRevoked} loadPending={loadPending} />
+                <PinScreen api={pinApi} onLoggedIn={handlePinLogin} onRevoked={handleRevoked} loadPending={loadPending} onAdmin={() => setAdmin('login')} />
             );
         case 'kitchen':
             // Mounted regardless of the session: a renewal must not unmount the board.

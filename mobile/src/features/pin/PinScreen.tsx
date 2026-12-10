@@ -22,6 +22,8 @@ interface Props {
     /** Branch shown as the roster title; without it the title is the prompt itself. */
     branchName?: string;
     loadPending?: () => Promise<Record<number, { pending: number; failed: number }>>;
+    /** "Entrar como administrador": username/password login for company admins (the device stays paired). */
+    onAdmin?: () => void;
 }
 
 const pendingText = ({ pending, failed }: { pending: number; failed: number }): string | null => {
@@ -30,7 +32,7 @@ const pendingText = ({ pending, failed }: { pending: number; failed: number }): 
     return [waiting, broken].filter(Boolean).join(' · ') || null;
 };
 
-export function PinScreen({ api, onLoggedIn, onRevoked, loadPending, branchName: branchProp }: Props) {
+export function PinScreen({ api, onLoggedIn, onRevoked, loadPending, branchName: branchProp, onAdmin }: Props) {
     const [storedBranch, setStoredBranch] = useState<string | null>(null);
     const branchName = branchProp ?? storedBranch ?? undefined;
     const [pendingBy, setPendingBy] = useState<Record<number, { pending: number; failed: number }>>({});
@@ -190,6 +192,11 @@ export function PinScreen({ api, onLoggedIn, onRevoked, loadPending, branchName:
                     <button type="button" className="btn btn-primary" disabled={!selected || busy || pin.length < MIN_DIGITS} onClick={() => void submit()}>
                         Entrar
                     </button>
+                    {onAdmin && (
+                        <button type="button" className="pin-admin" disabled={busy} onClick={onAdmin}>
+                            Entrar como administrador
+                        </button>
+                    )}
                 </section>
             </div>
         </div>

@@ -241,3 +241,75 @@ describe('stale branch name after re-registering (M1)', () => {
         expect(screen.queryByText('Cocina Bamboo')).toBeNull();
     });
 });
+
+describe('Entrar como administrador (paired service tablet)', () => {
+    const admin = { ...session, token: 'tok-admin', user: { ...session.user, id: 1, name: 'Jefa Admin', role: { id: 2, name: 'ADMIN' }, roles: ['ADMIN'] } };
+
+    async function openAdminLogin() {
+        const built = build();
+        await built.sessions.saveDeviceType('SERVICE_TABLET');
+        const clearDevice = vi.spyOn(built.sessions, 'clearDevice');
+        render(<Router services={built.services} />);
+        fireEvent.click(await screen.findByRole('button', { name: 'Entrar como administrador' }));
+        await screen.findByRole('heading', { name: 'Entrar como administrador' });
+        return { ...built, clearDevice };
+    }
+    function signIn() {
+        fireEvent.change(screen.getByLabelText('Usuario'), { target: { value: 'jefa' } });
+        fireEvent.change(screen.getByLabelText('Contraseña'), { target: { value: 'secreta123' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Entrar' }));
+    }
+
+    it('Cancelar returns to the PIN screen', async () => {
+        await openAdminLogin();
+        fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }));
+        expect(await screen.findByText('Elige tu usuario')).toBeInTheDocument();
+    });
+
+    it('an admin sees the account screens and "Volver a la tablet" logs out to the PIN screen, still paired', async () => {
+        const { services, sessions, clearDevice } = await openAdminLogin();
+        (services.accountApi.login as ReturnType<typeof vi.fn>).mockResolvedValue({ status: 'ok', session: admin });
+        (services.accountApi.logout as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
+        signIn();
+        expect(await screen.findByRole('region', { name: 'Modo administrador' })).toHaveTextContent('Jefa Admin');
+        expect(await screen.findByRole('button', { name: 'Salir' })).toBeInTheDocument(); // the account home
+        fireEvent.click(screen.getByRole('button', { name: 'Volver a la tablet' }));
+        expect(await screen.findByText('Elige tu usuario')).toBeInTheDocument();
+        expect(services.accountApi.logout).toHaveBeenCalled();
+        expect(clearDevice).not.toHaveBeenCalled();
+        expect(await sessions.deviceType()).toBe('SERVICE_TABLET');
+    });
+
+    it('the account "Salir" also goes back to the PIN screen', async () => {
+        const { services } = await openAdminLogin();
+        (services.accountApi.login as ReturnType<typeof vi.fn>).mockResolvedValue({ status: 'ok', session: admin });
+        (services.accountApi.logout as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
+        signIn();
+        fireEvent.click(await screen.findByRole('button', { name: 'Salir' }));
+        expect(await screen.findByText('Elige tu usuario')).toBeInTheDocument();
+    });
+
+    it('a non-admin is told so and signed out at once; no session remains', async () => {
+        const { services, clearDevice } = await openAdminLogin();
+        (services.accountApi.login as ReturnType<typeof vi.fn>).mockResolvedValue({ status: 'ok', session });
+        (services.accountApi.logout as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
+        signIn();
+        expect(await screen.findByRole('alert')).toHaveTextContent('Solo un administrador puede entrar aquí');
+        expect(services.accountApi.logout).toHaveBeenCalledTimes(1);
+        expect(screen.queryByRole('region', { name: 'Modo administrador' })).not.toBeInTheDocument();
+        // The form is usable again.
+        fireEvent.change(screen.getByLabelText('Contraseña'), { target: { value: 'otra' } });
+        expect(screen.getByRole('button', { name: 'Entrar' })).not.toBeDisabled();
+        expect(clearDevice).not.toHaveBeenCalled();
+    });
+
+    it('an expired admin session lands on the PIN screen', async () => {
+        const { services } = await openAdminLogin();
+        (services.accountApi.login as ReturnType<typeof vi.fn>).mockResolvedValue({ status: 'ok', session: admin });
+        signIn();
+        await screen.findByRole('region', { name: 'Modo administrador' });
+        act(() => appEvents.emit('session-expired'));
+        expect(await screen.findByText('Elige tu usuario')).toBeInTheDocument();
+        expect(screen.queryByRole('heading', { name: 'Entrar como administrador' })).not.toBeInTheDocument();
+    });
+});
