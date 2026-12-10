@@ -1,4 +1,5 @@
-import type { Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
+import type { DotProposalDecision, DotProposalKind } from '@prisma/client';
 import { AuditLogService } from '../../services/audit-log.service';
 
 /**
@@ -32,10 +33,16 @@ export async function cancelOpenProposalsOfFamilies(
     tx: Prisma.TransactionClient,
 ): Promise<number> {
     if (familyIds.length === 0) return 0;
-    const open = await tx.dotDecisionProposal.findMany({
-        where: { familyId: { in: familyIds }, status: 'PENDING_CONFIRMATION' },
-        orderBy: { id: 'asc' },
-    });
+    // Lectura con bloqueo (lectura actual): ve toda propuesta confirmada antes de
+    // este punto aunque la transacción ya tenga una instantánea (REPEATABLE READ),
+    // p. ej. cuando el revocador esperó `Company` mientras un proponente confirmaba.
+    const open = await tx.$queryRaw<Array<{
+        id: number; companyId: number; userId: number; familyId: string; clientId: string;
+        kind: DotProposalKind; requestId: number; decision: DotProposalDecision;
+    }>>(Prisma.sql`
+        SELECT id, companyId, userId, familyId, clientId, kind, requestId, decision FROM \`DotDecisionProposal\`
+        WHERE familyId IN (${Prisma.join(familyIds)}) AND status = 'PENDING_CONFIRMATION'
+        ORDER BY id ASC FOR UPDATE`);
     let cancelled = 0;
     for (const p of open) {
         const res = await tx.dotDecisionProposal.updateMany({

@@ -113,7 +113,7 @@ describe('revokeDotGrantsForUser', () => {
         ]);
         const count = await revokeDotGrantsForUser(7, 'CAMBIO_ROL', tx as never);
         expect(count).toBe(2);
-        const sql = tx.$queryRaw.mock.calls.map(([strings]) => (strings as TemplateStringsArray).join('?'));
+        const sql = tx.$queryRaw.mock.calls.map(([q]) => ('strings' in (q as object) ? (q as { strings: readonly string[] }).strings : (q as TemplateStringsArray)).join('?'));
         expect(sql[0]).toMatch(/FROM `Company` WHERE id = \? FOR UPDATE/);
         expect(sql[1]).toMatch(/FROM `OAuthGrant`\s+WHERE userId = \? AND revokedAt IS NULL FOR UPDATE/);
         expect(tx.$queryRaw.mock.calls[1].slice(1)).toEqual([7]);
@@ -125,7 +125,12 @@ describe('revokeDotGrantsForUser', () => {
             },
         });
         // Bloquea la empresa, luego quema los códigos y después lee las familias con bloqueo.
-        expect(tx.$queryRaw).toHaveBeenCalledTimes(2);
+        // Tras revocar las familias, lee con bloqueo las propuestas abiertas de esas familias.
+        expect(sql[2]).toMatch(/FROM `DotDecisionProposal`[\s\S]*status = 'PENDING_CONFIRMATION'[\s\S]*FOR UPDATE/);
+        expect(tx.$queryRaw.mock.calls[2][0]).toMatchObject({ values: ['f-1', 'f-2'] });
+        expect(tx.$queryRaw).toHaveBeenCalledTimes(3);
+        expect(tx.$queryRaw.mock.invocationCallOrder[2])
+            .toBeLessThan(tx.auditLog.create.mock.invocationCallOrder[0]);
         expect(tx.$queryRaw.mock.invocationCallOrder[0])
             .toBeLessThan(tx.oAuthAuthorizationCode.updateMany.mock.invocationCallOrder[0]);
         expect(tx.oAuthAuthorizationCode.updateMany.mock.invocationCallOrder[0])

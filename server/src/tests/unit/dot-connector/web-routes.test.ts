@@ -497,7 +497,6 @@ describe('POST /api/dot-connector/revoke', () => {
         const lock = jest.spyOn(prisma, '$queryRaw').mockResolvedValue([] as never);
         const burn = jest.spyOn(prisma.oAuthAuthorizationCode, 'updateMany').mockResolvedValue({ count: 1 } as never);
         jest.spyOn(prisma.oAuthGrant, 'findMany').mockResolvedValue([{ familyId: 'fam-1' }, { familyId: 'fam-2' }] as never);
-        const openProposals = jest.spyOn(prisma.dotDecisionProposal, 'findMany').mockResolvedValue([] as never);
         const revoke = jest.spyOn(prisma.oAuthGrant, 'updateMany').mockResolvedValue({ count: 2 } as never);
         const audit = jest.spyOn(prisma.auditLog, 'create').mockResolvedValue({} as never);
 
@@ -519,7 +518,8 @@ describe('POST /api/dot-connector/revoke', () => {
             action: 'DOT_REVOKED',
             details: { via: 'web', familyIds: ['fam-1', 'fam-2'] },
         });
-        expect((openProposals.mock.calls[0][0] as any).where.familyId).toEqual({ in: ['fam-1', 'fam-2'] });
+        // Lectura con bloqueo de las propuestas abiertas de las familias revocadas.
+        expect((lock.mock.calls[1][0] as any).values).toEqual(['fam-1', 'fam-2']);
         expect(prisma.$transaction).toHaveBeenCalledTimes(1);
     });
 
@@ -542,7 +542,6 @@ describe('POST /api/dot-connector/revoke', () => {
         jest.spyOn(prisma, '$queryRaw').mockResolvedValue([] as never);
         jest.spyOn(prisma.oAuthAuthorizationCode, 'updateMany').mockResolvedValue({ count: 0 } as never);
         jest.spyOn(prisma.oAuthGrant, 'findMany').mockResolvedValue([{ familyId: 'fam-9' }] as never);
-        const openProposals = jest.spyOn(prisma.dotDecisionProposal, 'findMany').mockResolvedValue([] as never);
         jest.spyOn(prisma.oAuthGrant, 'updateMany').mockResolvedValue({ count: 1 } as never);
         const audit = jest.spyOn(prisma.auditLog, 'create').mockResolvedValue({} as never);
         const r = await request(makeApp()).post('/api/dot-connector/revoke').send({});

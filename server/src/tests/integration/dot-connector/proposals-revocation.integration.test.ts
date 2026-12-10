@@ -243,6 +243,39 @@ describe('la revocación cancela las propuestas pendientes', () => {
 });
 
 describe('concurrencia sin deadlocks', () => {
+    it('una propuesta confirmada mientras changePassword espera el candado de Company también se cancela', async () => {
+        const co = await seedCompany(); const u = await seedActor(co);
+        let release!: () => void;
+        const released = new Promise<void>(resolve => { release = resolve; });
+        let locked!: () => void;
+        const isLocked = new Promise<void>(resolve => { locked = resolve; });
+        let proposalId = 0;
+        // Como un proponente que ya tiene `Company` y aún no confirma su transacción.
+        const holder = prisma.$transaction(async tx => {
+            await tx.$queryRaw`SELECT id FROM \`Company\` WHERE id = ${co} FOR UPDATE`;
+            reqSeq += 1;
+            const row = await tx.dotDecisionProposal.create({
+                data: {
+                    companyId: co, userId: u.userId, familyId: u.familyId, clientId: CLIENT, kind: 'OVERTIME', requestId: reqSeq,
+                    decision: 'APPROVED', reason: 'Cumple el horario', fingerprint: 'f'.repeat(64),
+                    pendingKey: `${u.userId}:OVERTIME:${reqSeq}`, status: 'PENDING_CONFIRMATION', expiresAt: new Date(Date.now() + DAY),
+                },
+            });
+            proposalId = row.id;
+            locked();
+            await released;
+        }, { timeout: 30_000 });
+        await isLocked;
+        const change = AuthService.changePassword(u.userId, PW, PW2);
+        // changePassword ya hizo su lectura previa y espera el candado de Company.
+        await new Promise(r => setTimeout(r, 1500));
+        release();
+        await holder;
+        await change;
+        const p = { id: proposalId };
+        await expectCancelled(p.id, 'CONEXION_REVOCADA');
+    }, 60_000);
+
     it('revocación y claimProposal simultáneos (10 veces) → CANCELLED, o APPLYING con applyingAt < revokedAt', async () => {
         for (let i = 0; i < 10; i += 1) {
             const co = await seedCompany(); const u = await seedActor(co);

@@ -111,8 +111,8 @@ describe('auditExtra en el servicio', () => {
             auditLog: { create: audit },
         };
         jest.spyOn(prisma, '$transaction').mockImplementation((async (cb: (c: typeof tx) => Promise<unknown>) => cb(tx)) as never);
-        await LeaveRequestService.decide(7, 4, 11, 'REJECTED', 'No procede', { via: 'dot', proposalId: 2 }).catch(() => undefined);
-        await LeaveRequestService.decide(7, 4, 11, 'REJECTED', 'No procede').catch(() => undefined);
+        await LeaveRequestService.decide(7, 4, 11, 'REJECTED', 'No procede', { via: 'dot', proposalId: 2 });
+        await LeaveRequestService.decide(7, 4, 11, 'REJECTED', 'No procede');
         const details = audit.mock.calls.map(c => (c[0] as { data: { details: unknown } }).data.details);
         expect(details[0]).toEqual({ transition: 'PENDING->REJECTED', reason: 'No procede', via: 'dot', proposalId: 2 });
         expect(details[1]).toEqual({ transition: 'PENDING->REJECTED', reason: 'No procede' });
