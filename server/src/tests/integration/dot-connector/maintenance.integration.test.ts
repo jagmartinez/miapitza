@@ -258,6 +258,14 @@ describe('mantenimiento de propuestas (BD real)', () => {
         });
     }
 
+    /** La marca que deja `applyDecision` al decidir: sin ella la conciliación no atribuye la decisión al dot. */
+    const dotMark = (c: Ctx, requestId: number, proposalId: number) => prisma.auditLog.create({
+        data: {
+            companyId: c.s.companyId, userId: c.s.userId, entityType: 'LeaveRequest', entityId: requestId, action: 'UPDATE',
+            details: { via: 'dot', proposalId, transition: 'PENDING->APPROVED' },
+        },
+    });
+
     const row = (id: number) => prisma.dotDecisionProposal.findUnique({ where: { id } });
     const auditCount = (companyId: number, action: string) => prisma.auditLog.count({ where: { companyId, action: action as never } });
 
@@ -305,6 +313,7 @@ describe('mantenimiento de propuestas (BD real)', () => {
         const c = await ctx('rc1');
         const requestId = await leave(c, { status: 'APPROVED', decidedAt: ago(10 * MIN) });
         const p = await proposal(c, requestId, { status: 'APPLYING', applyingAt: ago(11 * MIN), firstApplyingAt: ago(11 * MIN) });
+        await dotMark(c, requestId, p.id);
 
         const r = await runDotMaintenance(NOW, cfg);
 
@@ -317,6 +326,7 @@ describe('mantenimiento de propuestas (BD real)', () => {
         const c = await ctx('rc2');
         const requestId = await leave(c, { status: 'APPROVED', decidedAt: ago(15 * MIN) });
         const p = await proposal(c, requestId, { status: 'APPLYING', applyingAt: ago(11 * MIN), firstApplyingAt: ago(20 * MIN) });
+        await dotMark(c, requestId, p.id);
 
         await runDotMaintenance(NOW, cfg);
 
