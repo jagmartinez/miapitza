@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
-  Button, ConfirmDialog, Drawer, Input, LoadErrorState, PageContent, PageHeader, ScopeSelector, SettingsRow, Skeleton, UnsavedChangesBar,
+  Badge, Button, ConfirmDialog, Drawer, Input, LoadErrorState, PageContent, PageHeader, ScopeSelector, SettingsRow, Skeleton, UnsavedChangesBar,
 } from '@/ui';
-import { Search } from 'lucide-react';
+import { ArrowRight, Search } from 'lucide-react';
 import {
   fetchHistory, fetchRegistry, fetchResolved, saveResolved,
   type ResolvedSetting, type SectionDef, type SettingDef, type SettingHistoryEntry,
@@ -198,6 +198,16 @@ export default function SettingsPage() {
 
   const lastChange = history[0];
   const nameOf = (key: string) => defs.find((d) => d.key === key)?.label ?? key;
+  /** Valor del historial como lo ve el usuario: Sí/No, etiqueta de la opción, unidad; vacío = predeterminado. */
+  const valueOf = (key: string, raw: string | null): string => {
+    const def = defs.find((d) => d.key === key);
+    if (raw == null || raw === '') return 'Predeterminado';
+    if (def?.type === 'boolean') return raw === 'true' ? 'Sí' : raw === 'false' ? 'No' : raw;
+    if (def?.options) return def.options.find((o) => o.value === raw)?.label ?? raw;
+    if (def?.type === 'number' || def?.type === 'integer') return `${def.prefix ?? ''}${raw}${def.suffix ? ` ${def.suffix}` : ''}`;
+    return raw;
+  };
+  const scopeOf = (branchId: number | null) => (branchId == null ? 'Toda la empresa' : branches.find((b) => b.id === branchId)?.name ?? 'Sucursal');
 
   return (
     <PageContent>
@@ -325,18 +335,27 @@ export default function SettingsPage() {
 
       <Drawer isOpen={historyOpen} onClose={() => setHistoryOpen(false)} title="Historial de cambios">
         {history.length === 0 ? <p className="settings-page__empty">Aún no hay cambios registrados.</p> : (
-          <ul className="settings-page__history">
+          <ul className="settings-page__history" aria-label="Cambios de configuración">
             {history.map((h, i) => (
-              <li key={`${h.createdAt}-${h.name}-${i}`}>
-                <strong>{nameOf(h.name)}</strong>
-                <span>{h.oldValue ?? '—'} → {h.newValue ?? '—'}</span>
-                <small>{h.userName} · {fmtDate(h.createdAt)}{h.branchId != null ? ` · ${branches.find((b) => b.id === h.branchId)?.name ?? 'Sucursal'}` : ''}</small>
+              <li key={`${h.createdAt}-${h.name}-${i}`} className="settings-history__item">
+                <div className="settings-history__head">
+                  <strong>{nameOf(h.name)}</strong>
+                  <Badge tone="neutral">{scopeOf(h.branchId)}</Badge>
+                </div>
+                <div className="settings-history__change">
+                  <span className="settings-history__old">{valueOf(h.name, h.oldValue)}</span>
+                  <ArrowRight size={14} aria-label="cambió a" />
+                  <span className="settings-history__new">{valueOf(h.name, h.newValue)}</span>
+                </div>
+                <small>{h.userName} · {fmtDate(h.createdAt)}</small>
               </li>
             ))}
           </ul>
         )}
         {historyHasMore ? (
-          <Button variant="ghost" size="sm" loading={historyLoadingMore} onClick={() => void loadMoreHistory()}>Cargar más</Button>
+          <div className="settings-history__more">
+            <Button variant="secondary" size="sm" loading={historyLoadingMore} onClick={() => void loadMoreHistory()}>Cargar más</Button>
+          </div>
         ) : null}
       </Drawer>
 

@@ -59,6 +59,19 @@ describe('SettingsPage', () => {
         await waitFor(() => expect(mocks.saveResolved).toHaveBeenCalledWith(null, 'v1', { tax_rate: '16' }));
     });
 
+    it('historial: valor con unidad, alcance y ?seccion= abre esa sección', async () => {
+        window.history.pushState({}, '', '/settings?seccion=metas');
+        renderPage();
+        expect(await screen.findByText('Ticket promedio objetivo')).toBeInTheDocument();
+        expect(screen.queryByText('Impuesto (IVA)')).toBeNull();
+        window.history.pushState({}, '', '/');
+        await userEvent.click(screen.getByRole('button', { name: 'Ver historial' }));
+        const lista = await screen.findByRole('list', { name: 'Cambios de configuración' });
+        expect(lista).toHaveTextContent('14 %');
+        expect(lista).toHaveTextContent('15 %');
+        expect(lista).toHaveTextContent('Toda la empresa');
+    });
+
     it('409 muestra el aviso y conserva el borrador', async () => {
         mocks.saveResolved.mockRejectedValue({ response: { status: 409 } });
         renderPage();
