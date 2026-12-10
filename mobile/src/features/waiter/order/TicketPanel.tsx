@@ -6,6 +6,7 @@ import { TicketList, type ListRow } from './TicketList';
 import { EXPANDED_HEIGHT, ROW_HEIGHT, TicketRow } from './TicketRow';
 import { money, sumQuantity, type LineState, type ServerLine } from './orderModel';
 import { SeatBar, SeatSheet } from './SeatPicker';
+import { TextSheet } from './TextSheet';
 import { foreignTable, seatLabel } from './seats';
 import type { QueuedLine } from '../../../data/offlineQueue';
 import type { DraftTicketLine } from './useOrderDraft';
@@ -98,6 +99,8 @@ export interface TicketPanelProps {
     onDraftNote: (key: string, note: string) => void;
     onServerQuantity: (line: ServerLine, quantity: number) => void;
     onServerNote: (line: ServerLine, note: string) => void;
+    /** Note of a queued (offline) line that was never sent; absent: queued lines are read-only. */
+    onQueuedNote?: (id: number, note: string) => void;
     onServerRemove: (line: ServerLine) => void;
     onDeliver: (itemIds: number[]) => void;
     onSend: () => void;
@@ -111,7 +114,7 @@ export interface TicketPanelProps {
 const NOT_SYNCED = 'No se pudo sincronizar';
 
 /** Rows of the queued lines: plain (the queue list is where they are retried or discarded). */
-export function queuedRows(queued: QueuedLine[]): ListRow[] {
+export function queuedRows(queued: QueuedLine[], onNote?: (line: QueuedLine) => void): ListRow[] {
     if (queued.length === 0) return [];
     return [
         { key: 'h-queued', height: 32, node: <h3 className="ticket-section">Pendiente de sincronizar</h3> },
@@ -129,6 +132,8 @@ export function queuedRows(queued: QueuedLine[]): ListRow[] {
                         onQuantity={() => undefined}
                         onNote={() => undefined}
                         onRemove={() => undefined}
+                        onNoteQuick={onNote && l.noteEditable ? () => onNote(l) : undefined}
+                        hasNote={!!l.notes}
                     />
                 ),
             }),
@@ -307,22 +312,32 @@ export function TicketFooter({ total, pricing, unsentTotal, sendCount, sending, 
     );
 }
 
-type NoteTarget = { kind: 'draft'; key: string; initial: string } | { kind: 'server'; line: ServerLine; initial: string };
+export type NoteTarget = { kind: 'draft'; key: string; initial: string } | { kind: 'server'; line: ServerLine; initial: string } | { kind: 'queued'; id: number; initial: string };
 
+export interface NoteHandlers {
+    onDraftNote?: (key: string, note: string) => void;
+    onServerNote?: (line: ServerLine, note: string) => void;
+    onQueuedNote?: (id: number, note: string) => void;
+}
+
+/** Line note (max 200): saved as typed, trimmed; empty clears it. */
 export function NoteSheet({ initial, onSave, onClose }: { initial: string; onSave: (note: string) => void; onClose: () => void }) {
-    const [text, setText] = useState(initial);
-    return (
-        <Sheet label="Nota" onClose={onClose}>
-            <h2 className="sheet-title">Nota</h2>
-            <label className="field">
-                Nota
-                <input value={text} maxLength={200} autoFocus placeholder="Ej. sin cebolla" onChange={(e) => setText(e.target.value)} />
-            </label>
-            <button type="button" className="btn btn-primary sheet-main" onClick={() => onSave(text)}>
-                Guardar nota
-            </button>
-        </Sheet>
-    );
+    return <TextSheet label="Nota" title="Nota" fieldLabel="Nota" placeholder="Ej. sin mariscos, cliente alérgico" initial={initial} confirmLabel="Guardar" onConfirm={onSave} onCancel={onClose} />;
+}
+
+/** The note sheet of the ticket lines, shared by the panel and the full ticket. */
+export function useNoteEditor(handlers: NoteHandlers, afterDraft?: () => void) {
+    const [target, setTarget] = useState<NoteTarget | null>(null);
+    const save = (text: string) => {
+        if (!target) return;
+        if (target.kind === 'draft') {
+            handlers.onDraftNote?.(target.key, text);
+            afterDraft?.();
+        } else if (target.kind === 'server') handlers.onServerNote?.(target.line, text);
+        else handlers.onQueuedNote?.(target.id, text);
+        setTarget(null);
+    };
+    return { open: setTarget, sheet: target ? <NoteSheet initial={target.initial} onSave={save} onClose={() => setTarget(null)} /> : null };
 }
 
 const SectionCaption = ({ label, count }: { label: string; count: number }) => (
@@ -380,7 +395,8 @@ export function TicketPanel(props: TicketPanelProps) {
     const { title, subtitle, drafts, highlightKey, serverLines, now, error, canEdit, canDeliver, busy, sending } = props;
     const queued = props.queued ?? EMPTY_QUEUED;
     const [expanded, setExpanded] = useState<string | null>(null); // one row open at a time
-    const [noteFor, setNoteFor] = useState<NoteTarget | null>(null);
+    const notes = useNoteEditor({ onDraftNote: props.onDraftNote, onServerNote: props.onServerNote, onQueuedNote: props.onQueuedNote }, () => setExpanded(null));
+    const setNoteFor = notes.open;
     const [seatFor, setSeatFor] = useState<SeatTarget | null>(null);
     const { seats, seatTables } = props;
     const seatEdit = !!seats && seats.editable;
@@ -426,6 +442,8 @@ export function TicketPanel(props: TicketPanelProps) {
                             props.onQuantity(l.key, q);
                         }}
                         onNote={() => setNoteFor({ kind: 'draft', key: l.key, initial: l.notes })}
+                        onNoteQuick={canEdit && !sending ? () => setNoteFor({ kind: 'draft', key: l.key, initial: l.notes }) : undefined}
+                        hasNote={!!l.notes}
                         onRemove={() => {
                             setExpanded(null);
                             props.onQuantity(l.key, 0);
@@ -467,6 +485,8 @@ export function TicketPanel(props: TicketPanelProps) {
                             props.onServerQuantity(l, q);
                         }}
                         onNote={() => setNoteFor({ kind: 'server', line: l, initial: l.notes })}
+                        onNoteQuick={canEdit ? () => setNoteFor({ kind: 'server', line: l, initial: l.notes }) : undefined}
+                        hasNote={!!l.notes}
                         onRemove={() => {
                             setExpanded(null);
                             props.onServerRemove(l);
@@ -489,7 +509,7 @@ export function TicketPanel(props: TicketPanelProps) {
             } });
         }
         out.push(...groupBySeat(fresh, seatTables));
-        out.push(...queuedRows(queued));
+        out.push(...queuedRows(queued, canEdit && props.onQueuedNote ? (l) => setNoteFor({ kind: 'queued', id: l.id, initial: l.notes }) : undefined));
         if (sent.length > 0) {
             const by = (s: LineState) => sumQuantity(sent.filter((l) => l.state === s));
             const parts = (['ready', 'preparing', 'delivered'] as const).map((s) => ({ s, n: by(s) })).filter((p) => p.n > 0);
@@ -520,16 +540,9 @@ export function TicketPanel(props: TicketPanelProps) {
         }
         return out;
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [drafts, unsent, sent, queued, expanded, highlightKey, canEdit, sending, busy, props.onOpenFull, seats, seatEdit, seatTables]);
+    }, [drafts, unsent, sent, queued, expanded, highlightKey, canEdit, sending, busy, props.onOpenFull, props.onQueuedNote, seats, seatEdit, seatTables]);
 
-    const saveNote = (text: string) => {
-        if (!noteFor) return;
-        if (noteFor.kind === 'draft') {
-            props.onDraftNote(noteFor.key, text);
-            setExpanded(null);
-        } else props.onServerNote(noteFor.line, text);
-        setNoteFor(null);
-    };
+
 
     return (
         <section className="ticket" aria-label="Ticket">
@@ -551,7 +564,7 @@ export function TicketPanel(props: TicketPanelProps) {
                 </p>
             )}
             <TicketFooter {...props} />
-            {noteFor && <NoteSheet initial={noteFor.initial} onSave={saveNote} onClose={() => setNoteFor(null)} />}
+            {notes.sheet}
             {seatFor && seats && (
                 <SeatSheet
                     name={seatFor.name}

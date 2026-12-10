@@ -2,7 +2,8 @@ import { useEffect, useMemo, useState } from 'react';
 import { TicketList, type ListRow } from './TicketList';
 import { IconCheck, IconX } from '../../../ui/Icon';
 import { minutesSince, money, sumQuantity, type LineState, type ServerLine } from './orderModel';
-import { MoreActionsSheet, TicketActionBar, seatLabelFor, type SeatTables, type SeatTarget, type TicketActions, type TicketSeats } from './TicketPanel';
+import { MoreActionsSheet, TicketActionBar, seatLabelFor, useNoteEditor, type NoteHandlers, type NoteTarget, type SeatTables, type SeatTarget, type TicketActions, type TicketSeats } from './TicketPanel';
+import { NoteButton } from './TicketRow';
 import { SeatSheet } from './SeatPicker';
 import type { QueuedLine } from '../../../data/offlineQueue';
 import type { DraftTicketLine } from './useOrderDraft';
@@ -34,6 +35,8 @@ interface FullRow {
     /** Table the line came from (moved or joined); absent = this one. */
     originTableId?: number | null;
     line?: ServerLine;
+    /** Unsent line whose note can change from here. */
+    note?: NoteTarget;
 }
 
 export interface FullTicketProps {
@@ -62,6 +65,10 @@ export interface FullTicketProps {
     seats?: Pick<TicketSeats, 'count' | 'editable' | 'onServerSeat'>;
     /** The order's table and the numbers of the others, for the seat labels (known even without `seats`). */
     seatTables?: SeatTables;
+    /** Notes of the lines not sent yet (each one absent: those lines keep their note). */
+    onDraftNote?: NoteHandlers['onDraftNote'];
+    onServerNote?: NoteHandlers['onServerNote'];
+    onQueuedNote?: NoteHandlers['onQueuedNote'];
 }
 
 const CLOCK_TICK_MS = 30_000;
@@ -69,10 +76,11 @@ const CLOCK_TICK_MS = 30_000;
 const subOf = (modifiers: string[], notes: string) => [...modifiers, notes].filter(Boolean).join(' · ');
 
 /** Landscape, two panels: filters (with counts) and Dividir/Cobrar on the left; fixed-column list and footer on the right. */
-export function FullTicketScreen({ title, subtitle, total, drafts, serverLines, queued = [], canEdit, canDeliver, busy, sendCount, sending, error, status, actions, onDeliver, onSend, onBack, seats, seatTables }: FullTicketProps) {
+export function FullTicketScreen({ title, subtitle, total, drafts, serverLines, queued = [], canEdit, canDeliver, busy, sendCount, sending, error, status, actions, onDeliver, onSend, onBack, seats, seatTables, onDraftNote, onServerNote, onQueuedNote }: FullTicketProps) {
     const [filter, setFilter] = useState<Filter>('all');
     const [moreOpen, setMoreOpen] = useState(false);
     const [seatFor, setSeatFor] = useState<SeatTarget | null>(null);
+    const notes = useNoteEditor({ onDraftNote, onServerNote, onQueuedNote });
     const [now, setNow] = useState(() => Date.now());
     useEffect(() => {
         const id = setInterval(() => setNow(Date.now()), CLOCK_TICK_MS);
@@ -89,6 +97,7 @@ export function FullTicketScreen({ title, subtitle, total, drafts, serverLines, 
                 state: 'new',
                 price: l.unitPrice * l.quantity,
                 seat: l.seat ?? null,
+                note: onDraftNote ? { kind: 'draft', key: l.key, initial: l.notes } : undefined,
             })),
             ...queued.map((l): FullRow => ({
                 key: `q:${l.id}`,
@@ -98,6 +107,7 @@ export function FullTicketScreen({ title, subtitle, total, drafts, serverLines, 
                 state: 'new',
                 price: l.unitPrice * l.quantity,
                 seat: l.seat ?? null,
+                note: onQueuedNote && l.noteEditable ? { kind: 'queued', id: l.id, initial: l.notes } : undefined,
             })),
             ...serverLines.map((l): FullRow => ({
                 key: `s:${l.id}`,
@@ -113,9 +123,10 @@ export function FullTicketScreen({ title, subtitle, total, drafts, serverLines, 
                 seat: l.seat ?? null,
                 originTableId: l.originTableId ?? null,
                 line: l,
+                note: onServerNote && l.state === 'new' ? { kind: 'server', line: l, initial: l.notes } : undefined,
             })),
         ],
-        [drafts, serverLines, queued],
+        [drafts, serverLines, queued, onDraftNote, onServerNote, onQueuedNote],
     );
     const counts = useMemo(() => {
         const c: Record<Filter, number> = {
@@ -191,6 +202,7 @@ export function FullTicketScreen({ title, subtitle, total, drafts, serverLines, 
                             </span>
                             <span className="row-price">{money(r.price)}</span>
                             <span className="frow-action">
+                                {canEdit && r.note && <NoteButton hasNote={!!r.note.initial} disabled={busy || sending} onClick={() => notes.open(r.note!)} />}
                                 {/* One action per row: a ready line delivers first (the column fits a single button). */}
                                 {seats?.editable && r.line && !(canDeliver && r.state === 'ready') && (
                                     <button
@@ -219,7 +231,7 @@ export function FullTicketScreen({ title, subtitle, total, drafts, serverLines, 
             }
         }
         return out;
-    }, [all, filter, canDeliver, busy, onDeliver, now, seats, seatTables]);
+    }, [all, filter, canDeliver, canEdit, busy, sending, onDeliver, now, seats, seatTables, notes.open]);
 
     return (
         <section className="full" aria-label="Ticket completo">
@@ -246,6 +258,7 @@ export function FullTicketScreen({ title, subtitle, total, drafts, serverLines, 
                         ))}
                     </div>
                 </aside>
+                {notes.sheet}
                 {moreOpen && <MoreActionsSheet actions={actions} onClose={() => setMoreOpen(false)} />}
                 {seatFor && seats && (
                     <SeatSheet

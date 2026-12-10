@@ -575,6 +575,15 @@ export function OrderScreen(props: OrderScreenProps) {
     const editConn = 'Editar el pedido requiere conexión.';
     const serverQuantity = (l: ServerLine, q: number) => void run(async () => void (await (q <= 0 ? api.removeItem(l.id) : api.updateItem(l.id, { quantity: q }))), editConn);
     const serverNote = (l: ServerLine, note: string) => void run(async () => void (await api.updateItem(l.id, { notes: note.trim() })), editConn);
+    /** Note of a line still in the offline queue: only while it was never sent (the queue refuses otherwise). */
+    const queuedNote = async (id: number, note: string) => {
+        if (!queue?.setQueuedNote) return;
+        try {
+            if (!(await queue.setQueuedNote(id, note))) setNotice('Ese producto ya se está enviando: su nota ya no se puede cambiar.');
+        } catch (cause) {
+            setNotice(getApiErrorMessage(cause));
+        }
+    };
     const serverRemove = (l: ServerLine) => void run(async () => void (await api.removeItem(l.id)), editConn);
     const serverSeat = (l: ServerLine, seat: number | null) => void run(async () => void (await api.setItemsSeat?.(orderId, [l.id], seat)), editConn);
     const seats = seatMode
@@ -804,6 +813,7 @@ export function OrderScreen(props: OrderScreenProps) {
                     onDraftNote={draft.setNote}
                     onServerQuantity={serverQuantity}
                     onServerNote={serverNote}
+                    onQueuedNote={queue?.setQueuedNote ? (id, note) => void queuedNote(id, note) : undefined}
                     onServerRemove={serverRemove}
                     onDeliver={deliver}
                     onSend={() => void draft.send()}
@@ -832,6 +842,9 @@ export function OrderScreen(props: OrderScreenProps) {
                     onDeliver={deliver}
                     onSend={() => void draft.send()}
                     onBack={() => setFull(false)}
+                    onDraftNote={canEdit ? draft.setNote : undefined}
+                    onServerNote={canEdit ? serverNote : undefined}
+                    onQueuedNote={canEdit && queue?.setQueuedNote ? (id, note) => void queuedNote(id, note) : undefined}
                     seats={seats}
                     seatTables={seatTables}
                 />

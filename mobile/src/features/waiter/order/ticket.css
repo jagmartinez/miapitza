@@ -368,7 +368,7 @@
     height: 100%;
     box-sizing: border-box;
     display: grid;
-    grid-template-columns: 32px minmax(0, 1fr) 150px 90px 110px;
+    grid-template-columns: 32px minmax(0, 1fr) 150px 90px 150px;
     align-items: center;
     gap: 10px;
     padding: 0 16px;
@@ -595,4 +595,36 @@
     margin: 4px 0 12px;
     font-size: 12px;
     text-align: right;
+}
+
+/* Row line: the face and, on unsent lines, the note button at its right. */
+.trow-line {
+    flex: none;
+    display: flex;
+    align-items: center;
+    min-width: 0;
+}
+
+.trow-line .trow-face {
+    flex: 1;
+    width: auto;
+    min-width: 0;
+}
+
+.trow-note {
+    flex: none;
+    width: 44px;
+    height: 44px;
+    margin-right: 6px;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    color: var(--muted);
+    background: transparent;
+    border: 0;
+    border-radius: 8px;
+}
+
+.trow-note[data-has-note='true'] {
+    color: var(--text);
 }
