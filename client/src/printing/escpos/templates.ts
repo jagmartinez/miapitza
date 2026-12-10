@@ -219,6 +219,8 @@ export interface OrderTicketLine {
     seat?: number | null;
     /** Number of the table the line came from (join / partial transfer). */
     originTableNumber?: string | null;
+    /** Saved on the order but not sent to the kitchen yet: printed with "(sin enviar)". */
+    unsent?: boolean;
 }
 
 /** Non-fiscal ticket of the current order ("Imprimir pedido" on the tablet): built client-side, issues nothing. */
@@ -281,7 +283,7 @@ export function orderTicket(o: OrderTicketData, cfg: EscPosConfig, opts: Templat
 
     const printLine = (it: OrderTicketLine) => {
         const amount = m(it.subtotal);
-        const [first = '', ...rest] = wrap(w.t(`${it.quantity} x ${it.name}`), TICKET_WIDTH - amount.length - 1);
+        const [first = '', ...rest] = wrap(w.t(`${it.quantity} x ${it.name}${it.unsent ? ' (sin enviar)' : ''}`), TICKET_WIDTH - amount.length - 1);
         b.text(padLine(first, amount));
         for (const l of rest) b.text(`    ${l}`);
         lineDetails(w, it.modifiers, it.notes?.trim() || null);

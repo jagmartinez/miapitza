@@ -208,8 +208,10 @@ export function Router({ services }: { services: Services }) {
             if (admin === 'in' && session && isCompanyAdmin(session.user)) {
                 return (
                     <IdleLockBoundary onLock={leaveAdmin}>
-                        <AdminBar name={session.user.name} onExit={leaveAdmin} />
-                        <AccountShell session={session} services={services} onSession={setSession} onSessionEnd={endAdmin} />
+                        <div className="admin-mode">
+                            <AdminBar name={session.user.name} onExit={leaveAdmin} />
+                            <AccountShell session={session} services={services} onSession={setSession} onSessionEnd={endAdmin} />
+                        </div>
                     </IdleLockBoundary>
                 );
             }

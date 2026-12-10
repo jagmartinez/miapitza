@@ -52,6 +52,8 @@ export interface FullTicketProps {
     sendCount: number;
     sending: boolean;
     error: string | null;
+    /** Informational line (print progress / result); hidden while there is an error. */
+    status?: string | null;
     actions: Pick<TicketActions, 'canPay' | 'canSplit' | 'onPay' | 'onSplit' | 'canDiscount' | 'onDiscount' | 'onMore' | 'onPrintOrder' | 'onPrintBill' | 'printing'>;
     onDeliver: (itemIds: number[]) => void;
     onSend: () => void;
@@ -67,7 +69,7 @@ const CLOCK_TICK_MS = 30_000;
 const subOf = (modifiers: string[], notes: string) => [...modifiers, notes].filter(Boolean).join(' · ');
 
 /** Landscape, two panels: filters (with counts) and Dividir/Cobrar on the left; fixed-column list and footer on the right. */
-export function FullTicketScreen({ title, subtitle, total, drafts, serverLines, queued = [], canEdit, canDeliver, busy, sendCount, sending, error, actions, onDeliver, onSend, onBack, seats, seatTables }: FullTicketProps) {
+export function FullTicketScreen({ title, subtitle, total, drafts, serverLines, queued = [], canEdit, canDeliver, busy, sendCount, sending, error, status, actions, onDeliver, onSend, onBack, seats, seatTables }: FullTicketProps) {
     const [filter, setFilter] = useState<Filter>('all');
     const [moreOpen, setMoreOpen] = useState(false);
     const [seatFor, setSeatFor] = useState<SeatTarget | null>(null);
@@ -279,6 +281,11 @@ export function FullTicketScreen({ title, subtitle, total, drafts, serverLines, 
                     {error && (
                         <p className="error ticket-error" role="alert">
                             {error}
+                        </p>
+                    )}
+                    {!error && status && (
+                        <p className="muted ticket-error" role="status">
+                            {status}
                         </p>
                     )}
                     <footer className="full-foot">

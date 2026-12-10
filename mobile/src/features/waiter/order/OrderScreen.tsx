@@ -632,8 +632,8 @@ export function OrderScreen(props: OrderScreenProps) {
     };
 
     /**
-     * "Imprimir pedido": what is saved on the order (server lines, sent to the kitchen or not), with the server's totals.
-     * Local drafts and lines still in the offline queue are not on the order yet: they never print.
+     * "Imprimir pedido": what is saved on the order, with the server's totals. Saved lines not sent to the kitchen yet print
+     * marked "(sin enviar)"; local drafts and lines still in the offline queue are not on the order yet: they never print.
      */
     const printOrderTicket = () => {
         if (!printer.printOrder) return;
@@ -642,6 +642,7 @@ export function OrderScreen(props: OrderScreenProps) {
             return;
         }
         const left = draft.count + queuedLines.reduce((n, l) => n + l.quantity, 0);
+        const marked = sumQuantity(unsentOnServer);
         const items: OrderTicketLine[] = serverLines.map((l) => {
             const origin = foreignTable(l, seatTableId);
             return {
@@ -651,7 +652,9 @@ export function OrderScreen(props: OrderScreenProps) {
                 notes: l.notes?.trim() || null,
                 subtotal: l.subtotal,
                 seat: l.seat ?? null,
-                originTableNumber: origin == null ? null : tableNumbers.get(origin) ?? 'Otra mesa',
+                // An unknown origin table only reads "Otra mesa" next to a seat (as on screen); a line without seat prints nothing.
+                originTableNumber: origin == null ? null : (tableNumbers.get(origin) ?? (l.seat != null ? 'Otra mesa' : null)),
+                unsent: l.state === 'new',
             };
         });
         const data = {
@@ -673,7 +676,11 @@ export function OrderScreen(props: OrderScreenProps) {
         };
         void printWith(async () => {
             await printer.printOrder!(data);
-            return left > 0 ? `Pedido impreso. No incluye ${plural(left, 'producto sin enviar', 'productos sin enviar')}.` : 'Pedido impreso.';
+            const notes = [
+                marked > 0 ? `${plural(marked, 'producto marcado', 'productos marcados')} (sin enviar)` : null,
+                left > 0 ? `no incluye ${plural(left, 'producto nuevo', 'productos nuevos')} del ticket` : null,
+            ].filter(Boolean);
+            return notes.length ? `Pedido impreso: ${notes.join('; ')}.` : 'Pedido impreso.';
         }, 'el pedido');
     };
 
@@ -817,6 +824,7 @@ export function OrderScreen(props: OrderScreenProps) {
                     sendCount={draft.sendCount}
                     sending={draft.sending}
                     error={draft.error ?? notice}
+                    status={printing ? 'Imprimiendo…' : printMessage}
                     actions={actions}
                     onDeliver={deliver}
                     onSend={() => void draft.send()}

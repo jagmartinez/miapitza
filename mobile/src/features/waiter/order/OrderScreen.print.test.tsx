@@ -82,7 +82,31 @@ describe('OrderScreen printing', () => {
         fireEvent.click(await within(sheet).findByRole('button', { name: 'Imprimir pedido' }));
         await waitFor(() => expect(printer.printOrder).toHaveBeenCalledTimes(1));
         expect(printer.printOrder.mock.calls[0][0].items).toHaveLength(2);
-        expect(await screen.findByRole('status')).toHaveTextContent('No incluye 1 producto sin enviar');
+        expect(await screen.findByRole('status')).toHaveTextContent('Pedido impreso: no incluye 1 producto nuevo del ticket.');
+    });
+
+    it('saved lines not sent to the kitchen print marked; a moved line without seat never reads "Otra mesa"', async () => {
+        const { printer } = setup({
+            order: orderOf([serverItem(1, 1, 'Pizza Margarita', { originTableId: 9 }), serverItem(3, 2, 'Cola', { sentAt: null })], { total: '115.00' }),
+        });
+        const sheet = await openMore();
+        fireEvent.click(await within(sheet).findByRole('button', { name: 'Imprimir pedido' }));
+        await waitFor(() => expect(printer.printOrder).toHaveBeenCalledTimes(1));
+        const [pizza, cola] = printer.printOrder.mock.calls[0][0].items;
+        expect(pizza).toMatchObject({ unsent: false, originTableNumber: null });
+        expect(cola).toMatchObject({ unsent: true });
+        expect(await screen.findByRole('status')).toHaveTextContent('Pedido impreso: 1 producto marcado (sin enviar).');
+    });
+
+    it('the full ticket screen offers the print actions and shows their result', async () => {
+        const { printer } = setup();
+        await screen.findAllByText('Pizza Margarita');
+        fireEvent.click(screen.getByRole('button', { name: /Ver ticket completo|Ticket completo|Ampliar/ }));
+        const full = await screen.findByRole('region', { name: 'Ticket completo' });
+        fireEvent.click(within(full).getByRole('button', { name: 'Más acciones' }));
+        fireEvent.click(await within(await screen.findByRole('dialog', { name: 'Más acciones' })).findByRole('button', { name: 'Imprimir pedido' }));
+        await waitFor(() => expect(printer.printOrder).toHaveBeenCalledTimes(1));
+        expect(await within(full).findByRole('status')).toHaveTextContent('Pedido impreso.');
     });
 
     it('a printer failure is explained', async () => {

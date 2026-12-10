@@ -374,6 +374,12 @@ describe('orderTicket (Imprimir pedido, no fiscal)', () => {
         expect(t).not.toContain('Orden #');
     });
 
+    it('marca las líneas guardadas que aún no van a cocina', () => {
+        const t = decode(orderTicket({ ...order, items: [{ quantity: 1, name: 'Cola', modifiers: [], notes: null, subtotal: 1, unsent: true }, { quantity: 1, name: 'Pan', modifiers: [], notes: null, subtotal: 1 }] }, cfg, UTC));
+        expect(t).toContain('1 x Cola (sin enviar)');
+        expect(t).not.toContain('Pan (sin enviar)');
+    });
+
     it('texto fuera de la página de códigos se translitera', () => {
         const t = decode(orderTicket({ ...order, items: [{ quantity: 1, name: 'Pizza 🍕 “especial”', modifiers: [], notes: null, subtotal: 1 }] }, cfg, UTC));
         expect(t).toContain('1 x Pizza ? "especial"');
