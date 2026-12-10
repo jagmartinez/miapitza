@@ -11,6 +11,7 @@ import {
     createSessionAuthLimiter,
     isDeviceAuthPath,
     isLenientSessionPath,
+    isSessionCredentialPath,
     sessionRateLimitKey,
 } from '../../middlewares/device-rate-limit';
 
@@ -129,6 +130,30 @@ describe('session (non-credential) auth rate limiting', () => {
         for (const p of ['/login', '/me/pin', '/ME/PIN/', '/change-password', '/2fa/verify', '/pin-login', '/register', '/sessions/a/b', '/']) {
             expect(isLenientSessionPath(p)).toBe(false);
         }
+    });
+
+    it('routes only the PIN change to the per-session credential limiter', () => {
+        for (const p of ['/me/pin', '/ME/PIN/', '/me/pin?x=1']) {
+            expect(isSessionCredentialPath(p)).toBe(true);
+            expect(isLenientSessionPath(p)).toBe(false);
+            expect(isDeviceAuthPath(p)).toBe(false);
+        }
+        for (const p of ['/login', '/me', '/change-password', '/pin-login', '/me/pin/x', '/']) {
+            expect(isSessionCredentialPath(p)).toBe(false);
+        }
+    });
+
+    it('PIN changes from many tablets behind one IP do not share a bucket', async () => {
+        const app = express();
+        const limiter = createSessionAuthLimiter(2);
+        app.use('/api/auth', (req, res, next) =>
+            isSessionCredentialPath(req.path) ? limiter(req, res, next) : next());
+        app.put('/api/auth/me/pin', (_req, res) => { res.json({ ok: true }); });
+        const hit = (t: string) => request(app).put('/api/auth/me/pin').set('Authorization', `Bearer ${t}`);
+        await hit('tablet-1').expect(200);
+        await hit('tablet-1').expect(200);
+        await hit('tablet-1').expect(429);
+        await hit('tablet-2').expect(200);
     });
 
     it('keys per session token hash, falling back to the IP, and never embeds the token', () => {
