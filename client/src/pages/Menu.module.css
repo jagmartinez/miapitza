@@ -1,5 +1,4 @@
 /* Menú: reglas que no cubre @/ui. Solo tokens --ui-*; sin cajas anidadas. */
-.noRecipeBar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ui-space-2); }
 .cellStack { display: flex; flex-direction: column; min-width: 0; }
 .cellTitle { font-weight: 600; overflow-wrap: anywhere; }
 .cellSub1 { display: block; color: var(--ui-text-muted); font-size: var(--ui-text-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

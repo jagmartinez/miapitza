@@ -1288,8 +1288,22 @@ export default function Menu() {
     />
 
     <TableToolbar
-      actions={canSetBranchPrices ? (
-        <Button icon={SlidersHorizontal} onClick={openModifierModal}>Modificadores</Button>
+      actions={(missingRecipeCount > 0 || canSetBranchPrices) ? (
+        <>
+          {missingRecipeCount > 0 && (
+            <Button
+              variant={onlyMissingRecipe ? 'primary' : 'secondary'}
+              aria-pressed={onlyMissingRecipe}
+              title="Productos sin receta: no descuentan inventario al venderse"
+              onClick={() => setOnlyMissingRecipe((value) => !value)}
+            >
+              {`Sin receta (${missingRecipeCount})`}
+            </Button>
+          )}
+          {canSetBranchPrices && (
+            <Button icon={SlidersHorizontal} onClick={openModifierModal}>Modificadores</Button>
+          )}
+        </>
       ) : undefined}
     >
       <Input
@@ -1332,17 +1346,6 @@ export default function Menu() {
         />
       )}
     </TableToolbar>
-
-    {missingRecipeCount > 0 && (
-      <div className={s.noRecipeBar} role="status">
-        <Badge tone="warning">
-          {missingRecipeCount} {missingRecipeCount === 1 ? 'producto no tiene' : 'productos no tienen'} receta y no descuentan inventario al venderse.
-        </Badge>
-        <Button aria-pressed={onlyMissingRecipe} onClick={() => setOnlyMissingRecipe((value) => !value)}>
-          {onlyMissingRecipe ? 'Ver todos' : 'Ver solo sin receta'}
-        </Button>
-      </div>
-    )}
 
     {viewMode === 'table' && (
       <DataTable<MenuItem>
