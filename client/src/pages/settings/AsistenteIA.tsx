@@ -220,7 +220,7 @@ export default function AsistenteIA() {
     <PageContent>
       <PageHeader
         title="Asistente IA"
-        description="Conecta ChatGPT para consultar informes y pendientes. Solo puede leer; no modifica nada."
+        description="Conecta ChatGPT para consultar informes y pendientes. Si lo permites al conectar, también propone decisiones de RH; nada se aplica sin tu código de confirmación."
         actions={bitacora}
       />
 
