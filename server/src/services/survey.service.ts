@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import prisma from '../utils/prisma';
+import { dotNovedades, llamarSinFallo } from '../dot-connector/novedades/ganchos';
 import { SessionService } from './session.service';
 import { SurveyError } from './survey-errors';
 import { assertBranchAccess, resolveBranchScope } from '../utils/branch-scope';
@@ -359,8 +360,9 @@ export class SurveyService {
         const existing = await prisma.surveyResponse.findUnique({ where: { orderId: order.id }, select: { id: true } });
         if (existing) return { id: existing.id, orderId: order.id, created: false };
 
+        let creada: { id: number } | null = null;
         try {
-            const row = await prisma.surveyResponse.create({
+            creada = await prisma.surveyResponse.create({
                 data: {
                     companyId: actor.companyId,
                     branchId: order.branchId,
@@ -379,7 +381,6 @@ export class SurveyService {
                 },
                 select: { id: true },
             });
-            return { id: row.id, orderId: order.id, created: true };
         } catch (error) {
             if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
                 const winner = await prisma.surveyResponse.findUnique({ where: { orderId: order.id }, select: { id: true } });
@@ -387,5 +388,8 @@ export class SurveyService {
             }
             throw error;
         }
+        const respuesta = creada;
+        llamarSinFallo(() => dotNovedades.clienteInconforme(actor.companyId, respuesta.id, order.branchId, input.nps));
+        return { id: respuesta.id, orderId: order.id, created: true };
     }
 }

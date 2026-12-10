@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { dotNovedades, llamarSinFallo } from '../dot-connector/novedades/ganchos';
 import {
     Prisma,
     type AttendanceAction,
@@ -1460,7 +1461,7 @@ export class OvertimeService {
             throw new HrWorkforceError(`Los minutos solicitados exceden el candidato disponible (${remainingCandidateMinutes})`, 409, 'HR_OVERTIME_EXCEEDS_CANDIDATE');
         }
         const payload = { userId, dailySummaryId: summary?.id || null, date: dateKey(date), requestedMinutes, reason };
-        return idempotent({
+        const value = await idempotent({
             companyId, key: idempotencyKey, operation: 'OVERTIME_CREATE', entityType: 'OvertimeRequest', payload,
             load: id => overtimeById(id, companyId),
             execute: async tx => {
@@ -1492,6 +1493,8 @@ export class OvertimeService {
                 return { entityId: created.id, value: overtimeApi(created) };
             },
         });
+        llamarSinFallo(() => dotNovedades.solicitudRh(companyId, 'HORAS_EXTRA', value.id));
+        return value;
     }
 
     static async decide(id: number, companyId: number, actorId: number, body: Record<string, unknown>, idempotencyKey: string, auditExtra?: Record<string, unknown>) {
@@ -1864,7 +1867,7 @@ export class LeaveRequestService {
     }
 
     static async submit(id: number, companyId: number, actorId: number, selfOnly = false) {
-        return prisma.$transaction(async tx => {
+        const result = await prisma.$transaction(async tx => {
             const current = await tx.leaveRequest.findFirst({
                 where: { id, companyId, ...(selfOnly ? { userId: actorId } : {}) },
                 include: { leaveType: true },
@@ -1885,6 +1888,8 @@ export class LeaveRequestService {
             await AuditLogService.log({ companyId, userId: actorId, entityType: 'LeaveRequest', entityId: id, action: 'UPDATE', details: { transition: 'DRAFT->PENDING' } }, tx);
             return leaveRequestApi(await tx.leaveRequest.findUniqueOrThrow({ where: { id }, include: leaveRequestInclude }));
         }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+        llamarSinFallo(() => dotNovedades.solicitudRh(companyId, 'PERMISO', id));
+        return result;
     }
 
     static async decide(id: number, companyId: number, actorId: number, decisionValue: unknown, reasonValue: unknown, auditExtra?: Record<string, unknown>) {
