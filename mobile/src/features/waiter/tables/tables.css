@@ -342,6 +342,7 @@
    so "pedido listo" / "por cobrar" keep their status border and still show who serves them. */
 .tile-waiter[data-state='occupied'] {
     border-color: var(--waiter);
+    border-width: 2px;
 }
 .tile-waiter {
     box-shadow: inset 0 -5px 0 var(--waiter);

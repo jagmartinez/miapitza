@@ -194,10 +194,10 @@ export function TablesScreen({ session, api, realtime, queue, invalidate, onOpen
         const map = new Map(real);
         for (const c of queued) {
             if (c.tableId == null || map.has(c.tableId)) continue; // the server order, once it exists, wins
-            map.set(c.tableId, { id: c.tempId, pendingSync: true, tableId: c.tableId, status: 'OPEN', total: 0, guests: c.guests, createdAt: new Date(c.timestamp).toISOString(), user: { id: session.user.id, name: session.user.name }, items: [] });
+            map.set(c.tableId, { id: c.tempId, pendingSync: true, tableId: c.tableId, status: 'OPEN', total: 0, guests: c.guests, createdAt: new Date(c.timestamp).toISOString(), user: { id: session.user.id, name: session.user.name, color: session.user.color ?? null }, items: [] });
         }
         return map;
-    }, [orders, queued, session.user.id, session.user.name]);
+    }, [orders, queued, session.user.id, session.user.name, session.user.color]);
     const byTable = merged;
 
     // Tabs: the plan's areas, plus "Sin área" when some table has none.
