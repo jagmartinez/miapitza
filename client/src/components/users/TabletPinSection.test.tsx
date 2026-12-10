@@ -54,7 +54,8 @@ describe('TabletPinSection', () => {
         await userEvent.click(screen.getByRole('button', { name: 'Guardar PIN' }));
 
         await waitFor(() => expect(h.setTemporaryPin).toHaveBeenCalledWith(21, '2580'));
-        expect(h.success).toHaveBeenCalledWith('PIN temporal asignado. La persona lo cambiará al entrar en la tablet.');
+        expect(h.success).toHaveBeenCalledWith('PIN temporal asignado. Vence en 48 horas si no se usa; la persona lo cambiará al entrar en la tablet.');
+        expect(screen.queryByText('Esta persona ya tiene su propio PIN')).toBeNull();
         expect(onAssigned).toHaveBeenCalled();
         expect(screen.getByText('PIN temporal pendiente de cambio')).toBeTruthy();
         expect(screen.queryByLabelText('PIN temporal')).toBeNull();
@@ -65,7 +66,7 @@ describe('TabletPinSection', () => {
         expect(screen.getByText('Tiene PIN')).toBeTruthy();
         await userEvent.click(screen.getByRole('button', { name: 'Asignar PIN temporal' }));
         await userEvent.type(screen.getByLabelText('PIN temporal'), '1234');
-        await userEvent.click(screen.getByRole('button', { name: 'Guardar PIN' }));
+        await userEvent.click(screen.getByRole('button', { name: 'Reemplazar PIN' }));
         expect(await screen.findByText('El PIN es demasiado fácil de adivinar')).toBeTruthy();
         expect(h.setTemporaryPin).not.toHaveBeenCalled();
     });
@@ -92,5 +93,22 @@ describe('TabletPinSection', () => {
     it('shows a pending temporary PIN from the list data', () => {
         render(<TabletPinSection step={4} userId={21} hasPin pinMustChange />);
         expect(screen.getByText('PIN temporal pendiente de cambio')).toBeTruthy();
+    });
+
+    it('warns before replacing a PIN the person chose and labels the button accordingly', async () => {
+        render(<TabletPinSection step={4} userId={21} hasPin />);
+        await userEvent.click(screen.getByRole('button', { name: 'Asignar PIN temporal' }));
+        expect(screen.getByText('Esta persona ya tiene su propio PIN')).toBeTruthy();
+        expect(screen.queryByRole('button', { name: 'Guardar PIN' })).toBeNull();
+        await userEvent.type(screen.getByLabelText('PIN temporal'), '2580');
+        await userEvent.click(screen.getByRole('button', { name: 'Reemplazar PIN' }));
+        await waitFor(() => expect(h.setTemporaryPin).toHaveBeenCalledWith(21, '2580'));
+    });
+
+    it('does not warn when only a pending temporary PIN exists', async () => {
+        render(<TabletPinSection step={4} userId={21} hasPin pinMustChange />);
+        await userEvent.click(screen.getByRole('button', { name: 'Asignar PIN temporal' }));
+        expect(screen.queryByText('Esta persona ya tiene su propio PIN')).toBeNull();
+        expect(screen.getByRole('button', { name: 'Guardar PIN' })).toBeTruthy();
     });
 });

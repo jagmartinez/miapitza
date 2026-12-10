@@ -37,6 +37,8 @@ export function TabletPinSection({ userId, hasPin, pinMustChange, step, onAssign
     }, [userId]);
 
     const pending = assigned || pinMustChange === true;
+    // Replacing a PIN the person chose themself needs an explicit second click.
+    const replacesOwnPin = hasPin === true && !pending;
     const status = pending
         ? { tone: 'warning' as const, label: 'PIN temporal pendiente de cambio' }
         : hasPin
@@ -58,7 +60,7 @@ export function TabletPinSection({ userId, hasPin, pinMustChange, step, onAssign
             setVisible(false);
             setOpen(false);
             setAssigned(true);
-            showSuccess('PIN temporal asignado. La persona lo cambiará al entrar en la tablet.');
+            showSuccess('PIN temporal asignado. Vence en 48 horas si no se usa; la persona lo cambiará al entrar en la tablet.');
             onAssigned?.();
         } catch (err) {
             setError(getApiErrorMessage(err, 'No se pudo asignar el PIN temporal'));
@@ -78,7 +80,7 @@ export function TabletPinSection({ userId, hasPin, pinMustChange, step, onAssign
         <FormSection
             step={step}
             title="PIN de tablet"
-            description="Para entrar en las tablets compartidas. La persona cambia el PIN temporal la primera vez que entra."
+            description="Para entrar en las tablets compartidas. La persona cambia el PIN temporal la primera vez que entra; si no lo usa en 48 horas, vence."
             actions={!open ? (
                 <Button size="sm" icon={KeyRound} onClick={() => { setOpen(true); setError(null); }}>
                     Asignar PIN temporal
@@ -88,6 +90,12 @@ export function TabletPinSection({ userId, hasPin, pinMustChange, step, onAssign
             <p><Badge tone={status.tone}>{status.label}</Badge></p>
             {open && (
                 <FormGrid>
+                    {replacesOwnPin && (
+                        <p role="alert">
+                            <Badge tone="warning">Esta persona ya tiene su propio PIN</Badge>{' '}
+                            Al guardar, su PIN actual deja de funcionar y tendrá que crear uno nuevo.
+                        </p>
+                    )}
                     <Field label="PIN temporal" htmlFor="user-temp-pin" hint="De 4 a 6 dígitos." error={error ?? undefined}>
                         <Input
                             id="user-temp-pin"
@@ -111,7 +119,7 @@ export function TabletPinSection({ userId, hasPin, pinMustChange, step, onAssign
                     </Field>
                     <div className={styles.inline}>
                         <Button variant="primary" loading={saving} disabled={pin.length < 4} onClick={() => void save()}>
-                            Guardar PIN
+                            {replacesOwnPin ? 'Reemplazar PIN' : 'Guardar PIN'}
                         </Button>
                         <Button variant="ghost" disabled={saving} onClick={() => { setOpen(false); setPin(''); setError(null); }}>
                             Cancelar

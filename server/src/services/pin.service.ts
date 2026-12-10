@@ -8,6 +8,9 @@ import { collectPermissionNames } from '../utils/permission-names';
 import { DISCOUNT_AUTHORIZE_PERMISSION } from './discount-authorization.service';
 import { deviceIdFromSessionTag, deviceLockKey } from './operational-device.service';
 
+/** A temporary PIN assigned by an admin opens a tablet only within this window. */
+export const TEMPORARY_PIN_TTL_MS = 48 * 60 * 60 * 1000;
+
 export class PinError extends Error {
     constructor(message: string, public statusCode = 400) {
         super(message);
@@ -222,6 +225,15 @@ export class PinService {
      * person can sign in on a shared tablet; the tablet then forces them to choose their own.
      * Clears that user's per-tablet PIN lockouts (not the password counter). Never logged.
      */
+    static temporaryPinExpired(
+        user: { pinMustChange?: boolean | null; pinUpdatedAt?: Date | null },
+        now: number = Date.now(),
+    ): boolean {
+        if (user.pinMustChange !== true) return false;
+        if (!user.pinUpdatedAt) return true; // fail closed
+        return now - user.pinUpdatedAt.getTime() > TEMPORARY_PIN_TTL_MS;
+    }
+
     static async setTemporaryPin(input: {
         targetUserId: number;
         companyId: number;

@@ -466,7 +466,9 @@ export class AuthService {
         const eligible = isUserEligibleContext(user, device)
             && hasBranchAccess(user, device.branchId)
             && PinService.rolesAllowPin(roleNamesOf(user))
-            && !!user.pinHash;
+            && !!user.pinHash
+            // An unused temporary PIN expires: whoever learns it later cannot claim the account.
+            && !PinService.temporaryPinExpired(user);
         // Always run one bcrypt comparison so timing does not reveal eligibility.
         const pinMatches = await bcrypt.compare(
             String(input.pin),

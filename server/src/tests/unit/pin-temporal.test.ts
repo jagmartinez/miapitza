@@ -176,7 +176,7 @@ describe('AuthService.pinLogin pinMustChange flag', () => {
     const waiter = (over: Record<string, unknown> = {}) => ({
         id: 21, companyId: 5, branchId: 1, name: 'Ana', email: 'a@x.co', username: 'ana', color: null,
         accountType: 'INTERNAL', status: 'ACTIVE', pinHash: tempHash, passwordChangedAt: null, mustChangePassword: false,
-        pinMustChange: false,
+        pinMustChange: false, pinUpdatedAt: new Date(),
         role: { id: 3, name: 'MESERO', permissions: [] }, userRoles: [],
         company: { id: 5, name: 'Co', ruc: '1', active: true }, branch: { status: 'ACTIVE' },
         allowedBranches: [], employee: null, ...over,
@@ -203,6 +203,31 @@ describe('AuthService.pinLogin pinMustChange flag', () => {
         const result = await AuthService.pinLogin({ deviceToken: 'tok', userId: 21, pin: TEMP });
         expect(result.pinMustChange).toBe(flag);
         expect(result.token).toBeTruthy();
+    });
+
+    it('rejects an unused temporary PIN older than 48 h with the generic error', async () => {
+        mockLogin(waiter({ pinMustChange: true, pinUpdatedAt: new Date(Date.now() - 49 * 60 * 60 * 1000) }));
+        const failure = jest.spyOn(loginAttemptService, 'recordFailure').mockResolvedValue(undefined);
+        await expect(AuthService.pinLogin({ deviceToken: 'tok', userId: 21, pin: TEMP })).rejects.toThrow();
+        expect(failure).toHaveBeenCalled();
+    });
+
+    it('an old personal PIN (no pending change) never expires', async () => {
+        mockLogin(waiter({ pinMustChange: false, pinUpdatedAt: new Date('2020-01-01') }));
+        const result = await AuthService.pinLogin({ deviceToken: 'tok', userId: 21, pin: TEMP });
+        expect(result.token).toBeTruthy();
+    });
+});
+
+describe('PinService.temporaryPinExpired', () => {
+    const now = Date.UTC(2026, 11, 10);
+    it.each([
+        [{ pinMustChange: false, pinUpdatedAt: null }, false],
+        [{ pinMustChange: true, pinUpdatedAt: new Date(now - 47 * 3600e3) }, false],
+        [{ pinMustChange: true, pinUpdatedAt: new Date(now - 49 * 3600e3) }, true],
+        [{ pinMustChange: true, pinUpdatedAt: null }, true],
+    ])('%o -> %s', (user, expected) => {
+        expect(PinService.temporaryPinExpired(user, now)).toBe(expected);
     });
 });
 
