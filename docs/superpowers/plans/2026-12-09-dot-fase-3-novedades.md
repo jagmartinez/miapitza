@@ -91,7 +91,7 @@ Las dos escriben en `DotNovedad`, deduplicada por `(companyId, dedupeKey)`. Los 
 - **`DotNovedad.datos` guarda solo ids, números y booleanos.** Los nombres se resuelven al leer con `where: { id, companyId }` y salen por `untrustedFields`. Nunca salen `comment`, `contactPhone`, `reason`, `notes` ni `decisionReason`.
 - **Aislamiento.** `companyId` sale solo del token. Toda consulta de la bandeja, de las entregas y de las confirmaciones filtra por `companyId` y `userId` del contexto. `DotNovedad.branchId` no lleva FK; una sucursal ajena o borrada sale como `sucursal: null`.
 - **`dedupeKey`.** Es `VarChar(191)` y única por `(companyId, dedupeKey)`. P2002 cuenta como éxito silencioso. Las claves de detector llevan episodio o fecha local, nunca el reloj de la réplica.
-- **Tiempos.** Solo `dbNow()` (`UTC_TIMESTAMP(3)`). En pruebas, `fijarRelojNovedades` lo sustituye completo.
+- **Tiempos.** Solo `dbNow()` (`UTC_TIMESTAMP(3)`). En pruebas, `fijarRelojNovedades` lo sustituye completo; es el único reloj de prueba de `novedades/` (sin `deps.now` en `emitirNovedad` ni en los detectores). Dos excepciones heredadas de Fase 2, que siguen con su propio `now` inyectado: `/status` (`buildDotWebRouter(handle, { now })`) y el mantenimiento (`clock()` de `startDotMaintenance`).
 - **Retención.** Novedades (con sus entregas, en cascada) a los 30 días de `creadoEn`; estados de detector, a los 30 días de `actualizadoEn`. Se borra en lotes de 1000.
 - **Migración propia:** `server/prisma/migrations/20261211000000_dot_novedades/`. Va después de `20261210000000_dot_decision_proposals` de Fase 2, y el SQL se genera con `prisma migrate diff` contra una copia del schema de `HEAD`. **Nunca** se corre `migrate dev`, `reset` ni `deploy` contra una BD que no termine en `_test`. No se alteran tablas de Fase 1 ni de Fase 2; solo se añaden back-relations en `Company`, `User` y `OAuthGrant` (si hiciera falta).
 - **Settings.** Se añaden claves a la sección `asistente-ia` que **crea Fase 2** (`group: 'seguridad'`, descripción "Topes y avisos del asistente de ChatGPT."). No se vuelve a crear ni se cambia la descripción.
@@ -177,7 +177,7 @@ Las dos escriben en `DotNovedad`, deduplicada por `(companyId, dedupeKey)`. Los 
     | `tocarLector(userId, companyId, now, campo: 'leidoEn' \| 'confirmadoEn')` / `leerLector(userId)` / `ultimaLecturaDeUsuario(userId)` | upsert de `DotNovedadesLector` |
     | `asegurarEstado(companyId, claves: string[])` | `createMany(skipDuplicates)` con `activo: false` |
     | `reclamarFlanco(companyId, clave, now, opts?: { cambioAntesDe?: Date; fecha?: string }): Promise<{ episodio: number; cambioEnAnterior: Date \| null; fechaAnterior: string \| null } \| null>` | Lee la fila (`cambioEn`, `fecha`). Luego `updateMany({ where: { companyId, clave, activo: false, episodio: <leído>, ...(cambioAntesDe ? { OR: [{ cambioEn: null }, { cambioEn: { lt } }] } : {}) }, data: { activo: true, episodio: { increment: 1 }, cambioEn: now, ...(fecha ? { fecha } : {}) } })`. Si `count === 1`, devuelve el episodio nuevo con los valores previos, que necesita `devolverFlanco`; si no, `null` |
-    | `activarSinEpisodio(companyId, clave, now)` | `updateMany where activo:false → activo:true` sin tocar el episodio (reactivación dentro de las 4 h) |
+    | `activarSinEpisodio(companyId, clave, now, cambioDesde: Date)` | `updateMany({ where: { companyId, clave, activo: false, cambioEn: { gte: cambioDesde } } → activo: true })`, sin tocar el episodio ni `cambioEn` (reactivación dentro de las 4 h). No activa un estado devuelto por `devolverFlanco` con `cambioEn` viejo o `null` |
     | `soltarFlanco(companyId, clave, now): Promise<boolean>` | `updateMany where activo:true → activo:false, cambioEn: now` |
     | `devolverFlanco(companyId, clave, episodio: number, cambioEnAnterior: Date \| null, fechaAnterior: string \| null): Promise<boolean>` | Compensación tras un error de emisión (N-2): `updateMany({ where: { companyId, clave, activo: true, episodio }, data: { activo: false, episodio: episodio - 1, cambioEn: cambioEnAnterior, fecha: fechaAnterior } })`. Así la siguiente corrida vuelve a reclamar el mismo episodio con la misma clave, sin chocar con la ventana de 4 h. |
     | `reclamarRecordatorio(companyId, clave, hoy): Promise<boolean>` | `updateMany({ where: { companyId, clave, activo: true, OR: [{ fecha: null }, { fecha: { not: hoy } }] }, data: { fecha: hoy } })`; `count === 1` |
@@ -187,7 +187,7 @@ Las dos escriben en `DotNovedad`, deduplicada por `(companyId, dedupeKey)`. Los 
     | `purgarNovedades(now): Promise<number>` | por lotes de `PURGA_LOTE`: ids de `DotNovedad.creadoEn < now - RETENCION_MS` → `deleteMany({ id: { in } })` (las entregas caen en cascada) y lo mismo con `DotDetectorEstado.actualizadoEn` |
 
     `NovedadNueva = { companyId; tipo: TipoNovedad; branchId: number | null; datos: Record<string, number | boolean | null | number[] | Array<Record<string, number>>>; dedupeKey; urgente; agrupada; creadoEn; visibleDesde; venceEn: Date | null }`.
-  - Settings, añadidos a la sección `asistente-ia` (`group: 'seguridad'`, `type: 'integer'`):
+  - Settings, añadidos a la sección `asistente-ia` (`group: 'seguridad'`, `type: 'integer'`). **Visibilidad con el flag apagado:** en `5ea41b7` la sección se ve siempre (M5 de la revisión final de Fase 2), y la ola de arreglos en paralelo la oculta. Antes de empezar, el implementador mira `git log 5ea41b7.. -- server/src/constants/settings-registry.ts client/src/pages/settings/SettingsPage.tsx`. Si el arreglo oculta la **sección**, las 11 claves quedan ocultas sin hacer nada. Si marca **cada clave**, se pone la misma marca en las 11 y se añade una prueba. Si aún no ha llegado, no se inventa un mecanismo propio y se anota en el informe de la tarea:
 
     | Clave | Default | min–max | branchable | Etiqueta / descripción |
     |---|---|---|---|---|
@@ -219,6 +219,7 @@ Las dos escriben en `DotNovedad`, deduplicada por `(companyId, dedupeKey)`. Los 
 - `registrarEntregas no pisa una CONFIRMADA concurrente`: se confirma y luego se registra la entrega que llega al tope; la fila queda `CONFIRMADA` (N-7).
 - `devolverFlanco restaura episodio, cambioEn y fecha previos; un reclamarFlanco posterior con la ventana de 4 h vuelve a dar el mismo episodio` (N-2).
 - `devolverFlanco con otro episodio → false y sin cambios`.
+- `activarSinEpisodio no activa un estado con cambioEn anterior a cambioDesde` (carrera de réplicas con `devolverFlanco`).
 - `fijarRelojNovedades: dbNow devuelve el reloj fijado y null restaura la BD`.
 - `pendientesDeUsuario de A nunca devuelve filas de B`.
 - `reclamarFlanco concurrente (Promise.all de 2) → exactamente un episodio`.
@@ -260,7 +261,7 @@ export const CATALOGO: Record<TipoNovedad, DefTipo>;
 export function enSilencio(now: Date, tz: string, inicio: number, fin: number): boolean;
 export function finDelSilencio(now: Date, tz: string, inicio: number, fin: number): Date;
 // emit.ts (solo se carga con el flag encendido)
-export async function emitirNovedad(e: { companyId: number; tipo: TipoNovedad; branchId: number | null; datos: NovedadNueva['datos']; dedupeKey: string }, deps?: { now?: () => Promise<Date> }): Promise<'creada' | 'duplicada' | 'omitida' | 'error'>;
+export async function emitirNovedad(e: { companyId: number; tipo: TipoNovedad; branchId: number | null; datos: NovedadNueva['datos']; dedupeKey: string }): Promise<'creada' | 'duplicada' | 'omitida' | 'error'>;
 export async function emitirSolicitudRh(companyId: number, tipo: 'HORAS_EXTRA' | 'PERMISO', id: number): Promise<void>;
 export async function emitirCajaDescuadrada(companyId: number, turnoId: number, d: { diferencia: number; tolerancia: number; forzado: boolean }): Promise<void>;
 export async function emitirClienteInconforme(companyId: number, encuestaId: number, branchId: number, nps: number): Promise<void>;
@@ -291,7 +292,7 @@ export const claveEncuesta: (id: number) => string;                             
 | `ocupacion_alta` | "Ocupación alta" | no | descartar | ocupacion | `ocupacion` |
 
 **Reglas de `emitirNovedad`.** Nunca lanza.
-1. `now = await dbNow()` (o `deps.now`).
+1. `now = await dbNow()`. En pruebas manda `fijarRelojNovedades`; no hay `deps.now`.
 2. Sin `findActiveGrantOfCompany(companyId)` utilizable → `'omitida'`.
 3. Lee `tz`, `inicio`, `fin`, `max = dot_alerts_max_per_type` y la vigencia (`dot_alert_expiry_hours` o `dot_occupancy_alert_expiry_minutes`).
 4. Visibilidad:
@@ -454,8 +455,8 @@ Integración (A y B con conexión):
 ```ts
 export interface Detector { nombre: string; cadaMs: number; correr(companyId: number, now: Date): Promise<number> }
 export const DETECTORES: Detector[];
-export async function correrDetectores(deps?: { now?: () => Promise<Date>; detectores?: Detector[]; ultimaCorrida?: Map<string, number> }): Promise<Record<string, number>>;
-export function startDotDetectors(h: DotConnectorHandle, deps?: { now?: () => Promise<Date> }): () => void;
+export async function correrDetectores(deps?: { detectores?: Detector[]; ultimaCorrida?: Map<string, number> }): Promise<Record<string, number>>; // now = dbNow()
+export function startDotDetectors(h: DotConnectorHandle): () => void; // las pruebas usan timers falsos (sin falsear setImmediate) y fijarRelojNovedades
 ```
 
 Reglas:
@@ -469,7 +470,7 @@ Reglas:
   2. `hoy = zonedDateKey(now, tz)`; `asegurarEstado(companyId, bajos.map(clave))`.
   3. Por cada bajo, `reclamarFlanco(companyId, clave, now, { cambioAntesDe: now - STOCK_EPISODIO_MIN_MS, fecha: hoy })`:
      - con resultado → es nuevo; se guarda `{ episodio, cambioEnAnterior, fechaAnterior }` para el paso 7; `fecha: hoy` evita que el mismo producto se recuerde ese día;
-     - si da `null` y el estado sigue inactivo (por la ventana de 4 h) → `activarSinEpisodio` sin avisar.
+     - si da `null` y el estado sigue inactivo **con `cambioEn ≥ now - STOCK_EPISODIO_MIN_MS`** (es decir, el `null` vino de la ventana de 4 h) → `activarSinEpisodio` sin avisar, con esa misma condición dentro del `updateMany`. Si el estado está inactivo por un `devolverFlanco` de otra réplica (`cambioEn` restaurado y viejo), no se activa: la siguiente corrida lo reclama y avisa.
   4. **Recordatorio diario único** (refutador de eventos I2a). Solo fuera del silencio, por cada bajo que no fue nuevo en esta corrida, `reclamarRecordatorio(companyId, clave, hoy)`. Los productos que lo ganan se juntan en una novedad aparte, que no se mezcla con los nuevos.
   5. **Histéresis de salida** (I2b). Para los estados activos (`listarEstados(companyId, 'stock:')`) que ya no están bajo mínimo, se consulta la existencia total (un agregado de `stock` por esos productos) y se llama `soltarFlanco` solo si `existencia > minimo + max(1, minimo * STOCK_HISTERESIS_PCT / 100)`.
   6. Emisión, una novedad `stock_critico` por grupo (nuevos y recordatorio). `datos: { productos: [{ productoId, existencia, minimo }] (≤ STOCK_MAX_ITEMS), total, recordatorio: boolean }`, `branchId: null`. Claves:
@@ -575,7 +576,7 @@ Reglas:
 - Modify:
   - `server/src/dot-connector/tools/registry.ts`: exportar `deniedBy` como `gateDenegado`, sin cambiar su lógica.
   - `server/src/dot-connector/index.ts` (`createDotConnector`, :52): hoy pasa `tools: deps.tools ?? READ_TOOLS` a `buildMcpRouter`. Pasa a `tools: deps.tools ?? [...READ_TOOLS, ...crearToolsNovedades(cfg)]`. `decisionTools: deps.decisionTools ?? DECISION_TOOLS` no cambia. Las dos tools nuevas son `ReadToolDef`: las registra `registerReadTools` solo con el scope de lectura, con `readOnlyHint: true` (ruling OQ1) y auditoría `DOT_TOOL_READ`. No se tocan `registerDecisionTools`, `familyScopes` ni `emptyFallback`: con `READ_SCOPE` la lista nunca queda vacía, y sin él siguen fuera, igual que las 8 de lectura.
-  - `server/src/dot-connector/instructions.ts`: añadir al final la frase exacta ` Para avisos usa novedades y, tras avisar al dueño, confirmar_novedades.` (71 caracteres). El texto real de Fase 2 tiene 417, así que el total queda en 488 ≤ 512. Si la ola de arreglos lo alarga y no cabe, se acorta esta frase, nunca la de Fase 2.
+  - `server/src/dot-connector/instructions.ts`: añadir al final la frase exacta ` Para avisos usa novedades y, tras avisar al dueño, confirmar_novedades.` (72 caracteres con el espacio inicial, medido). El texto real de Fase 2 tiene 417, así que el total queda en 489 ≤ 512. Si la ola de arreglos lo alarga y no cabe, se acorta esta frase, nunca la de Fase 2.
   - Conteos de tools (verificado en `5ea41b7`): `registry.test.ts:349`, `mcp-router.test.ts:176,271` y `decisiones-e2e:223,229` ya usan `arrayContaining`. Solo `oauth-e2e.integration.test.ts:329` (`toEqual(TOOL_NAMES)` sobre `tools/list`) pasa a `expect.arrayContaining(TOOL_NAMES)` y suma un `toContain('novedades')`. `tools-salida.test.ts:39` compara `READ_TOOLS` con las 8 de lectura y sigue igual, porque las tools nuevas no entran en `READ_TOOLS`.
   - `tools-salida.test.ts` y `tools-permisos.test.ts`: casos para las dos tools nuevas.
 - Test: `server/src/tests/unit/dot-connector/novedades-tool.test.ts`, `server/src/tests/integration/dot-connector/novedades-aislamiento.integration.test.ts`
@@ -669,7 +670,8 @@ export async function estadoActual(t: ToolCtx, tiposVisibles: Set<TipoNovedad>, 
 **Files:**
 - Modify: `server/src/dot-connector/maintenance.ts`:
   - `runDotMaintenance` añade `novedadesPurgadas` a la forma de Fase 2 (`{ purgados, clientesBorrados, vencidas, canceladas, reconciliadas, propuestasPurgadas, novedadesPurgadas }`).
-  - `logDotAlerts(since, until)` registra `logDot('dot_alerta', { tipo: 'CANAL_CAIDO', companyId })` una vez por transición, con `reclamarFlanco` y `soltarFlanco` sobre la clave `canal_caido`. Solo le importa si el resultado es distinto de `null`. Usa `dbNow()` solo para comparar `leidoEn`. El `now` de `runDotMaintenance` sigue siendo el de Fase 2 (`clock()`), y suma lo registrado a su valor de retorno.
+  - `logDotAlerts(since, until)` registra `logDot('dot_alerta', { tipo: 'CANAL_CAIDO', companyId })` una vez por transición, con `reclamarFlanco` y `soltarFlanco` sobre la clave `canal_caido`. Solo le importa si el resultado es distinto de `null`. Usa `until` como `now`, sin `dbNow`, igual que el resto del mantenimiento de Fase 2 (`clock()`). Primero llama `empresasConConexion(until)` y vuelve si está vacío; suma lo registrado a su valor de retorno.
+  - Pruebas existentes (verificado): `maintenance.integration.test.ts:184-197` filtra las alertas por `familyId`/`RUN`, así que `CANAL_CAIDO` (que solo lleva `companyId`) no la rompe. `maintenance.test.ts` (unitaria) simula Prisma con `jest.spyOn` y no cubre las tablas nuevas: `mockPrisma()` suma spies para las consultas de `purgarNovedades` (`dotNovedad.findMany`/`deleteMany`) y deja `oAuthGrant.findMany` en `[]`, que ya corta `CANAL_CAIDO` antes de tocar `DotNovedadesLector`. Si no, la unitaria iría a la BD real.
 - Modify: `server/src/dot-connector/web-routes.ts`. `TipoAviso` (:34) suma `'CANAL_CAIDO'`. `/status` añade `conexion.ultimaRevisionNovedades` (`ultimaLecturaDeUsuario(activa.userId)`) y el aviso. Se hace con un `avisos.push` entre el bloque de `CONEXION_VENCIDA` (:174-181) y el de `INTENTOS_RECHAZADOS` (:182).
 - Modify: `client/src/services/dotConnector.ts` (`DotTipoAviso` + `'CANAL_CAIDO'`, `ultimaRevisionNovedades: string | null`), `client/src/pages/settings/AsistenteIA.tsx` (fila "Última revisión de novedades" y enlace "Configurar avisos" a `/settings`)
 - Test: casos nuevos en `server/src/tests/unit/dot-connector/web-routes.test.ts`, `server/src/tests/integration/dot-connector/maintenance.integration.test.ts` y `client/src/pages/settings/AsistenteIA.test.tsx`
@@ -682,7 +684,7 @@ Regla del aviso (ADMIN/SUPERADMIN). Sale si se cumplen las tres condiciones:
 - `now - activa.createdAt > CANAL_CAIDO_MS`;
 - la última lectura del usuario de esa conexión es `null` o tiene más de `CANAL_CAIDO_MS`.
 
-`now` es el del router (`buildDotWebRouter(handle, { now })`, como el resto de `/status`), no `dbNow`: la prueba unitaria fija `NOW` y simula `ultimaLecturaDeUsuario` con el mismo `DbState` que ya usa `web-routes.test.ts`. `en` = esa lectura o `activa.createdAt`. Orden real (verificado en `web-routes.ts`): `REVOCADO_POR_SEGURIDAD`, `CONEXION_VENCIDA`, `CANAL_CAIDO`, `INTENTOS_RECHAZADOS`, `CONECTADO`. El banner muestra `avisos[0]`.
+`now` es el del router (`buildDotWebRouter(handle, { now })`, como el resto de `/status`), no `dbNow`. **Conflicto con las pruebas existentes** (verificado): `mockDb()` de `web-routes.test.ts` usa por defecto `grant()` con `createdAt: ago(3 * DAY)` y no simula `DotNovedadesLector`. Con la regla nueva, cada caso con conexión activa daría `CANAL_CAIDO` (y la consulta iría a la BD real). Por eso `DbState` gana `lectura?: Date | null`, con valor por defecto `ago(HOUR)` (lectura reciente) y un spy sobre `prisma.dotNovedadesLector.findUnique`. Así las aserciones exactas existentes (`toEqual([])`, `['CONEXION_VENCIDA','CONECTADO']`, `['CONECTADO']`) no cambian, y los casos nuevos pasan `lectura: null` o `ago(25 * HOUR)`. `en` = esa lectura o `activa.createdAt`. Orden real (verificado en `web-routes.ts`): `REVOCADO_POR_SEGURIDAD`, `CONEXION_VENCIDA`, `CANAL_CAIDO`, `INTENTOS_RECHAZADOS`, `CONECTADO`. El banner muestra `avisos[0]`.
 
 - [ ] **Step 1: Escribir las pruebas que fallan**
 - `web-routes.test.ts`:
