@@ -1,5 +1,6 @@
 import type { Prisma } from '@prisma/client';
 import { AuditLogService } from '../services/audit-log.service';
+import { cancelOpenProposalsOfFamilies } from './proposals/cancel';
 
 export type DotRevocationDetalle = 'CAMBIO_CONTRASENA' | 'USUARIO_DESACTIVADO' | 'CAMBIO_ROL';
 
@@ -32,7 +33,9 @@ const PRECHECK_SLACK_MS = 5 * 60_000;
  * consentimiento las bloquea antes de necesitar `Company`) → `Company ... FOR
  * UPDATE`, igual que `exchangeCodeAtomically`, así que espera a un canje en
  * curso de la empresa en vez de cruzar bloqueos con él → códigos → filas de
- * familia (`OAuthGrant ... FOR UPDATE`) → fila `User` del llamador. Puede llamarse a mitad de una transacción
+ * familia (`OAuthGrant ... FOR UPDATE`) → propuestas abiertas de esas familias
+ * (`DotDecisionProposal`, canceladas con `CONEXION_REVOCADA` en la misma
+ * transacción) → auditoría → fila `User` del llamador. Puede llamarse a mitad de una transacción
  * (hr.service la llama tras actualizar el empleado), pero siempre antes de
  * actualizar la fila `User` o de escribir auditoría.
  */
@@ -73,6 +76,7 @@ export async function revokeDotGrantsForUser(
         where: { userId, revokedAt: null },
         data: { revokedAt: now, revokedReason: 'SEGURIDAD' },
     });
+    await cancelOpenProposalsOfFamilies(active.map(g => g.familyId), 'CONEXION_REVOCADA', now, db);
     for (const g of active) {
         await AuditLogService.log({
             companyId: g.companyId,

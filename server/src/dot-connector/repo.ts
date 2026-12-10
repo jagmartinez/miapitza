@@ -15,6 +15,7 @@ import {
     type OAuthTokenType,
 } from '@prisma/client';
 import prisma from '../utils/prisma';
+import { cancelOpenProposalsOfFamilies } from './proposals/cancel';
 import {
     AUTH_REQUEST_TTL_MS,
     CODE_TTL_MS,
@@ -355,9 +356,12 @@ export async function exchangeCodeAtomically(
             where: { companyId: code.companyId, revokedAt: null, familyExpiresAt: { lte: now } },
             select: { familyId: true },
         });
-        const expiredFamilyIds = expired.map(e => e.familyId);
-        // Por `revokeGrant`, como el resto de vencimientos: Task 3 cancela ahí las propuestas.
-        for (const familyId of expiredFamilyIds) await revokeGrant(familyId, 'VENCIDA', now, tx);
+        // Por `revokeGrant` (reutiliza `tx`, que ya tiene `Company` bloqueado): cancela sus propuestas
+        // con CONEXION_VENCIDA. Solo cuenta la familia que esta llamada revocó (evita un doble DOT_REVOKED).
+        const expiredFamilyIds: string[] = [];
+        for (const { familyId } of expired) {
+            if (await revokeGrant(familyId, 'VENCIDA', now, tx)) expiredFamilyIds.push(familyId);
+        }
         const others = await tx.oAuthGrant.findMany({
             where: { companyId: code.companyId, revokedAt: null, familyId: { not: code.familyId } },
             select: { familyId: true },
@@ -390,6 +394,7 @@ export async function exchangeCodeAtomically(
                 where: { familyId: { in: revokedFamilyIds }, revokedAt: null },
                 data: { revokedAt: now, revokedReason: 'REEMPLAZADA' },
             });
+            await cancelOpenProposalsOfFamilies(revokedFamilyIds, 'CONEXION_REVOCADA', now, tx);
         }
         return { status: 'ok', revokedFamilyIds, expiredFamilyIds };
     });
@@ -448,18 +453,31 @@ export function listGrantsRevokedBetween(
     });
 }
 
-/** Revoca la familia si sigue activa. `true` solo si esta llamada la revocó. */
+/**
+ * Revoca la familia si sigue activa y, en la misma transacción, cancela sus
+ * propuestas `PENDING_CONFIRMATION` (`CONEXION_VENCIDA` si la razón es
+ * `VENCIDA`, `CONEXION_REVOCADA` en otro caso). `true` solo si esta llamada la
+ * revocó. Orden de candados: `Company` → familia → propuestas. Dentro de una
+ * transacción del llamador (que ya tiene `Company`) reutiliza ese `tx`.
+ */
 export async function revokeGrant(
     familyId: string,
     reason: DotRevocationReason,
     now: Date,
     db: Db = prisma,
 ): Promise<boolean> {
-    const result = await db.oAuthGrant.updateMany({
-        where: { familyId, revokedAt: null },
-        data: { revokedAt: now, revokedReason: reason },
+    const located = await db.oAuthGrant.findUnique({ where: { familyId }, select: { companyId: true } });
+    if (!located) return false;
+    return inTransaction(db, async tx => {
+        await tx.$queryRaw`SELECT id FROM \`Company\` WHERE id = ${located.companyId} FOR UPDATE`;
+        const result = await tx.oAuthGrant.updateMany({
+            where: { familyId, revokedAt: null },
+            data: { revokedAt: now, revokedReason: reason },
+        });
+        if (result.count !== 1) return false;
+        await cancelOpenProposalsOfFamilies([familyId], reason === 'VENCIDA' ? 'CONEXION_VENCIDA' : 'CONEXION_REVOCADA', now, tx);
+        return true;
     });
-    return result.count === 1;
 }
 
 /**
@@ -492,6 +510,7 @@ export async function revokeGrantsOfCompany(
             where: { companyId, familyId: { in: familyIds }, revokedAt: null },
             data: { revokedAt: now, revokedReason: reason },
         });
+        await cancelOpenProposalsOfFamilies(familyIds, 'CONEXION_REVOCADA', now, tx);
         return familyIds;
     });
 }
