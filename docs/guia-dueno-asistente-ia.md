@@ -74,7 +74,7 @@ Crea tareas programadas en ChatGPT (dot) con instrucciones como estas:
 
 Notas:
 - Leer `novedades` **no** marca los avisos como vistos: se repiten hasta que se llama `confirmar_novedades`. Por eso la instrucción pide confirmar solo **después de avisarte**.
-- Ajusta la vigencia del aviso de ocupación a **al menos el doble** de la frecuencia que uses (sección 6). Con revisión cada 15 minutos, un aviso normal se sigue repitiendo unos 45 minutos y uno urgente unas 3 horas (o menos si agota sus repeticiones).
+- Ajusta la **vigencia del aviso de ocupación** y la **vigencia de un aviso** a **al menos el doble** de la frecuencia que uses (sección 6); si no, un aviso puede vencer antes de la siguiente revisión y perderse sin que lo veas. Con revisión cada 15 minutos, un aviso normal se sigue repitiendo unos 30 minutos (3 entregas) y uno urgente unas 2 h 45 min (12 entregas), o menos si vence antes.
 - Herramientas disponibles: `resumen_ventas`, `ocupacion`, `estado_cajas`, `alertas_inventario`, `alertas_negocio`, `resumen_nps`, `listar_pendientes`, `ver_solicitud`, `novedades`, `confirmar_novedades`, y (si marcaste la casilla) `proponer_decision_horas_extra`, `proponer_decision_permiso` y `estado_propuesta`.
 
 ## 6. Ajustes en Configuración → Asistente IA
@@ -91,8 +91,8 @@ Cada ajuste tiene su valor inicial entre paréntesis.
 - **Inicio del silencio** (23) y **Fin del silencio** (7), hora local de la empresa. Los avisos no urgentes esperan y salen al terminar el silencio; los urgentes salen siempre. Si inicio y fin son iguales, no hay silencio.
 
 **Avisos**
-- **Avisos por tipo** (3): máximo de avisos detallados por tipo y sucursal; los demás se resumen.
-- **Vigencia de un aviso** (24 h): cuánto se sigue repitiendo un aviso sin confirmar.
+- **Avisos por tipo** (3): máximo de avisos detallados por tipo y sucursal en una hora (los siguientes se guardan ya resumidos); además, cada revisión detalla como máximo ese número por tipo, sin distinguir sucursal y también para los urgentes, y el resto llega como cantidad más ids.
+- **Vigencia de un aviso** (24 h): cuánto se sigue repitiendo un aviso sin confirmar; al menos el doble de la frecuencia de revisión.
 - **Vigencia del aviso de ocupación** (120 min): al menos el doble de la frecuencia de revisión.
 - **Calificación de cliente inconforme** (6): una encuesta con NPS igual o menor genera aviso.
 - **Caída de NPS que avisa** (15 puntos; 0 = apagado) y **Respuestas mínimas para comparar NPS** (10).
@@ -108,9 +108,11 @@ En **Configuración → Asistente IA** pulsa **Revocar**. ChatGPT deja de poder 
 
 - El asistente (el modelo de ChatGPT) **podría confirmar los avisos sin habértelos dicho**. MiaPitza no puede impedirlo; la instrucción lo pide, pero no es garantía.
 - **Una sola conexión activa por empresa.** Conectar otra reemplaza a la anterior.
-- **Lecturas en el chat:** no marcan avisos como vistos y no gastan sus repeticiones (se cuenta una entrega como máximo cada 10 minutos), pero **sí cuentan como «revisión»**: pueden consumir el «estado actual» y evitan que se dispare el aviso de «no ha revisado novedades en 24 horas», aunque la tarea programada esté caída.
+- **Lecturas en el chat:** no marcan avisos como vistos, pero **sí gastan repeticiones**: cada lectura separada más de 10 minutos de la anterior, sea del chat o de la tarea programada, cuenta como una entrega. Un aviso normal que preguntas dos veces en el chat ya lleva 2 de sus 3 entregas. Además **cuentan como «revisión»**: pueden consumir el «estado actual» y evitan que se dispare el aviso de «no ha revisado novedades en 24 horas», aunque la tarea programada esté caída.
 - Un aviso sin confirmar **deja de repetirse** tras 12 entregas si es urgente, o 3 si no, aunque no haya vencido.
 - Si el servidor se detiene justo al detectar stock u ocupación, o entre reclamar y enviar un aviso de stock, ese aviso puede no salir hasta el siguiente episodio o el recordatorio del día siguiente.
+- **Solo hay avisos mientras la empresa tiene una conexión activa:** lo que ocurre antes de conectar (o con la conexión revocada o vencida) no genera avisos.
+- **Stock:** cada revisión mira hasta 500 productos bajo mínimo y cada aviso detalla como máximo 20 (el total sí se informa).
 - Un código de verificación sirve una vez; el de inicio de sesión no sirve para confirmar.
 - **Sin comprobar todavía con ChatGPT real** (se verifica en la prueba de encendido): que la tarea programada pueda llamar `novedades`; que la notificación llegue al celular solo cuando hay contenido; que `confirmar_novedades` no pida aprobación dentro de la tarea programada; que el modelo confirme después de avisar y no antes; la frecuencia mínima real de las tareas; y que el enlace de propuestas se abra bien desde el celular.
 
