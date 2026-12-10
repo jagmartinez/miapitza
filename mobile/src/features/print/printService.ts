@@ -4,6 +4,9 @@ import type { EscPosConfig } from '@web/printing/escpos';
 import { testPage } from '@web/printing/escpos/templates';
 import type { DevicePrinterConfig } from '../../core/session';
 
+/** Native tries three connection strategies (6 s each) inside 22 s; the queue waits a bit longer. */
+const BLUETOOTH_SEND_TIMEOUT_MS = 25_000;
+
 export interface PrintService {
     config(): Promise<DevicePrinterConfig | null>;
     printBytes(build: (cfg: EscPosConfig) => Uint8Array): Promise<void>;
@@ -17,7 +20,7 @@ export function createPrintService(deps: {
     transport: PrinterTransport;
     ready?: () => Promise<void>;
 }): PrintService {
-    const queue = createPrintQueue(deps.transport);
+    const queue = createPrintQueue(deps.transport, { timeoutMs: BLUETOOTH_SEND_TIMEOUT_MS });
     const config = () => deps.store.printerConfig();
     async function printBytes(build: (cfg: EscPosConfig) => Uint8Array) {
         const cfg = await config();

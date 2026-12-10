@@ -39,7 +39,11 @@ import java.util.concurrent.atomic.AtomicReference;
 public class BluetoothPrinterPlugin extends Plugin {
     private static final UUID SPP = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB");
     private static final int CHUNK = 512;
-    private static final long TIMEOUT_MS = 10000;
+    /** Whole send (three connection strategies + write); below the JS queue cap (25 s). */
+    private static final long TIMEOUT_MS = 22000;
+    /** One connection strategy: a hung connect() is closed so the next strategy gets its turn. */
+    private static final long ATTEMPT_MS = 6000;
+    private static final String[] STRATEGY = { "inseguro", "seguro", "canal 1" };
     private static final ExecutorService SEND_QUEUE = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "bt-printer-send");
         t.setDaemon(true);
@@ -118,33 +122,50 @@ public class BluetoothPrinterPlugin extends Plugin {
     }
 
     /**
-     * Cheap SPP printers often refuse the secure (authenticated) RFCOMM socket Android uses by
-     * default. Try secure, then insecure, then the raw RFCOMM channel 1; stop if the watchdog fired.
+     * Cheap SPP printers often refuse or hang on the secure (authenticated) RFCOMM socket. Try
+     * insecure, then secure, then the raw RFCOMM channel 1, each with its own time limit; stop if
+     * the overall watchdog fired. The error names every strategy and why it failed.
      */
     private static BluetoothSocket connectWithFallback(
         BluetoothDevice device, AtomicReference<BluetoothSocket> socketRef, AtomicBoolean settled
     ) throws Exception {
-        Exception last = null;
-        for (int attempt = 0; attempt < 3; attempt++) {
+        StringBuilder why = new StringBuilder();
+        for (int attempt = 0; attempt < STRATEGY.length; attempt++) {
             if (settled.get()) break;
             BluetoothSocket s = null;
+            ScheduledFuture<?> limit = null;
+            final AtomicBoolean timedOut = new AtomicBoolean(false);
             try {
                 if (attempt == 0) {
-                    s = device.createRfcommSocketToServiceRecord(SPP);
-                } else if (attempt == 1) {
                     s = device.createInsecureRfcommSocketToServiceRecord(SPP);
+                } else if (attempt == 1) {
+                    s = device.createRfcommSocketToServiceRecord(SPP);
                 } else {
                     s = (BluetoothSocket) device.getClass()
                         .getMethod("createRfcommSocket", int.class)
                         .invoke(device, 1);
                 }
                 socketRef.set(s);
+                final BluetoothSocket current = s;
+                limit = WATCHDOG.schedule(() -> {
+                    timedOut.set(true);
+                    try {
+                        current.close();
+                    } catch (Exception ignored) {
+                    }
+                }, ATTEMPT_MS, TimeUnit.MILLISECONDS);
                 s.connect();
+                limit.cancel(false);
+                if (timedOut.get()) throw new IOException("tiempo agotado");
                 return s;
             } catch (SecurityException e) {
                 throw e;
             } catch (Exception e) {
-                last = e;
+                if (limit != null) limit.cancel(false);
+                Throwable root = e.getCause() != null && e instanceof java.lang.reflect.InvocationTargetException ? e.getCause() : e;
+                String reason = timedOut.get() ? "tiempo agotado" : (root.getMessage() == null ? root.getClass().getSimpleName() : root.getMessage());
+                if (why.length() > 0) why.append("; ");
+                why.append(STRATEGY[attempt]).append(": ").append(reason);
                 if (s != null) {
                     try {
                         s.close();
@@ -153,7 +174,7 @@ public class BluetoothPrinterPlugin extends Plugin {
                 }
             }
         }
-        throw last != null ? last : new IOException("Sin conexion");
+        throw new IOException(why.length() > 0 ? why.toString() : "sin conexion");
     }
 
     @PluginMethod
@@ -217,7 +238,7 @@ public class BluetoothPrinterPlugin extends Plugin {
                         } catch (Exception ignored) {
                         }
                     }
-                    call.reject("Impresora apagada o fuera de alcance", "IO");
+                    call.reject("La impresora no respondio a tiempo (revisa que este encendida y sin otro equipo conectado)", "IO");
                 }
             }, TIMEOUT_MS, TimeUnit.MILLISECONDS);
 
@@ -243,7 +264,7 @@ public class BluetoothPrinterPlugin extends Plugin {
                 Thread.currentThread().interrupt();
             } catch (Exception e) {
                 if (settled.compareAndSet(false, true)) {
-                    String detail = e.getClass().getSimpleName() + (e.getMessage() == null ? "" : ": " + e.getMessage());
+                    String detail = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
                     call.reject("No se pudo conectar con la impresora (" + detail + ")", "IO");
                 }
             } finally {
