@@ -124,27 +124,46 @@
 .rail {
     display: flex;
     flex-direction: column;
-    gap: 2px;
-    padding: 8px 8px;
+    gap: 6px;
+    padding: 8px;
+    min-height: 0;
     overflow-y: auto;
     border-right: var(--hair) solid var(--line);
 }
 
+/* Every category the same: full rail width, left-aligned flex content (never centred), at least 52px tall. */
 .rail-btn {
-    min-height: 48px;
-    padding: 0 10px;
-    line-height: 1.2;
+    flex: none;
+    width: 100%;
+    min-height: 52px;
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    padding: 4px 10px;
     font-size: 14px;
+    line-height: 1.25;
     text-align: left;
     color: var(--muted);
-    background: transparent;
-    border: 0;
+    background: var(--surface);
+    border: var(--hair) solid var(--line);
     border-radius: var(--radius-m);
+}
+
+/* At most two even lines; a longer name ends in an ellipsis instead of being cut mid-glyph. */
+.rail-label {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    text-wrap: balance;
 }
 
 .rail-btn[aria-pressed='true'] {
     color: var(--text);
     background: var(--surface-2);
+    border-color: var(--line-strong);
     font-weight: 500;
 }
 
