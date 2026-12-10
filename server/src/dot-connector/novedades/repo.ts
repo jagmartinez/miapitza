@@ -75,6 +75,19 @@ export async function insertNovedad(row: NovedadNueva, db: Db = prisma): Promise
     }
 }
 
+/** Subconjunto de `claves` que ya tiene novedad en la empresa (por lotes). */
+export async function clavesExistentes(companyId: number, claves: string[], db: Db = prisma): Promise<Set<string>> {
+    const existentes = new Set<string>();
+    for (let i = 0; i < claves.length; i += 1000) {
+        const filas = await db.dotNovedad.findMany({
+            where: { companyId, dedupeKey: { in: claves.slice(i, i + 1000) } },
+            select: { dedupeKey: true },
+        });
+        for (const f of filas) existentes.add(f.dedupeKey);
+    }
+    return existentes;
+}
+
 export function contarRecientes(
     companyId: number,
     tipo: TipoNovedad,

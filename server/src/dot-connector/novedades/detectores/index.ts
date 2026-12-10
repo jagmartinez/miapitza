@@ -3,6 +3,10 @@ import { logDot } from '../../log';
 import { CADENCIA_TOLERANCIA_MS, DETECTOR_PRIMERA_MS, DETECTOR_TICK_MS } from '../constantes';
 import { dbNow, empresasConConexion } from '../repo';
 import type { DotConnectorHandle } from '../../index';
+import { detectorBarrido } from './barrido';
+import { detectorCaja } from './caja';
+import { detectorNps } from './nps';
+import { detectorOcupacion } from './ocupacion';
 import { detectorStock } from './stock';
 
 /**
@@ -17,7 +21,7 @@ export interface Detector {
     correr(companyId: number, now: Date): Promise<number>;
 }
 
-export const DETECTORES: Detector[] = [detectorStock];
+export const DETECTORES: Detector[] = [detectorBarrido, detectorOcupacion, detectorStock, detectorCaja, detectorNps];
 
 const ultimaGlobal = new Map<string, number>();
 
