@@ -438,6 +438,7 @@ describe('DiscountAuthorizationService.verifySupervisor', () => {
         ['supervisor of another company', () => infra({ sup: supervisor({ companyId: 9 }) }), {}],
         ['inactive supervisor', () => infra({ sup: supervisor({ status: 'INACTIVE' }) }), {}],
         ['supervisor without a PIN', () => infra({ sup: supervisor({ pinHash: null }) }), {}],
+        ['supervisor still holding an admin-assigned temporary PIN', () => infra({ sup: supervisor({ pinMustChange: true }) }), {}],
         ['supervisor whose own limit is lower', () => infra({
             sup: supervisor({ role: { name: 'CAJERO', maxDiscountPercent: 20, permissions: [{ name: 'orders.discount.authorize' }] } }),
         }), {}],
@@ -647,7 +648,7 @@ describe('DiscountAuthorizationService.listSupervisors', () => {
             { id: 51, name: 'Mario', initials: 'M', color: null },
         ]);
         const where = (find.mock.calls[0][0] as { where: Record<string, unknown> }).where;
-        expect(where).toMatchObject({ companyId: 5, status: 'ACTIVE', pinHash: { not: null }, id: { not: 21 } });
+        expect(where).toMatchObject({ companyId: 5, status: 'ACTIVE', pinHash: { not: null }, pinMustChange: false, id: { not: 21 } });
         expect(JSON.stringify(find.mock.calls[0][0])).toContain('orders.discount.authorize');
         expect(JSON.stringify(list)).not.toMatch(/pin/i);
     });
