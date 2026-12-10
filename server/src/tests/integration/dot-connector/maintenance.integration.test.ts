@@ -197,6 +197,77 @@ describe('mantenimiento del conector dot (BD real)', () => {
         expect(logs.filter(l => l.includes(dentro) || l.includes(RUN))).toEqual([]);
     });
 
+    it('purga novedades de 31 días con sus entregas y sus estados, y conserva las de 29', async () => {
+        const s = await seedCompany('NOVEDADES');
+        const base = { companyId: s.companyId, tipo: 'cliente_inconforme', datos: { encuestaId: 1 }, urgente: false, visibleDesde: ago(40 * DAY) };
+        const vieja = await prisma.dotNovedad.create({ data: { ...base, dedupeKey: `nov-vieja-${RUN}`, creadoEn: ago(31 * DAY) } });
+        const reciente = await prisma.dotNovedad.create({ data: { ...base, dedupeKey: `nov-reciente-${RUN}`, creadoEn: ago(29 * DAY) } });
+        for (const novedadId of [vieja.id, reciente.id]) {
+            await prisma.dotNovedadEntrega.create({ data: { novedadId, userId: s.userId, companyId: s.companyId, entregas: 1, primeraEn: ago(DAY), ultimaEn: ago(DAY) } });
+        }
+        const estadoViejo = await prisma.dotDetectorEstado.create({ data: { companyId: s.companyId, clave: `stock:${RUN}:1`, actualizadoEn: ago(31 * DAY) } });
+        const estadoReciente = await prisma.dotDetectorEstado.create({ data: { companyId: s.companyId, clave: `stock:${RUN}:2`, actualizadoEn: ago(29 * DAY) } });
+
+        const r = await runDotMaintenance(NOW, cfg);
+
+        expect(r).toMatchObject({ novedadesPurgadas: expect.any(Number) });
+        expect(r.novedadesPurgadas).toBeGreaterThanOrEqual(2);
+        expect(await prisma.dotNovedad.findUnique({ where: { id: vieja.id } })).toBeNull();
+        expect(await prisma.dotNovedadEntrega.count({ where: { novedadId: vieja.id } })).toBe(0);
+        expect(await prisma.dotNovedad.findUnique({ where: { id: reciente.id } })).not.toBeNull();
+        expect(await prisma.dotNovedadEntrega.count({ where: { novedadId: reciente.id } })).toBe(1);
+        expect(await prisma.dotDetectorEstado.findUnique({ where: { id: estadoViejo.id } })).toBeNull();
+        expect(await prisma.dotDetectorEstado.findUnique({ where: { id: estadoReciente.id } })).not.toBeNull();
+    });
+
+    it('CANAL_CAIDO una vez por transición y se rearma tras una lectura', async () => {
+        const s = await seedCompany('CANAL');
+        const clientId = await client('canal', 'DCR', ago(DAY), ago(HOUR));
+        await grant(s, clientId);
+        const caidos = () => logs.filter(l => l.includes('"event":"dot_alerta"')).map(l => JSON.parse(l))
+            .filter(a => a.tipo === 'CANAL_CAIDO' && a.companyId === s.companyId);
+        const clave = () => prisma.dotDetectorEstado.findUnique({ where: { companyId_clave: { companyId: s.companyId, clave: 'canal_caido' } } });
+
+        // Conexión de 10 días y nadie ha leído: avisa una vez.
+        expect(await logDotAlerts(ago(15 * 60_000), NOW)).toBeGreaterThanOrEqual(1);
+        expect(caidos()).toEqual([expect.objectContaining({ tipo: 'CANAL_CAIDO', companyId: s.companyId })]);
+        expect((await clave())?.activo).toBe(true);
+
+        // Mientras siga caído, no repite.
+        await logDotAlerts(NOW, new Date(NOW.getTime() + 1));
+        await logDotAlerts(new Date(NOW.getTime() + 1), new Date(NOW.getTime() + 2));
+        expect(caidos()).toHaveLength(1);
+
+        // Una lectura reciente rearma el aviso (suelta el flanco) sin avisar.
+        await prisma.dotNovedadesLector.create({ data: { userId: s.userId, companyId: s.companyId, leidoEn: ago(HOUR) } });
+        await logDotAlerts(new Date(NOW.getTime() + 2), new Date(NOW.getTime() + 3));
+        expect(caidos()).toHaveLength(1);
+        expect((await clave())?.activo).toBe(false);
+
+        // 25 h después de esa lectura, otra transición: avisa de nuevo, una sola vez.
+        const luego = new Date(NOW.getTime() + 24 * HOUR + 60_000);
+        await logDotAlerts(NOW, luego);
+        await logDotAlerts(luego, new Date(luego.getTime() + 1));
+        expect(caidos()).toHaveLength(2);
+    });
+
+    it('CANAL_CAIDO no avisa con una conexión de menos de 24 h ni con una lectura reciente', async () => {
+        const reciente = await seedCompany('CANAL_NUEVA');
+        const c1 = await client('canalnueva', 'DCR', ago(DAY), ago(HOUR));
+        const familyId = await grant(reciente, c1);
+        await prisma.oAuthGrant.update({ where: { familyId }, data: { createdAt: ago(3 * HOUR) } });
+        const leida = await seedCompany('CANAL_LEIDA');
+        const c2 = await client('canalleida', 'DCR', ago(DAY), ago(HOUR));
+        await grant(leida, c2);
+        await prisma.dotNovedadesLector.create({ data: { userId: leida.userId, companyId: leida.companyId, leidoEn: ago(2 * HOUR) } });
+
+        await logDotAlerts(ago(15 * 60_000), NOW);
+
+        const mios = logs.filter(l => l.includes('"event":"dot_alerta"')).map(l => JSON.parse(l))
+            .filter(a => a.tipo === 'CANAL_CAIDO' && [reciente.companyId, leida.companyId].includes(a.companyId));
+        expect(mios).toEqual([]);
+    });
+
     it('startDotMaintenance corre en el arranque, no lanza ante errores y se detiene', async () => {
         const handle = { router: null as never, cfg, stop: () => undefined };
         const boom = jest.spyOn(prisma.oAuthAuthorizationRequest, 'deleteMany').mockRejectedValue(new Error('bd caída') as never);

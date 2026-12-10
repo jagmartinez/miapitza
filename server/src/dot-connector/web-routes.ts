@@ -20,6 +20,7 @@ export const MENSAJE_REVOCADO_SEGURIDAD =
 export const PERMISO_DECIDIR = 'Proponer decisiones de horas extra y permisos';
 export const MENSAJE_CONEXION_VENCIDA =
     'La conexión del asistente con permiso para proponer decisiones venció a los 30 días. Conéctala de nuevo si quieres seguir usándola.';
+export const MENSAJE_CANAL_CAIDO = 'El asistente IA no ha revisado novedades en 24 horas. Revisa en ChatGPT la tarea programada del dot.';
 export const MENSAJE_INTENTOS_RECHAZADOS = 'Hubo intentos de conexión rechazados; revisa Asistente IA.';
 const mensajeConectado = (fecha: string) => `Se conectó ChatGPT el ${fecha}. Si no fuiste tú, pulsa Revocar.`;
 
@@ -31,7 +32,7 @@ const VENTANA_RECHAZOS_MS = DIA_MS;
 const MAX_RECHAZOS = 20;
 
 // Sin `SIN_2FA`: el banner muestra `avisos[0]` sin filtrar; `conexion.requiere2fa` lo cubre.
-export type TipoAviso = 'REVOCADO_POR_SEGURIDAD' | 'CONEXION_VENCIDA' | 'INTENTOS_RECHAZADOS' | 'CONECTADO';
+export type TipoAviso = 'REVOCADO_POR_SEGURIDAD' | 'CONEXION_VENCIDA' | 'CANAL_CAIDO' | 'INTENTOS_RECHAZADOS' | 'CONECTADO';
 export interface AvisoDot {
     tipo: TipoAviso;
     mensaje: string;
@@ -114,6 +115,8 @@ export function buildDotWebRouter(h: DotConnectorHandle | null, deps: { now?: ()
     const { auditDotRevoked } = require('./audit') as typeof import('./audit');
     const { logDot } = require('./log') as typeof import('./log');
     const { DECIDE_SCOPE } = require('./constants') as typeof import('./constants');
+    const { ultimaLecturaDeUsuario } = require('./novedades/repo') as typeof import('./novedades/repo');
+    const { CANAL_CAIDO_MS } = require('./novedades/constantes') as typeof import('./novedades/constantes');
 
     const clock = deps.now ?? (() => new Date());
     const mcpUrl = h.cfg.resourceUrl;
@@ -143,11 +146,14 @@ export function buildDotWebRouter(h: DotConnectorHandle | null, deps: { now?: ()
         ]);
 
         let conexion: Record<string, unknown> | null = null;
+        let ultimaRevision: Date | null = null;
         if (activa) {
-            const [dueno, cliente] = await Promise.all([
+            const [dueno, cliente, lectura] = await Promise.all([
                 prisma.user.findFirst({ where: { id: activa.userId, companyId }, select: { id: true, name: true, twoFactorEnabled: true } }),
                 nombreCliente(activa.clientId),
+                ultimaLecturaDeUsuario(activa.userId),
             ]);
+            ultimaRevision = lectura;
             const decide = Array.isArray(activa.scopes) && activa.scopes.includes(DECIDE_SCOPE);
             conexion = {
                 conectadaEn: activa.createdAt,
@@ -155,6 +161,7 @@ export function buildDotWebRouter(h: DotConnectorHandle | null, deps: { now?: ()
                 permisos: decide ? [...PERMISOS_LECTURA, PERMISO_DECIDIR] : [...PERMISOS_LECTURA],
                 usuario: dueno ? { id: dueno.id, nombre: dueno.name } : null,
                 cliente,
+                ultimaRevisionNovedades: lectura,
                 venceEn: activa.familyExpiresAt ?? null,
                 // La decisión se concedió con 2FA; si el dueño lo desactivó, el asistente no puede usarla.
                 requiere2fa: decide && !dueno?.twoFactorEnabled,
@@ -178,6 +185,14 @@ export function buildDotWebRouter(h: DotConnectorHandle | null, deps: { now?: ()
             && !(await repo.hasGrantCreatedAfter(companyId, revAt))
         ) {
             avisos.push({ tipo: 'CONEXION_VENCIDA', mensaje: MENSAJE_CONEXION_VENCIDA, en: revAt });
+        }
+        // Sin lecturas en 24 h, con una conexión de más de 24 h; `now` es el del router, no el reloj de la BD.
+        if (
+            activa
+            && now.getTime() - activa.createdAt.getTime() > CANAL_CAIDO_MS
+            && (ultimaRevision === null || now.getTime() - ultimaRevision.getTime() > CANAL_CAIDO_MS)
+        ) {
+            avisos.push({ tipo: 'CANAL_CAIDO', mensaje: MENSAJE_CANAL_CAIDO, en: ultimaRevision ?? activa.createdAt });
         }
         if (ultimoRechazo) {
             avisos.push({ tipo: 'INTENTOS_RECHAZADOS', mensaje: MENSAJE_INTENTOS_RECHAZADOS, en: ultimoRechazo.createdAt });

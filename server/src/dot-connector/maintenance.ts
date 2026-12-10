@@ -3,11 +3,16 @@ import type { DotConfig } from './config';
 import { DCR_UNUSED_TTL_MS, MAINTENANCE_EVERY_MS } from './constants';
 import type { DotConnectorHandle } from './index';
 import { logDot } from './log';
+import { CANAL_CAIDO_MS } from './novedades/constantes';
+import {
+    asegurarEstado, empresasConConexion, purgarNovedades, reclamarFlanco, soltarFlanco, ultimaLecturaDeUsuario,
+} from './novedades/repo';
 import {
     cancelProposalsOfRevokedFamilies, expireDueProposals, purgeClosedProposals, reconcileStaleApplying,
 } from './proposals/maintenance';
 import {
-    deleteUnusedDcrClients, listExpiredGrants, listGrantsRevokedBetween, listRejectionsBetween, purgeExpired, revokeGrant,
+    deleteUnusedDcrClients, findActiveGrantOfCompany, listExpiredGrants, listGrantsRevokedBetween, listRejectionsBetween, purgeExpired,
+    revokeGrant,
 } from './repo';
 
 /**
@@ -41,12 +46,14 @@ export interface DotMaintenanceResult {
     canceladas: number;
     reconciliadas: number;
     propuestasPurgadas: number;
+    novedadesPurgadas: number;
 }
 
 /**
  * Purga solicitudes, códigos, pre-autorizaciones, tokens y rechazos vencidos, y DCR sin uso de más de 7 días;
  * y mantiene las propuestas: cancela las de familias revocadas o vencidas, vence las pendientes, reconcilia
- * las `APPLYING` atascadas y borra las cerradas hace más de 30 días.
+ * las `APPLYING` atascadas y borra las cerradas hace más de 30 días. Borra también las novedades (con sus
+ * entregas) y los estados de detector de más de 30 días.
  */
 export async function runDotMaintenance(now: Date, cfg: DotConfig): Promise<DotMaintenanceResult> {
     await revokeExpiredFamilies(now);
@@ -56,10 +63,41 @@ export async function runDotMaintenance(now: Date, cfg: DotConfig): Promise<DotM
     const vencidas = await expireDueProposals(now);
     const reconciliadas = await reconcileStaleApplying(now);
     const propuestasPurgadas = await purgeClosedProposals(now);
-    return { purgados, clientesBorrados, vencidas, canceladas, reconciliadas, propuestasPurgadas };
+    const novedadesPurgadas = await purgarNovedades(now);
+    return { purgados, clientesBorrados, vencidas, canceladas, reconciliadas, propuestasPurgadas, novedadesPurgadas };
 }
 
-/** Registra `dot_alerta` por cada familia revocada y cada rechazo en `(since, until]`. Devuelve cuántas. */
+const CLAVE_CANAL_CAIDO = 'canal_caido';
+
+/**
+ * Latido: una conexión de más de 24 h cuyo usuario no ha leído novedades en 24 h. Una línea `dot_alerta`
+ * por transición (compare-and-set sobre `canal_caido`); una lectura posterior rearma el aviso.
+ * Usa `now` del mantenimiento, no el reloj de la BD (igual que el resto del ciclo).
+ */
+async function logCanalCaido(now: Date): Promise<number> {
+    const empresas = await empresasConConexion(now);
+    if (empresas.length === 0) return 0;
+    let emitidas = 0;
+    for (const companyId of empresas) {
+        const activa = await findActiveGrantOfCompany(companyId, now);
+        if (!activa) continue;
+        const lectura = await ultimaLecturaDeUsuario(activa.userId);
+        const caido = now.getTime() - activa.createdAt.getTime() > CANAL_CAIDO_MS
+            && (lectura === null || now.getTime() - lectura.getTime() > CANAL_CAIDO_MS);
+        if (!caido) {
+            await soltarFlanco(companyId, CLAVE_CANAL_CAIDO, now);
+            continue;
+        }
+        await asegurarEstado(companyId, [CLAVE_CANAL_CAIDO]);
+        if ((await reclamarFlanco(companyId, CLAVE_CANAL_CAIDO, now)) !== null) {
+            logDot('dot_alerta', { tipo: 'CANAL_CAIDO', companyId });
+            emitidas += 1;
+        }
+    }
+    return emitidas;
+}
+
+/** Registra `dot_alerta` por cada familia revocada y cada rechazo en `(since, until]`, y el latido `CANAL_CAIDO`. Devuelve cuántas. */
 export async function logDotAlerts(since: Date, until: Date): Promise<number> {
     const [revocadas, rechazos] = await Promise.all([
         listGrantsRevokedBetween(since, until),
@@ -71,7 +109,7 @@ export async function logDotAlerts(since: Date, until: Date): Promise<number> {
     for (const r of rechazos) {
         logDot('dot_alerta', { tipo: 'RECHAZO', kind: r.kind, valor: r.value, en: r.createdAt });
     }
-    return revocadas.length + rechazos.length;
+    return revocadas.length + rechazos.length + (await logCanalCaido(until));
 }
 
 /**

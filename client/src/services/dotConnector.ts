@@ -1,7 +1,7 @@
 import api from './api';
 
 /** Avisos del banner, ya ordenados por prioridad en el servidor. */
-export type DotTipoAviso = 'REVOCADO_POR_SEGURIDAD' | 'CONEXION_VENCIDA' | 'INTENTOS_RECHAZADOS' | 'CONECTADO';
+export type DotTipoAviso = 'REVOCADO_POR_SEGURIDAD' | 'CONEXION_VENCIDA' | 'CANAL_CAIDO' | 'INTENTOS_RECHAZADOS' | 'CONECTADO';
 export interface DotAviso {
     tipo: DotTipoAviso;
     mensaje: string;
@@ -11,6 +11,8 @@ export interface DotAviso {
 export interface DotConexion {
     conectadaEn: string;
     ultimaActividad: string | null;
+    /** Última vez que el asistente leyó novedades; `null` si nunca. */
+    ultimaRevisionNovedades: string | null;
     permisos: string[];
     /** `null` si el usuario que conectó ya no existe en la empresa. */
     usuario: { id: number; nombre: string } | null;

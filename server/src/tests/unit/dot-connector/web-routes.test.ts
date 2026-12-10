@@ -21,7 +21,7 @@ jest.mock('../../../services/auth-context.service', () => ({ buildAuthContext: j
 
 const prisma = require('../../../utils/prisma').default as any;
 const authContext = require('../../../services/auth-context.service') as { buildAuthContext: jest.Mock };
-const { buildDotWebRouter, MENSAJE_REVOCADO_SEGURIDAD, MENSAJE_INTENTOS_RECHAZADOS } =
+const { buildDotWebRouter, MENSAJE_REVOCADO_SEGURIDAD, MENSAJE_INTENTOS_RECHAZADOS, MENSAJE_CANAL_CAIDO } =
     require('../../../dot-connector/web-routes') as typeof import('../../../dot-connector/web-routes');
 const { errorHandler } = require('../../../middlewares/errorHandler') as typeof import('../../../middlewares/errorHandler');
 
@@ -71,6 +71,8 @@ interface DbState {
     lastRevoked?: ReturnType<typeof grant> | null;
     newerAfterRevoke?: number;
     rejectionsSince?: Array<{ id: number; kind: string; value: string; createdAt: Date }>;
+    /** Última lectura de novedades del usuario de la conexión; por defecto reciente (hace 1 h). */
+    lectura?: Date | null;
 }
 
 function mockDb(s: DbState = {}) {
@@ -88,7 +90,11 @@ function mockDb(s: DbState = {}) {
         const rows = s.rejectionsSince ?? [];
         return rows.length > 0 ? rows[0] : null;
     }) as never);
-    return { grantFindFirst, grantCount, userFind, clientFind, rejFindFirst };
+    const lector = jest.spyOn(prisma.dotNovedadesLector, 'findUnique').mockImplementation((async () => {
+        const l = s.lectura === undefined ? ago(HOUR) : s.lectura;
+        return l === null ? null : { userId: 11, companyId: COMPANY, leidoEn: l, confirmadoEn: null };
+    }) as never);
+    return { grantFindFirst, grantCount, userFind, clientFind, rejFindFirst, lector };
 }
 
 /** Cliente de transacción simulado: el mismo prisma espiado, pero sin `$transaction` (como el real). */
@@ -144,6 +150,7 @@ describe('GET /api/dot-connector/status', () => {
             permisos: ['Leer informes y pendientes'],
             usuario: { id: 11, nombre: 'Ana Admin' },
             cliente: 'ChatGPT (chatgpt.com)',
+            ultimaRevisionNovedades: ago(HOUR).toISOString(),
             venceEn: null,
             requiere2fa: false,
         });
@@ -310,6 +317,42 @@ describe('GET /api/dot-connector/status', () => {
         expect(db.rejFindFirst).not.toHaveBeenCalled();
     });
 
+    it('conexión de 25 h sin lecturas → CANAL_CAIDO, con el mensaje exacto y la fecha de la conexión', async () => {
+        const db = mockDb({ active: grant({ createdAt: ago(25 * HOUR) }), lectura: null });
+        const r = await request(makeApp()).get('/api/dot-connector/status');
+        expect(r.body.avisos).toEqual([{ tipo: 'CANAL_CAIDO', mensaje: MENSAJE_CANAL_CAIDO, en: ago(25 * HOUR).toISOString() }]);
+        expect(MENSAJE_CANAL_CAIDO).toBe('El asistente IA no ha revisado novedades en 24 horas. Revisa en ChatGPT la tarea programada del dot.');
+        expect(r.body.conexion.ultimaRevisionNovedades).toBeNull();
+        expect((db.lector.mock.calls[0][0] as any).where).toEqual({ userId: 11 });
+    });
+
+    it('CANAL_CAIDO con una última lectura de hace más de 24 h; en = esa lectura', async () => {
+        mockDb({ active: grant({ createdAt: ago(5 * DAY) }), lectura: ago(25 * HOUR) });
+        const r = await request(makeApp()).get('/api/dot-connector/status');
+        expect(r.body.avisos).toEqual([{ tipo: 'CANAL_CAIDO', mensaje: MENSAJE_CANAL_CAIDO, en: ago(25 * HOUR).toISOString() }]);
+        expect(r.body.conexion.ultimaRevisionNovedades).toBe(ago(25 * HOUR).toISOString());
+    });
+
+    it('lectura hace 2 h → sin aviso', async () => {
+        mockDb({ active: grant({ createdAt: ago(5 * DAY) }), lectura: ago(2 * HOUR) });
+        const r = await request(makeApp()).get('/api/dot-connector/status');
+        expect(r.body.avisos).toEqual([]);
+        expect(r.body.conexion.ultimaRevisionNovedades).toBe(ago(2 * HOUR).toISOString());
+    });
+
+    it('conexión de 3 h sin lecturas → sin CANAL_CAIDO (solo CONECTADO)', async () => {
+        mockDb({ active: grant({ createdAt: ago(3 * HOUR) }), lectura: null });
+        const r = await request(makeApp()).get('/api/dot-connector/status');
+        expect(r.body.avisos.map((a: any) => a.tipo)).toEqual(['CONECTADO']);
+    });
+
+    it('sin conexión no hay CANAL_CAIDO ni se consulta al lector', async () => {
+        const db = mockDb({ lectura: null });
+        const r = await request(makeApp()).get('/api/dot-connector/status');
+        expect(r.body.avisos).toEqual([]);
+        expect(db.lector).not.toHaveBeenCalled();
+    });
+
     it('orden de avisos: REVOCADO_POR_SEGURIDAD, INTENTOS_RECHAZADOS, CONECTADO', async () => {
         currentUser = SUPER;
         // Familia revocada por seguridad y una activa reciente (creada antes de la revocación
@@ -322,6 +365,33 @@ describe('GET /api/dot-connector/status', () => {
         });
         const r = await request(makeApp()).get('/api/dot-connector/status');
         expect(r.body.avisos.map((a: any) => a.tipo)).toEqual(['REVOCADO_POR_SEGURIDAD', 'INTENTOS_RECHAZADOS', 'CONECTADO']);
+    });
+
+    it('orden de avisos: CONEXION_VENCIDA, CANAL_CAIDO, INTENTOS_RECHAZADOS (CONECTADO excluye a CANAL_CAIDO)', async () => {
+        currentUser = SUPER;
+        mockDb({
+            active: grant({ createdAt: ago(2 * DAY) }),
+            lastRevoked: grant({ familyId: 'fam-vieja', revokedAt: ago(3 * DAY), revokedReason: 'VENCIDA' }),
+            newerAfterRevoke: 0,
+            lectura: null,
+            rejectionsSince: [{ id: 1, kind: 'CLIENTE', value: 'x', createdAt: ago(HOUR) }],
+        });
+        const r = await request(makeApp()).get('/api/dot-connector/status');
+        expect(r.body.avisos.map((a: any) => a.tipo)).toEqual(['CONEXION_VENCIDA', 'CANAL_CAIDO', 'INTENTOS_RECHAZADOS']);
+        // El banner muestra avisos[0]: no lo desplaza ningún aviso nuevo.
+        expect(r.body.avisos[0].tipo).toBe('CONEXION_VENCIDA');
+    });
+
+    it('orden de avisos: CONEXION_VENCIDA, INTENTOS_RECHAZADOS, CONECTADO', async () => {
+        currentUser = SUPER;
+        mockDb({
+            active: grant({ createdAt: ago(HOUR) }),
+            lastRevoked: grant({ familyId: 'fam-vieja', revokedAt: ago(2 * HOUR), revokedReason: 'VENCIDA' }),
+            newerAfterRevoke: 0,
+            rejectionsSince: [{ id: 1, kind: 'CLIENTE', value: 'x', createdAt: ago(HOUR) }],
+        });
+        const r = await request(makeApp()).get('/api/dot-connector/status');
+        expect(r.body.avisos.map((a: any) => a.tipo)).toEqual(['CONEXION_VENCIDA', 'INTENTOS_RECHAZADOS', 'CONECTADO']);
     });
 
     it('roles: CAJERO → 403; sin sesión → 401', async () => {

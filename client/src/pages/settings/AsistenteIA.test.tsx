@@ -37,6 +37,7 @@ const conConexion = {
   conexion: {
     conectadaEn: '2026-12-09T15:00:00.000Z',
     ultimaActividad: null,
+    ultimaRevisionNovedades: null,
     permisos: ['Leer informes y pendientes'],
     usuario: null,
     cliente: 'ChatGPT',
@@ -309,5 +310,33 @@ describe('AsistenteIA', () => {
     renderPage();
     expect(await screen.findByText(/El permiso para proponer decisiones vence el/)).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Topes del asistente' })).toHaveAttribute('href', '/settings');
+  });
+
+  it("muestra 'Sin revisiones todavía' si el asistente nunca leyó novedades", async () => {
+    mocks.status.mockResolvedValue(conConexion);
+    renderPage();
+    expect(await screen.findByText('Última revisión de novedades')).toBeInTheDocument();
+    expect(screen.getByText('Sin revisiones todavía')).toBeInTheDocument();
+  });
+
+  it('muestra la fecha de la última revisión de novedades', async () => {
+    mocks.status.mockResolvedValue({ ...conConexion, conexion: { ...conConexion.conexion, ultimaRevisionNovedades: '2026-12-10T14:30:00.000Z' } });
+    renderPage();
+    expect(await screen.findByText('Última revisión de novedades')).toBeInTheDocument();
+    expect(screen.queryByText('Sin revisiones todavía')).not.toBeInTheDocument();
+    const dd = screen.getByText('Última revisión de novedades').nextElementSibling as HTMLElement;
+    expect(dd.textContent).toMatch(/2026/);
+  });
+
+  it('enlace Configurar avisos a /settings (y solo con conexión no hay revisión que mostrar)', async () => {
+    mocks.status.mockResolvedValue(conConexion);
+    renderPage();
+    expect(await screen.findByRole('link', { name: 'Configurar avisos' })).toHaveAttribute('href', '/settings');
+  });
+
+  it('sin conexión no hay fila de revisión de novedades', async () => {
+    renderPage();
+    expect(await screen.findByText('No hay ningún asistente conectado a esta empresa.')).toBeInTheDocument();
+    expect(screen.queryByText('Última revisión de novedades')).not.toBeInTheDocument();
   });
 });

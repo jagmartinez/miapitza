@@ -241,6 +241,8 @@ export default function AsistenteIA() {
                       <dt>Conectado el</dt><dd>{fmtFecha(status.conexion.conectadaEn)}</dd>
                       <dt>Última actividad</dt>
                       <dd>{status.conexion.ultimaActividad ? fmtFecha(status.conexion.ultimaActividad) : 'Sin actividad todavía'}</dd>
+                      <dt>Última revisión de novedades</dt>
+                      <dd>{status.conexion.ultimaRevisionNovedades ? fmtFecha(status.conexion.ultimaRevisionNovedades) : 'Sin revisiones todavía'}</dd>
                       {status.conexion.venceEn && (
                         <><dt>Vigencia</dt><dd>{`El permiso para proponer decisiones vence el ${fmtFecha(status.conexion.venceEn)}`}</dd></>
                       )}
@@ -263,6 +265,9 @@ export default function AsistenteIA() {
                   <p className="asistente-ia__muted">{`Solo inicia sesión si la dirección empieza con ${window.location.origin}`}</p>
                   <p className="asistente-ia__muted">
                     <Link to="/settings">Topes del asistente</Link>: límites de horas extra, días y propuestas por hora y por día.
+                  </p>
+                  <p className="asistente-ia__muted">
+                    <Link to="/settings">Configurar avisos</Link>: qué novedades recibe el asistente, su horario de silencio y cuántas por tipo.
                   </p>
                   {!status.conexion && status.ultimaRevocacion && (
                     <p className="asistente-ia__muted">
