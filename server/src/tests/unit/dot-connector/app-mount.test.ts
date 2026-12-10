@@ -178,6 +178,44 @@ describe('montaje del conector en app.ts', () => {
         expect((await request(app).options('/mcp').set('Origin', 'http://localhost:6274')).headers['access-control-allow-origin']).toBeUndefined();
     });
 
+    let soltarVigilados: () => void = () => undefined;
+    afterEach(() => { soltarVigilados(); soltarVigilados = () => undefined; });
+
+    /** Carga la app apagada con `emit` y los detectores vigilados: anota quién los carga y devuelve la fachada de ganchos. */
+    function cargarApagadoVigilado(): { cargados: string[]; ganchos: typeof import('../../../dot-connector/novedades/ganchos'); app: Express } {
+        const VIGILADOS = ['novedades/emit', 'novedades/detectores'];
+        const cargados: string[] = [];
+        let app!: Express;
+        let ganchos!: typeof import('../../../dot-connector/novedades/ganchos');
+        jest.isolateModules(() => {
+            for (const [k, v] of Object.entries({ ...ON, DOT_CONNECTOR_ENABLED: 'false' })) process.env[k] = v;
+            for (const m of VIGILADOS) jest.doMock(`../../../dot-connector/${m}`, () => { cargados.push(m); return {}; });
+            app = require('../../../app').default;
+            ganchos = require('../../../dot-connector/novedades/ganchos');
+        });
+        // Los mocks siguen activos: los ganchos cargan `emit` tarde (en `setImmediate`), fuera del registro aislado.
+        soltarVigilados = () => { for (const m of VIGILADOS) jest.dontMock(`../../../dot-connector/${m}`); };
+        return { cargados, ganchos, app };
+    }
+
+    it('apagado: cargar app y llamar los tres ganchos no carga emit ni los detectores', async () => {
+        const { cargados, ganchos } = cargarApagadoVigilado();
+        ganchos.dotNovedades.solicitudRh(1, 'HORAS_EXTRA', 1);
+        ganchos.dotNovedades.cajaDescuadrada(1, 1, { diferencia: -100, tolerancia: 10, forzado: true });
+        ganchos.dotNovedades.clienteInconforme(1, 1, 1, 2);
+        await new Promise<void>((r) => setImmediate(r));
+        await ganchos.esperarNovedadesPendientes();
+        expect(cargados).toEqual([]);
+    });
+
+    it('apagado: esperarNovedadesPendientes(2000) resuelve al instante y no carga emit', async () => {
+        const { cargados, ganchos } = cargarApagadoVigilado();
+        const t0 = Date.now();
+        await ganchos.esperarNovedadesPendientes(2000);
+        expect(Date.now() - t0).toBeLessThan(500);
+        expect(cargados).toEqual([]);
+    });
+
     it('DOT_CONNECTOR_ENABLED=TRUE o 1 enciende el conector (mismo criterio que la validación del entorno)', async () => {
         for (const on of ['TRUE', '1']) {
             const { app, dotConnector } = loadApp({ ...ON, DOT_CONNECTOR_ENABLED: on });
