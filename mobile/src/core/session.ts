@@ -9,7 +9,8 @@ export interface LoginUser {
     email: string;
     username: string;
     role: { id: number; name: string };
-    roles: string[];
+    /** Every role of the user. The server login sends `{ id, name }` objects; older payloads/tests use plain names. */
+    roles: Array<string | { id?: number; name: string }>;
     branchId: number | null;
     companyId: number | null;
     company?: unknown;

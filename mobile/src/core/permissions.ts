@@ -14,7 +14,10 @@ const CASHIER_ROLES = ['SUPERADMIN', 'ADMIN', 'CAJERO'];
 /** Roles that see the expected cash ("Debe haber") of an open shift: the count is blind for everyone else. */
 const CASH_ADMIN_ROLES = ['SUPERADMIN', 'ADMIN'];
 
-const roleNames = (user: LoginUser): string[] => [user.role?.name, ...(Array.isArray(user.roles) ? user.roles : [])].filter((r): r is string => typeof r === 'string');
+/** Primary role plus every extra role; `roles` items may be names or `{ id, name }` objects (what the server login sends). */
+const roleNames = (user: LoginUser): string[] =>
+    [user.role?.name, ...(Array.isArray(user.roles) ? user.roles : []).map((r: unknown) => (r && typeof r === 'object' ? (r as { name?: unknown }).name : r))]
+        .filter((r): r is string => typeof r === 'string');
 
 export function isCashier(user: LoginUser): boolean {
     return roleNames(user).some((r) => CASHIER_ROLES.includes(r));

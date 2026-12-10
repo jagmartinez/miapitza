@@ -1,4 +1,4 @@
-import { can, canAny } from './permissions';
+import { can, canAny, isCashier, isWaiter } from './permissions';
 import { user } from '../test/helpers';
 
 const u = { ...user, permissions: ['orders.view', 'bills.split'] };
@@ -16,5 +16,17 @@ describe('permissions', () => {
     it('is false when permissions is not an array', () => {
         expect(can({ ...u, permissions: undefined }, 'orders.view')).toBe(false);
         expect(can({ ...u, permissions: 'orders.view' }, 'orders.view')).toBe(false);
+    });
+});
+
+describe('roles extra (como los manda el login: objetos { id, name })', () => {
+    it('un MESERO con rol extra CAJERO ve la caja', () => {
+        const waiterCashier = { ...user, role: { id: 3, name: 'MESERO' }, roles: [{ id: 3, name: 'MESERO' }, { id: 4, name: 'CAJERO' }, { id: 7, name: 'EMPLEADO' }] };
+        expect(isCashier(waiterCashier)).toBe(true);
+        expect(isWaiter(waiterCashier)).toBe(true);
+    });
+    it('los nombres sueltos siguen valiendo y un mesero solo no es cajero', () => {
+        expect(isCashier({ ...user, role: { id: 3, name: 'MESERO' }, roles: ['MESERO', 'CAJERO'] })).toBe(true);
+        expect(isCashier({ ...user, role: { id: 3, name: 'MESERO' }, roles: [{ id: 3, name: 'MESERO' }] })).toBe(false);
     });
 });
