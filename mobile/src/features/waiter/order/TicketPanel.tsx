@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Sheet } from '../tables/Sheet';
-import { IconArrowsMaximize, IconChevronRight, IconDots } from '../../../ui/Icon';
+import { IconArrowsMaximize, IconArrowsSplit, IconCash, IconChevronRight, IconDots, IconPrinter, IconSend } from '../../../ui/Icon';
 import { ReadyCard } from './ReadyCard';
 import { TicketList, type ListRow } from './TicketList';
 import { EXPANDED_HEIGHT, ROW_HEIGHT, TicketRow } from './TicketRow';
@@ -15,8 +15,8 @@ export interface TicketActions {
     onSplit?: () => void;
     onDiscount?: () => void;
     onMore?: () => void;
-    /** "Imprimir pedido" (non-fiscal ticket of the order); only when this tablet has a printer. */
-    onPrintOrder?: () => void;
+    /** "Imprimir comanda" (the order without money); only when this tablet has a printer. */
+    onPrintComanda?: () => void;
     /** "Imprimir cuenta" (issues the pre-invoice and prints it); only when this tablet has a printer and the user may bill. */
     onPrintBill?: () => void;
     /** A print is in progress: the print buttons wait. */
@@ -141,10 +141,10 @@ const EMPTY_QUEUED: QueuedLine[] = [];
 export const STATE_LABEL: Record<Exclude<LineState, 'new'>, string> = { ready: 'Listo', preparing: 'En preparación', delivered: 'Entregado' };
 
 /** "···" sheet: Descuento and the table actions. Shared by the panel and the full ticket. */
-type MoreActions = Pick<TicketActions, 'canDiscount' | 'onDiscount' | 'onMore' | 'onPrintOrder' | 'onPrintBill' | 'printing'>;
+type MoreActions = Pick<TicketActions, 'canDiscount' | 'onDiscount' | 'onMore' | 'onPrintBill' | 'printing'>;
 
-/** Whether the "···" button has anything to offer. */
-export const hasMoreActions = (actions: MoreActions): boolean => (actions.canDiscount && !!actions.onDiscount) || !!actions.onMore || !!actions.onPrintOrder || !!actions.onPrintBill;
+/** Whether the "···" button has anything to offer (Imprimir comanda has its own button in the action row). */
+export const hasMoreActions = (actions: MoreActions): boolean => (actions.canDiscount && !!actions.onDiscount) || !!actions.onMore || !!actions.onPrintBill;
 
 export function MoreActionsSheet({ actions, onClose }: { actions: MoreActions; onClose: () => void }) {
     return (
@@ -173,19 +173,6 @@ export function MoreActionsSheet({ actions, onClose }: { actions: MoreActions; o
                         }}
                     >
                         Acciones de la mesa
-                    </button>
-                )}
-                {actions.onPrintOrder && (
-                    <button
-                        type="button"
-                        className="btn btn-ghost"
-                        disabled={actions.printing}
-                        onClick={() => {
-                            onClose();
-                            actions.onPrintOrder?.();
-                        }}
-                    >
-                        Imprimir pedido
                     </button>
                 )}
                 {actions.onPrintBill && (
@@ -218,12 +205,59 @@ export function unsentWithTax(pricing: TicketPricing | undefined, unsent: number
     return { unsentGross: Math.round((unsent + Math.round(unsent * rate * 100 + 1e-9) / 100) * 100) / 100, rateKnown: true };
 }
 
+type ActionBarProps = {
+    sendCount: number;
+    sending: boolean;
+    canEdit: boolean;
+    actions: Pick<TicketActions, 'canPay' | 'canSplit' | 'onPay' | 'onSplit' | 'canDiscount' | 'onDiscount' | 'onMore' | 'onPrintComanda' | 'onPrintBill' | 'printing'>;
+    onSend: () => void;
+    onMore: () => void;
+};
+
+/**
+ * One row of icon-only buttons (full text in aria-label and title): Enviar a cocina, Imprimir comanda, Cobrar, Dividir,
+ * then "···" with the rest. A button the user may not use is not rendered. Shared by the panel and the full ticket.
+ */
+export function TicketActionBar({ sendCount, sending, canEdit, actions, onSend, onMore }: ActionBarProps) {
+    const sendLabel = sendCount > 0 ? `Enviar a cocina · ${sendCount}` : 'Enviar a cocina';
+    const icon = { size: 22, stroke: 1.5, 'aria-hidden': true } as const;
+    return (
+        <div className="ticket-actions" role="group" aria-label="Acciones del ticket">
+            {canEdit && (
+                <button type="button" className="btn btn-primary icon-action ticket-send" aria-label={sendLabel} title={sendLabel} disabled={sendCount === 0 || sending} onClick={onSend}>
+                    <IconSend {...icon} />
+                    {sendCount > 0 && <span className="icon-action-badge">{sendCount}</span>}
+                </button>
+            )}
+            {actions.onPrintComanda && (
+                <button type="button" className="btn btn-outline icon-action" aria-label="Imprimir comanda" title="Imprimir comanda" disabled={actions.printing} onClick={actions.onPrintComanda}>
+                    <IconPrinter {...icon} />
+                </button>
+            )}
+            {actions.canPay && (
+                <button type="button" className="btn btn-outline icon-action" aria-label="Cobrar" title="Cobrar" disabled={!actions.onPay} onClick={actions.onPay}>
+                    <IconCash {...icon} />
+                </button>
+            )}
+            {actions.canSplit && (
+                <button type="button" className="btn btn-outline icon-action" aria-label="Dividir" title="Dividir" disabled={!actions.onSplit} onClick={actions.onSplit}>
+                    <IconArrowsSplit {...icon} />
+                </button>
+            )}
+            {hasMoreActions(actions) && (
+                <button type="button" className="btn btn-outline icon-action" aria-label="Más acciones" title="Más acciones" onClick={onMore}>
+                    <IconDots {...icon} />
+                </button>
+            )}
+        </div>
+    );
+}
+
 type FooterProps = Pick<TicketPanelProps, 'total' | 'pricing' | 'unsentTotal' | 'sendCount' | 'sending' | 'canEdit' | 'actions' | 'onSend'>;
 
-/** Pinned footer: total, one primary "Enviar a cocina · N" and the outlined secondary row (Cobrar | Dividir | ···). Never scrolls with the list. */
+/** Pinned footer: totals and the icon action row (TicketActionBar). Never scrolls with the list. */
 export function TicketFooter({ total, pricing, unsentTotal, sendCount, sending, canEdit, actions, onSend }: FooterProps) {
     const [moreOpen, setMoreOpen] = useState(false);
-    const showMore = hasMoreActions(actions);
     const { unsentGross, rateKnown } = unsentWithTax(pricing, unsentTotal);
     const hasPricing = !!pricing && pricing.subtotal > 0;
     return (
@@ -267,40 +301,7 @@ export function TicketFooter({ total, pricing, unsentTotal, sendCount, sending, 
             <span className={sending || unsentTotal > 0 ? 'ticket-unsent muted' : 'ticket-unsent-ghost'} role={sending ? 'status' : undefined}>
                 {sending ? 'Enviando…' : unsentTotal > 0 ? `${money(unsentGross)} sin enviar${rateKnown ? '' : ' (antes de IVA)'}` : ' '}
             </span>
-            {(() => {
-                const moreBtn = (
-                    <button type="button" className="btn btn-outline icon-btn" aria-label="Más acciones" onClick={() => setMoreOpen(true)}>
-                        <IconDots size={20} stroke={1.5} aria-hidden />
-                    </button>
-                );
-                const hasSecondary = actions.canPay || actions.canSplit;
-                const sendBtn = canEdit && (
-                    <button type="button" className="btn btn-primary ticket-send" disabled={sendCount === 0 || sending} onClick={onSend}>
-                        {sendCount > 0 ? `Enviar a cocina · ${sendCount}` : 'Enviar a cocina'}
-                    </button>
-                );
-                return (
-                    <>
-                        {/* Without Cobrar/Dividir (waiter) the "···" sits at the right of the send row instead of alone. */}
-                        {sendBtn && (hasSecondary || !showMore ? sendBtn : <div className="ticket-sendrow">{sendBtn}{moreBtn}</div>)}
-                        {(hasSecondary || (!sendBtn && showMore)) && (
-                            <div className="ticket-secondary">
-                                {actions.canPay && (
-                                    <button type="button" className="btn btn-outline" disabled={!actions.onPay} onClick={actions.onPay}>
-                                        Cobrar
-                                    </button>
-                                )}
-                                {actions.canSplit && (
-                                    <button type="button" className="btn btn-outline" disabled={!actions.onSplit} onClick={actions.onSplit}>
-                                        Dividir
-                                    </button>
-                                )}
-                                {showMore && moreBtn}
-                            </div>
-                        )}
-                    </>
-                );
-            })()}
+            <TicketActionBar sendCount={sendCount} sending={sending} canEdit={canEdit} actions={actions} onSend={onSend} onMore={() => setMoreOpen(true)} />
             {moreOpen && <MoreActionsSheet actions={actions} onClose={() => setMoreOpen(false)} />}
         </footer>
     );

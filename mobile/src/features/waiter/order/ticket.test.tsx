@@ -233,6 +233,15 @@ describe('full ticket fixes', () => {
         expect(screen.getAllByRole('heading', { level: 3 }).map((h) => h.textContent?.slice(0, 7))).toEqual(['Envío 2', 'Envío 1']);
     });
 
+    it('shows the total once: the header amount, no group sums under it', () => {
+        const sentAt = new Date(Date.now() - 5 * 60_000).toISOString();
+        render(<FullTicketScreen {...baseProps} total={130} serverLines={[line(1, 'Pizza', { sentAt, subtotal: 100 }), line(2, 'Cola', { sentAt, subtotal: 13 })]} actions={noActions} />);
+        const region = screen.getByRole('region', { name: 'Ticket completo' });
+        expect(within(region).getAllByText(/C\$\s?130/)).toHaveLength(1);
+        expect(within(region).queryByText(/C\$\s?113/)).toBeNull();
+        for (const h of screen.getAllByRole('heading', { level: 3 })) expect(h.textContent).not.toMatch(/C\$/);
+    });
+
     it('M-5: Más acciones sheet has a title and close button; Descuento is reachable from the full ticket', () => {
         const onDiscount = vi.fn();
         render(<FullTicketScreen {...baseProps} serverLines={[]} actions={{ ...noActions, canDiscount: true, onDiscount }} />);

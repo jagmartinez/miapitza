@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { PrintableInvoiceSnapshot } from '../../utils/invoicePrint';
-import { aviso, comanda, invoiceTicket, kitchenPayload, ORDER_TICKET_FOOTER, orderTicket, testPage, textDocument, type OrderTicketData } from './templates';
+import { aviso, comanda, invoiceTicket, kitchenPayload, orderTicket, testPage, textDocument, type OrderTicketData } from './templates';
 import type { EscPosConfig } from './index';
 import { encode } from './index';
 import type { KitchenNotice, KitchenTicket } from './types';
@@ -305,7 +305,7 @@ ${'palabra '.repeat(10)}`, cfg);
     });
 });
 
-describe('orderTicket (Imprimir pedido, no fiscal)', () => {
+describe('orderTicket (Imprimir comanda, sin dinero)', () => {
     const order: OrderTicketData = {
         branchName: 'Sucursal Centro',
         table: 'Mesa 5',
@@ -313,44 +313,46 @@ describe('orderTicket (Imprimir pedido, no fiscal)', () => {
         date: '2026-12-08T18:42:00Z',
         waiter: 'Ana López',
         guests: 3,
-        currencySymbol: 'C$',
         items: [
-            { quantity: 2, name: 'Pizza Margarita', modifiers: ['Sin cebolla'], notes: 'Bien cocida', subtotal: 20 },
-            { quantity: 1, name: 'Ensalada de la casa con aderezo especial de la chef y crutones', modifiers: [], notes: null, subtotal: 5.5 },
+            { quantity: 2, name: 'Pizza Margarita', modifiers: ['Sin cebolla'], notes: 'Bien cocida' },
+            { quantity: 1, name: 'Ensalada de la casa con aderezo especial de la chef y crutones', modifiers: [], notes: null },
         ],
-        subtotal: 25.5,
-        tax: 3.83,
-        total: 29.33,
     };
 
-    it('lleva encabezado, líneas, totales y el pie de no factura', () => {
+    it('lleva encabezado, líneas, modificadores y notas, y ningún importe', () => {
         const b = orderTicket(order, cfg, UTC);
         const t = decode(b);
-        for (const s of ['Sucursal Centro', 'PEDIDO', 'Mesa 5', 'Orden #77', '08/12/2026 18:42', 'Mesero: Ana López', 'Personas: 3', '2 x Pizza Margarita', 'C$ 20.00', '  + Sin cebolla', '  * Bien cocida', 'Subtotal', 'C$ 25.50', 'IVA', 'C$ 3.83', 'TOTAL', 'C$ 29.33', ORDER_TICKET_FOOTER]) expect(t).toContain(s);
-        expect(t).not.toContain('Descuento');
-        expect(t).not.toContain('Propina');
-        expect(t).not.toContain('Silla');
-        expect(t).not.toContain('FACTURA ');
+        for (const s of ['Sucursal Centro', 'COMANDA', 'Mesa 5', 'Orden #77', '08/12/2026 18:42', 'Mesero: Ana López', 'Personas: 3', '2 x Pizza Margarita', '  + Sin cebolla', '  * Bien cocida', '1 x Ensalada de la casa']) expect(t).toContain(s);
+        for (const s of ['C$', 'Total', 'TOTAL', 'IVA', 'Subtotal', 'PRE-CUENTA', 'FACTURA', 'NOTA:']) expect(t).not.toContain(s);
+        expect(t).not.toMatch(/\d+\.\d{2}/);
         expect(allFit(b)).toBe(true);
         expect(endsWithCut(b)).toBe(true);
     });
 
-    it('un nombre largo se parte sin pisar el importe', () => {
-        const r = rows(orderTicket(order, cfg, UTC)).map((x) => x.text);
-        const first = r.find((l) => l.startsWith('1 x Ensalada'))!;
-        expect(first.endsWith('C$ 5.50')).toBe(true);
-        expect(first.length).toBe(48);
-        expect(r[r.indexOf(first) + 1].startsWith('    ')).toBe(true);
+    it('el comentario sale destacado después del encabezado y antes de las líneas', () => {
+        const b = orderTicket({ ...order, comment: '  no agregar mariscos,\n cliente alérgico ' }, cfg, UTC);
+        const r = rows(b);
+        const note = r.findIndex((x) => x.text.startsWith('NOTA:'));
+        expect(note).toBeGreaterThan(r.findIndex((x) => x.text.startsWith('Personas')));
+        expect(note).toBeLessThan(r.findIndex((x) => x.text.startsWith('2 x Pizza')));
+        expect(r[note].double).toBe(true);
+        expect(r[note - 1].text).toBe('='.repeat(48));
+        expect(decode(b).replace(/\n/g, ' ')).toContain('NOTA: no agregar mariscos, cliente alérgico');
+        expect(allFit(b)).toBe(true);
+    });
+
+    it('un comentario vacío o en blanco no imprime NOTA', () => {
+        for (const comment of ['', '   \n ', null, undefined]) expect(decode(orderTicket({ ...order, comment }, cfg, UTC))).not.toContain('NOTA');
     });
 
     it('agrupa por silla (Mesa primero) solo cuando alguna línea tiene silla', () => {
         const seated: OrderTicketData = {
             ...order,
             items: [
-                { quantity: 1, name: 'Agua', modifiers: [], notes: null, subtotal: 1, seat: 2 },
-                { quantity: 1, name: 'Pan', modifiers: [], notes: null, subtotal: 2, seat: null },
-                { quantity: 1, name: 'Sopa', modifiers: [], notes: null, subtotal: 3, seat: 1 },
-                { quantity: 1, name: 'Café', modifiers: [], notes: null, subtotal: 4, seat: 1, originTableNumber: '3' },
+                { quantity: 1, name: 'Agua', modifiers: [], notes: null, seat: 2 },
+                { quantity: 1, name: 'Pan', modifiers: [], notes: null, seat: null },
+                { quantity: 1, name: 'Sopa', modifiers: [], notes: null, seat: 1 },
+                { quantity: 1, name: 'Café', modifiers: [], notes: null, seat: 1, originTableNumber: '3' },
             ],
         };
         const r = rows(orderTicket(seated, cfg, UTC)).map((x) => x.text);
@@ -360,28 +362,21 @@ describe('orderTicket (Imprimir pedido, no fiscal)', () => {
         expect(at('-- Silla 1 --')).toBeLessThan(at('-- 3 · Silla 1 --'));
         expect(at('-- 3 · Silla 1 --')).toBeLessThan(at('-- Silla 2 --'));
         expect(at('Pan')).toBeLessThan(at('-- Silla 1 --'));
-        expect(at('Sopa')).toBeLessThan(at('Café'));
         expect(at('Agua')).toBeGreaterThan(at('-- Silla 2 --'));
-    });
-
-    it('descuento y propina cuando existen; sin sucursal ni mesero no falla', () => {
-        const t = decode(orderTicket({ ...order, branchName: null, waiter: null, guests: null, orderNumber: null, discount: 2.5, discountLabel: 'Cupón VERANO', tip: 2.3 }, cfg, UTC));
-        expect(t).toContain('Descuento (Cupón VERANO)');
-        expect(t).toContain('-C$ 2.50');
-        expect(t).toContain('Propina');
-        expect(t).not.toContain('Mesero');
-        expect(t).not.toContain('Personas');
-        expect(t).not.toContain('Orden #');
+        expect(decode(orderTicket({ ...order }, cfg, UTC))).not.toContain('Silla');
     });
 
     it('marca las líneas guardadas que aún no van a cocina', () => {
-        const t = decode(orderTicket({ ...order, items: [{ quantity: 1, name: 'Cola', modifiers: [], notes: null, subtotal: 1, unsent: true }, { quantity: 1, name: 'Pan', modifiers: [], notes: null, subtotal: 1 }] }, cfg, UTC));
+        const t = decode(orderTicket({ ...order, items: [{ quantity: 1, name: 'Cola', modifiers: [], notes: null, unsent: true }, { quantity: 1, name: 'Pan', modifiers: [], notes: null }] }, cfg, UTC));
         expect(t).toContain('1 x Cola (sin enviar)');
         expect(t).not.toContain('Pan (sin enviar)');
     });
 
-    it('texto fuera de la página de códigos se translitera', () => {
-        const t = decode(orderTicket({ ...order, items: [{ quantity: 1, name: 'Pizza 🍕 “especial”', modifiers: [], notes: null, subtotal: 1 }] }, cfg, UTC));
+    it('sin sucursal, mesero ni orden no falla; texto fuera de la página se translitera', () => {
+        const t = decode(orderTicket({ ...order, branchName: null, waiter: null, guests: null, orderNumber: null, items: [{ quantity: 1, name: 'Pizza 🍕 “especial”', modifiers: [], notes: null }] }, cfg, UTC));
+        expect(t).not.toContain('Mesero');
+        expect(t).not.toContain('Personas');
+        expect(t).not.toContain('Orden #');
         expect(t).toContain('1 x Pizza ? "especial"');
     });
 });

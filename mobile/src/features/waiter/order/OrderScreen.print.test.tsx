@@ -12,8 +12,8 @@ function setup(opts: { order?: unknown; permissions?: string[]; printer?: Record
     });
     const printer =
         opts.printer === null
-            ? { configured: vi.fn().mockResolvedValue(false), printOrder: vi.fn(), printInvoice: vi.fn() }
-            : { configured: vi.fn().mockResolvedValue(true), printOrder: vi.fn().mockResolvedValue(undefined), printInvoice: vi.fn().mockResolvedValue(undefined), ...(opts.printer ?? {}) };
+            ? { configured: vi.fn().mockResolvedValue(false), printComanda: vi.fn(), printInvoice: vi.fn() }
+            : { configured: vi.fn().mockResolvedValue(true), printComanda: vi.fn().mockResolvedValue(undefined), printInvoice: vi.fn().mockResolvedValue(undefined), ...(opts.printer ?? {}) };
     const invalidate = vi.fn().mockResolvedValue(undefined);
     const realtime = makeRealtime();
     render(
@@ -41,6 +41,16 @@ async function openMore() {
     return screen.findByRole('dialog', { name: 'Más acciones' });
 }
 
+/** "Imprimir comanda" (action row of the panel, or of `scope`), then the comment sheet. */
+async function printComandaFrom(comment = '', scope: HTMLElement | null = null) {
+    await screen.findAllByText('Pizza Margarita');
+    const where = scope ? within(scope) : screen;
+    fireEvent.click((await where.findAllByRole('button', { name: 'Imprimir comanda' }))[0]);
+    const sheet = await screen.findByRole('dialog', { name: 'Imprimir comanda' });
+    if (comment) fireEvent.change(within(sheet).getByLabelText('Comentario (opcional)'), { target: { value: comment } });
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Imprimir' }));
+}
+
 afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
@@ -50,25 +60,41 @@ describe('OrderScreen printing', () => {
     it('without a configured printer there are no print actions', async () => {
         const { printer } = setup({ printer: null });
         await waitFor(() => expect(printer.configured).toHaveBeenCalled());
+        expect(screen.queryByRole('button', { name: 'Imprimir comanda' })).not.toBeInTheDocument();
         const sheet = await openMore();
-        expect(within(sheet).queryByRole('button', { name: 'Imprimir pedido' })).not.toBeInTheDocument();
         expect(within(sheet).queryByRole('button', { name: 'Imprimir cuenta' })).not.toBeInTheDocument();
     });
 
-    it('Imprimir pedido prints the saved lines with the order header and totals, issuing nothing', async () => {
+    it('Imprimir comanda asks for an optional comment and prints the saved lines without money, issuing nothing', async () => {
         const { printer, api } = setup();
-        const sheet = await openMore();
-        fireEvent.click(await within(sheet).findByRole('button', { name: 'Imprimir pedido' }));
-        await waitFor(() => expect(printer.printOrder).toHaveBeenCalledTimes(1));
-        const data = printer.printOrder.mock.calls[0][0];
-        expect(data).toMatchObject({ branchName: 'Sucursal Centro', table: 'Mesa 2', orderNumber: '102', waiter: 'Ana Perez', guests: 3, currencySymbol: 'C$', subtotal: 230, tax: 34.5, total: 264.5 });
+        await printComandaFrom('  no agregar mariscos  ');
+        await waitFor(() => expect(printer.printComanda).toHaveBeenCalledTimes(1));
+        const data = printer.printComanda.mock.calls[0][0];
+        expect(data).toMatchObject({ branchName: 'Sucursal Centro', table: 'Mesa 2', orderNumber: '102', waiter: 'Ana Perez', guests: 3, comment: 'no agregar mariscos' });
+        for (const k of ['subtotal', 'tax', 'total', 'currencySymbol']) expect(data).not.toHaveProperty(k);
         expect(data.items).toEqual([
-            expect.objectContaining({ quantity: 2, name: 'Pizza Margarita', subtotal: 200, seat: null }),
-            expect.objectContaining({ quantity: 1, name: 'Cola', subtotal: 30, seat: 2 }),
+            expect.objectContaining({ quantity: 2, name: 'Pizza Margarita', seat: null }),
+            expect.objectContaining({ quantity: 1, name: 'Cola', seat: 2 }),
         ]);
-        expect(await screen.findByRole('status')).toHaveTextContent('Pedido impreso.');
+        expect(data.items[0]).not.toHaveProperty('subtotal');
+        expect(await screen.findByRole('status')).toHaveTextContent('Comanda impresa.');
         expect(api.preinvoice).not.toHaveBeenCalled();
         expect(printer.printInvoice).not.toHaveBeenCalled();
+    });
+
+    it('an empty comment prints none; Cancelar on the sheet prints nothing', async () => {
+        const { printer } = setup();
+        await screen.findAllByText('Pizza Margarita');
+        fireEvent.click(screen.getByRole('button', { name: 'Imprimir comanda' }));
+        const sheet = await screen.findByRole('dialog', { name: 'Imprimir comanda' });
+        expect(within(sheet).getByLabelText('Comentario (opcional)')).toHaveAttribute('maxlength', '200');
+        expect(within(sheet).getByLabelText('Comentario (opcional)')).toHaveAttribute('placeholder', 'Ej. no agregar mariscos, cliente alérgico');
+        fireEvent.click(within(sheet).getByRole('button', { name: 'Cancelar' }));
+        expect(screen.queryByRole('dialog', { name: 'Imprimir comanda' })).not.toBeInTheDocument();
+        expect(printer.printComanda).not.toHaveBeenCalled();
+        await printComandaFrom('   ');
+        await waitFor(() => expect(printer.printComanda).toHaveBeenCalledTimes(1));
+        expect(printer.printComanda.mock.calls[0][0].comment).toBeNull();
     });
 
     it('unsent drafts are left out and the message says so', async () => {
@@ -79,24 +105,22 @@ describe('OrderScreen printing', () => {
         await waitFor(() => expect(pizza).toBeEnabled());
         fireEvent.click(pizza);
         await screen.findByRole('button', { name: /Enviar a cocina · 1/ });
-        const sheet = await openMore();
-        fireEvent.click(await within(sheet).findByRole('button', { name: 'Imprimir pedido' }));
-        await waitFor(() => expect(printer.printOrder).toHaveBeenCalledTimes(1));
-        expect(printer.printOrder.mock.calls[0][0].items).toHaveLength(2);
-        expect(await screen.findByRole('status')).toHaveTextContent('Pedido impreso: no incluye 1 producto nuevo del ticket.');
+        await printComandaFrom();
+        await waitFor(() => expect(printer.printComanda).toHaveBeenCalledTimes(1));
+        expect(printer.printComanda.mock.calls[0][0].items).toHaveLength(2);
+        expect(await screen.findByRole('status')).toHaveTextContent('Comanda impresa: no incluye 1 producto nuevo del ticket.');
     });
 
     it('saved lines not sent to the kitchen print marked; a moved line without seat never reads "Otra mesa"', async () => {
         const { printer } = setup({
             order: orderOf([serverItem(1, 1, 'Pizza Margarita', { originTableId: 9 }), serverItem(3, 2, 'Cola', { sentAt: null })], { total: '115.00' }),
         });
-        const sheet = await openMore();
-        fireEvent.click(await within(sheet).findByRole('button', { name: 'Imprimir pedido' }));
-        await waitFor(() => expect(printer.printOrder).toHaveBeenCalledTimes(1));
-        const [pizza, cola] = printer.printOrder.mock.calls[0][0].items;
+        await printComandaFrom();
+        await waitFor(() => expect(printer.printComanda).toHaveBeenCalledTimes(1));
+        const [pizza, cola] = printer.printComanda.mock.calls[0][0].items;
         expect(pizza).toMatchObject({ unsent: false, originTableNumber: null });
         expect(cola).toMatchObject({ unsent: true });
-        expect(await screen.findByRole('status')).toHaveTextContent('Pedido impreso: 1 producto marcado (sin enviar).');
+        expect(await screen.findByRole('status')).toHaveTextContent('Comanda impresa: 1 producto marcado (sin enviar).');
     });
 
     it('the full ticket screen offers the print actions and shows their result', async () => {
@@ -104,17 +128,20 @@ describe('OrderScreen printing', () => {
         await screen.findAllByText('Pizza Margarita');
         fireEvent.click(screen.getByRole('button', { name: /Ver ticket completo|Ticket completo|Ampliar/ }));
         const full = await screen.findByRole('region', { name: 'Ticket completo' });
-        fireEvent.click(within(full).getByRole('button', { name: 'Más acciones' }));
-        fireEvent.click(await within(await screen.findByRole('dialog', { name: 'Más acciones' })).findByRole('button', { name: 'Imprimir pedido' }));
-        await waitFor(() => expect(printer.printOrder).toHaveBeenCalledTimes(1));
-        expect(await within(full).findByRole('status')).toHaveTextContent('Pedido impreso.');
+        await printComandaFrom('', full);
+        await waitFor(() => expect(printer.printComanda).toHaveBeenCalledTimes(1));
+        expect(await within(full).findByRole('status')).toHaveTextContent('Comanda impresa.');
+        // The sidebar keeps only the filters; the actions sit in the bottom row.
+        const side = full.querySelector('.full-side') as HTMLElement;
+        for (const name of ['Cobrar', 'Dividir', 'Más acciones']) expect(within(side).queryByRole('button', { name })).not.toBeInTheDocument();
+        const row = within(full).getByRole('group', { name: 'Acciones del ticket' });
+        expect(within(row).getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(['Enviar a cocina', 'Imprimir comanda', 'Cobrar', 'Dividir', 'Más acciones']);
     });
 
     it('a printer failure is explained', async () => {
-        setup({ printer: { printOrder: vi.fn().mockRejectedValue(new PrinterError('unavailable')) } });
-        const sheet = await openMore();
-        fireEvent.click(await within(sheet).findByRole('button', { name: 'Imprimir pedido' }));
-        expect(await screen.findByRole('alert')).toHaveTextContent(/^No se pudo imprimir el pedido: /);
+        setup({ printer: { printComanda: vi.fn().mockRejectedValue(new PrinterError('unavailable')) } });
+        await printComandaFrom();
+        expect(await screen.findByRole('alert')).toHaveTextContent(/^No se pudo imprimir la comanda: /);
     });
 
     it('a print failure after the pre-invoice survives later order reloads', async () => {
@@ -171,16 +198,30 @@ describe('OrderScreen printing', () => {
         expect(api.preinvoice).not.toHaveBeenCalled();
     });
 
-    it('without invoices.issue only Imprimir pedido is offered', async () => {
+    it('without invoices.issue: Imprimir comanda in the row, no Imprimir cuenta in the menu, no Cobrar/Dividir', async () => {
         setup({ permissions: ['orders.view', 'orders.edit'] });
+        expect(await screen.findByRole('button', { name: 'Imprimir comanda' })).toBeInTheDocument();
+        for (const name of ['Cobrar', 'Dividir']) expect(screen.queryByRole('button', { name })).not.toBeInTheDocument();
         const sheet = await openMore();
-        expect(await within(sheet).findByRole('button', { name: 'Imprimir pedido' })).toBeInTheDocument();
         expect(within(sheet).queryByRole('button', { name: 'Imprimir cuenta' })).not.toBeInTheDocument();
+        expect(within(sheet).queryByRole('button', { name: 'Imprimir comanda' })).not.toBeInTheDocument();
     });
 
-    it('a waiter without orders.edit still reaches the print actions', async () => {
+    it('a waiter without orders.edit still gets Imprimir comanda; nothing else to put in "···"', async () => {
         setup({ permissions: ['orders.view'] });
-        const sheet = await openMore();
-        expect(await within(sheet).findByRole('button', { name: 'Imprimir pedido' })).toBeInTheDocument();
+        expect(await screen.findByRole('button', { name: 'Imprimir comanda' })).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Enviar a cocina' })).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Más acciones' })).not.toBeInTheDocument();
+    });
+
+    it('the panel action row is icon-only, in order, with full names as aria-label and title', async () => {
+        setup();
+        const rows = await screen.findAllByRole('group', { name: 'Acciones del ticket' });
+        const buttons = within(rows[0]).getAllByRole('button');
+        expect(buttons.map((b) => b.getAttribute('aria-label'))).toEqual(['Enviar a cocina', 'Imprimir comanda', 'Cobrar', 'Dividir', 'Más acciones']);
+        for (const b of buttons) {
+            expect(b.getAttribute('title')).toBe(b.getAttribute('aria-label'));
+            expect(b.textContent?.trim()).toBe(''); // icon only (a send count badge is the only text)
+        }
     });
 });

@@ -38,8 +38,8 @@ export interface PrintOut {
      * without printer does no work and fails with `PrinterError('not-configured')`.
      */
     printInvoice(load: () => Promise<PrintableInvoiceSnapshot>, kind: InvoiceKind): Promise<void>;
-    /** "Imprimir pedido": the non-fiscal ticket of the order as the tablet shows it. Issues nothing on the server. */
-    printOrder(order: OrderTicketData): Promise<void>;
+    /** "Imprimir comanda": the order as the tablet shows it, without money. Issues nothing on the server. */
+    printComanda(order: OrderTicketData): Promise<void>;
     shareText(text: string): Promise<void>;
     sharePdf(blob: Blob, name: string): Promise<void>;
 }
@@ -91,7 +91,7 @@ export const printOut: PrintOut = {
         const snapshot = await load();
         await printService.printBytes((cfg) => invoiceTicket(snapshot, kind, cfg));
     },
-    async printOrder(order) {
+    async printComanda(order) {
         if (!printService) throw new PrinterUnavailable();
         if (!(await printService.config())) throw new PrinterError('not-configured');
         await printService.printBytes((cfg) => orderTicket(order, cfg));

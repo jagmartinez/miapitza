@@ -156,10 +156,13 @@
 }
 
 .sent-card-head {
+    align-self: stretch;
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 12px;
     min-height: 40px;
+    padding: 0 4px;
 }
 
 .sent-ver {
@@ -360,9 +363,6 @@
     padding-right: 16px;
 }
 
-.frow-sum {
-    font-variant-numeric: tabular-nums;
-}
 
 .frow {
     height: 100%;
@@ -415,15 +415,25 @@
 .full-foot {
     display: flex;
     justify-content: flex-end;
+    align-items: center;
     gap: 10px;
     padding: 8px 16px;
     border-top: var(--hair) solid var(--line);
+}
+
+.full-foot .ticket-actions {
+    flex: 0 1 420px;
 }
 
 .full-foot .btn {
     min-height: 48px;
     padding: 0 22px;
     font-size: 14px;
+}
+
+.full-foot .ticket-actions .icon-action {
+    min-height: 52px;
+    padding: 0;
 }
 
 .ticket-unsent {
@@ -565,4 +575,24 @@
 }
 .trow-edit-seat .row-link svg {
     display: none;
+}
+
+/* TextSheet (comanda comment, line note): a short multi-line text. */
+.sheet-textarea {
+    min-height: 88px;
+    box-sizing: border-box;
+    padding: 10px 12px;
+    font: inherit;
+    font-size: 16px;
+    color: var(--text);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    resize: none;
+}
+
+.sheet-count {
+    margin: 4px 0 12px;
+    font-size: 12px;
+    text-align: right;
 }

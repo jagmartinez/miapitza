@@ -402,22 +402,43 @@
     font-variant-numeric: tabular-nums;
 }
 
-.ticket-send {
-    min-height: 52px;
-    font-size: 16px;
-    font-weight: 500;
-}
-
-.ticket-secondary {
+/* One row of icon-only actions (TicketActionBar): Enviar a cocina, Imprimir comanda, Cobrar, Dividir, ···.
+   Every button is at least 44px; the row fits the 380px aside with all five. */
+.ticket-actions {
     display: flex;
     gap: 6px;
 }
 
-.ticket-secondary .btn {
-    flex: 1;
-    min-height: 48px;
-    font-size: 14px;
-    font-weight: 400;
+.ticket-actions .icon-action {
+    position: relative;
+    flex: 1 1 0;
+    min-width: 44px;
+    min-height: 52px;
+    padding: 0;
+    display: grid;
+    place-items: center;
+}
+
+/* Enviar a cocina is the main action: a little wider than the others. */
+.ticket-actions .ticket-send {
+    flex-grow: 1.6;
+}
+
+.icon-action-badge {
+    position: absolute;
+    top: 4px;
+    right: 6px;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 4px;
+    box-sizing: border-box;
+    border-radius: 9px;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 18px;
+    text-align: center;
+    background: var(--bg);
+    color: var(--text);
 }
 
 .ticket-unsent-ghost {
@@ -429,32 +450,3 @@
     visibility: hidden;
 }
 
-.ticket-sendrow {
-    display: flex;
-    gap: 6px;
-}
-
-.ticket-sendrow .ticket-send {
-    flex: 1;
-}
-
-.ticket-sendrow .icon-btn {
-    flex: none;
-    width: 48px;
-    padding: 0;
-    display: grid;
-    place-items: center;
-}
-
-.ticket-secondary .icon-btn:only-child {
-    flex: 1;
-    width: auto;
-}
-
-.ticket-secondary .icon-btn {
-    flex: none;
-    width: 48px;
-    padding: 0;
-    display: grid;
-    place-items: center;
-}

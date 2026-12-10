@@ -38,7 +38,7 @@ import { useOrderDraft } from './useOrderDraft';
 import { printOut, type PrintOut } from '../../print/printOut';
 import { issueAndPrintBill, printFailureMessage } from '../../print/billPrint';
 import { BillConfirm } from '../tables/BillConfirm';
-import { DEFAULT_CURRENCY_SYMBOL } from '@web/utils/currency';
+import { ComandaSheet } from './ComandaSheet';
 import type { OrderTicketLine } from '@web/printing/escpos/templates';
 import { foreignTable, tableSeatCount, useSeatAccounts } from './seats';
 import './order.css';
@@ -86,7 +86,7 @@ export interface OrderScreenProps {
     /** Branch shown on the printed order ticket. */
     branchName?: string | null;
     /** Bluetooth printing; the print actions only exist when this tablet has a printer configured. */
-    printer?: Partial<Pick<PrintOut, 'configured' | 'printOrder' | 'printInvoice'>>;
+    printer?: Partial<Pick<PrintOut, 'configured' | 'printComanda' | 'printInvoice'>>;
 }
 
 const LIVE_EVENTS = ['ORDER_UPDATE', 'ORDER_READY', 'KITCHEN_NOTIFICATION', 'TABLE_STATUS_CHANGED'] as const;
@@ -636,15 +636,22 @@ export function OrderScreen(props: OrderScreenProps) {
     };
 
     /**
-     * "Imprimir pedido": what is saved on the order, with the server's totals. Saved lines not sent to the kitchen yet print
+     * "Imprimir comanda": what is saved on the order, without any money. Saved lines not sent to the kitchen yet print
      * marked "(sin enviar)"; local drafts and lines still in the offline queue are not on the order yet: they never print.
+     * A sheet asks first for an optional print-only comment.
      */
-    const printOrderTicket = () => {
-        if (!printer.printOrder) return;
+    const [comandaOpen, setComandaOpen] = useState(false);
+    const openComanda = () => {
+        if (!printer.printComanda) return;
         if (serverLines.length === 0) {
             setNotice('No hay productos guardados en el pedido para imprimir.');
             return;
         }
+        setComandaOpen(true);
+    };
+    const printComanda = (comment: string) => {
+        setComandaOpen(false);
+        if (!printer.printComanda) return;
         const left = draft.count + queuedLines.reduce((n, l) => n + l.quantity, 0);
         const marked = sumQuantity(unsentOnServer);
         const items: OrderTicketLine[] = serverLines.map((l) => {
@@ -654,7 +661,6 @@ export function OrderScreen(props: OrderScreenProps) {
                 name: l.name,
                 modifiers: l.modifiers,
                 notes: l.notes?.trim() || null,
-                subtotal: l.subtotal,
                 seat: l.seat ?? null,
                 // An unknown origin table only reads "Otra mesa" next to a seat (as on screen); a line without seat prints nothing.
                 originTableNumber: origin == null ? null : (tableNumbers.get(origin) ?? (l.seat != null ? 'Otra mesa' : null)),
@@ -668,24 +674,17 @@ export function OrderScreen(props: OrderScreenProps) {
             date: new Date().toISOString(),
             waiter: typeof order?.user?.name === 'string' ? order.user.name : user.name,
             guests,
-            currencySymbol: DEFAULT_CURRENCY_SYMBOL,
+            comment: comment.trim() || null,
             items,
-            subtotal: pricing.subtotal,
-            discount: pricing.discount,
-            discountLabel: pricing.label,
-            // Same IVA as the ticket footer: the server field, or what is left between subtotal, discount, tip and total.
-            tax: pricing.tax ?? Math.max(0, sentTotal - (pricing.subtotal - pricing.discount) - pricing.tip),
-            tip: pricing.tip,
-            total: sentTotal,
         };
         void printWith(async () => {
-            await printer.printOrder!(data);
+            await printer.printComanda!(data);
             const notes = [
                 marked > 0 ? `${plural(marked, 'producto marcado', 'productos marcados')} (sin enviar)` : null,
                 left > 0 ? `no incluye ${plural(left, 'producto nuevo', 'productos nuevos')} del ticket` : null,
             ].filter(Boolean);
-            return notes.length ? `Pedido impreso: ${notes.join('; ')}.` : 'Pedido impreso.';
-        }, 'el pedido');
+            return notes.length ? `Comanda impresa: ${notes.join('; ')}.` : 'Comanda impresa.';
+        }, 'la comanda');
     };
 
     const canPrintBill = hasPrinter && !!api.preinvoice && !!printer.printInvoice && can(user, 'invoices.issue') && !order?.invoiceNumber;
@@ -721,7 +720,7 @@ export function OrderScreen(props: OrderScreenProps) {
         onSplit: onSplit ?? (() => openPayment('split')),
         onDiscount: onDiscount ?? openDiscount,
         onMore,
-        onPrintOrder: hasPrinter && printer.printOrder ? printOrderTicket : undefined,
+        onPrintComanda: hasPrinter && printer.printComanda ? openComanda : undefined,
         onPrintBill: canPrintBill ? printBill : undefined,
         printing,
     };
@@ -857,6 +856,7 @@ export function OrderScreen(props: OrderScreenProps) {
                     <PaymentScreen api={api} user={user} orderId={orderId} plans={props.plans} loadCash={props.loadCash} onOpenCash={props.onOpenCash} ownerKey={ownerKey} initialMode={payment} onClose={paymentClosed} onFinished={paymentFinished} onSurvey={paymentSurvey} />
                 </Suspense>
             )}
+            {comandaOpen && <ComandaSheet onCancel={() => setComandaOpen(false)} onPrint={printComanda} />}
             {confirmBill && (
                 <BillConfirm
                     onCancel={() => setConfirmBill(false)}

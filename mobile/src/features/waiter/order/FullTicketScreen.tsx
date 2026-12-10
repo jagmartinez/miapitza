@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { TicketList, type ListRow } from './TicketList';
-import { IconCheck, IconDots, IconX } from '../../../ui/Icon';
+import { IconCheck, IconX } from '../../../ui/Icon';
 import { minutesSince, money, sumQuantity, type LineState, type ServerLine } from './orderModel';
-import { hasMoreActions, MoreActionsSheet, seatLabelFor, type SeatTables, type SeatTarget, type TicketActions, type TicketSeats } from './TicketPanel';
+import { MoreActionsSheet, TicketActionBar, seatLabelFor, type SeatTables, type SeatTarget, type TicketActions, type TicketSeats } from './TicketPanel';
 import { SeatSheet } from './SeatPicker';
 import type { QueuedLine } from '../../../data/offlineQueue';
 import type { DraftTicketLine } from './useOrderDraft';
@@ -54,7 +54,7 @@ export interface FullTicketProps {
     error: string | null;
     /** Informational line (print progress / result); hidden while there is an error. */
     status?: string | null;
-    actions: Pick<TicketActions, 'canPay' | 'canSplit' | 'onPay' | 'onSplit' | 'canDiscount' | 'onDiscount' | 'onMore' | 'onPrintOrder' | 'onPrintBill' | 'printing'>;
+    actions: Pick<TicketActions, 'canPay' | 'canSplit' | 'onPay' | 'onSplit' | 'canDiscount' | 'onDiscount' | 'onMore' | 'onPrintComanda' | 'onPrintBill' | 'printing'>;
     onDeliver: (itemIds: number[]) => void;
     onSend: () => void;
     onBack: () => void;
@@ -78,7 +78,6 @@ export function FullTicketScreen({ title, subtitle, total, drafts, serverLines, 
         const id = setInterval(() => setNow(Date.now()), CLOCK_TICK_MS);
         return () => clearInterval(id);
     }, []);
-    const showMore = hasMoreActions(actions);
 
     const all = useMemo<FullRow[]>(
         () => [
@@ -156,9 +155,9 @@ export function FullTicketScreen({ title, subtitle, total, drafts, serverLines, 
                 key: `h:${g}`,
                 height: 32,
                 node: (
+                    // No amount here: the header total is the only total on this screen (a group sum right under it read as a second total).
                     <h3 className="ticket-section">
                         <span>{label}</span>
-                        <span className="frow-sum">{money(members.reduce((n, r) => n + r.price, 0))}</span>
                     </h3>
                 ),
             });
@@ -246,22 +245,6 @@ export function FullTicketScreen({ title, subtitle, total, drafts, serverLines, 
                             </button>
                         ))}
                     </div>
-                    <span className="grow" />
-                    {actions.canSplit && (
-                        <button type="button" className="btn btn-outline" disabled={!actions.onSplit} onClick={actions.onSplit}>
-                            Dividir
-                        </button>
-                    )}
-                    {actions.canPay && (
-                        <button type="button" className="btn btn-outline" disabled={!actions.onPay} onClick={actions.onPay}>
-                            Cobrar
-                        </button>
-                    )}
-                    {showMore && (
-                        <button type="button" className="btn btn-outline icon-btn" aria-label="Más acciones" onClick={() => setMoreOpen(true)}>
-                            <IconDots size={20} stroke={1.5} aria-hidden />
-                        </button>
-                    )}
                 </aside>
                 {moreOpen && <MoreActionsSheet actions={actions} onClose={() => setMoreOpen(false)} />}
                 {seatFor && seats && (
@@ -294,11 +277,7 @@ export function FullTicketScreen({ title, subtitle, total, drafts, serverLines, 
                                 {`Entregar listos · ${readyUnits}`}
                             </button>
                         )}
-                        {canEdit && (
-                            <button type="button" className="btn btn-primary" disabled={sendCount === 0 || sending} onClick={onSend}>
-                                {sendCount > 0 ? `Enviar a cocina · ${sendCount}` : 'Enviar a cocina'}
-                            </button>
-                        )}
+                        <TicketActionBar sendCount={sendCount} sending={sending} canEdit={canEdit} actions={actions} onSend={onSend} onMore={() => setMoreOpen(true)} />
                     </footer>
                 </div>
             </div>
