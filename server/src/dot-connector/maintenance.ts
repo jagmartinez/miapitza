@@ -4,6 +4,9 @@ import { DCR_UNUSED_TTL_MS, MAINTENANCE_EVERY_MS } from './constants';
 import type { DotConnectorHandle } from './index';
 import { logDot } from './log';
 import {
+    cancelProposalsOfRevokedFamilies, expireDueProposals, purgeClosedProposals, reconcileStaleApplying,
+} from './proposals/maintenance';
+import {
     deleteUnusedDcrClients, listExpiredGrants, listGrantsRevokedBetween, listRejectionsBetween, purgeExpired, revokeGrant,
 } from './repo';
 
@@ -40,12 +43,29 @@ export async function revokeExpiredFamilies(now: Date): Promise<number> {
     return revocadas;
 }
 
-/** Purga solicitudes, códigos, pre-autorizaciones, tokens y rechazos vencidos, y DCR sin uso de más de 7 días. */
-export async function runDotMaintenance(now: Date, cfg: DotConfig): Promise<{ purgados: number; clientesBorrados: number }> {
+export interface DotMaintenanceResult {
+    purgados: number;
+    clientesBorrados: number;
+    vencidas: number;
+    canceladas: number;
+    reconciliadas: number;
+    propuestasPurgadas: number;
+}
+
+/**
+ * Purga solicitudes, códigos, pre-autorizaciones, tokens y rechazos vencidos, y DCR sin uso de más de 7 días;
+ * y mantiene las propuestas: cancela las de familias revocadas o vencidas, vence las pendientes, reconcilia
+ * las `APPLYING` atascadas y borra las cerradas hace más de 30 días.
+ */
+export async function runDotMaintenance(now: Date, cfg: DotConfig): Promise<DotMaintenanceResult> {
     await revokeExpiredFamilies(now);
     const purgados = await purgeExpired(now, cfg.refreshGraceMs);
     const clientesBorrados = await deleteUnusedDcrClients(new Date(now.getTime() - DCR_UNUSED_TTL_MS));
-    return { purgados, clientesBorrados };
+    const canceladas = await cancelProposalsOfRevokedFamilies(now);
+    const vencidas = await expireDueProposals(now);
+    const reconciliadas = await reconcileStaleApplying(now);
+    const propuestasPurgadas = await purgeClosedProposals(now);
+    return { purgados, clientesBorrados, vencidas, canceladas, reconciliadas, propuestasPurgadas };
 }
 
 /** Registra `dot_alerta` por cada familia revocada y cada rechazo en `(since, until]`. Devuelve cuántas. */
@@ -92,7 +112,7 @@ export function startDotMaintenance(h: DotConnectorHandle, deps: { now?: () => D
             }
             try {
                 const r = await runDotMaintenance(now, h.cfg);
-                if (r.purgados > 0 || r.clientesBorrados > 0) logDot('dot_mantenimiento', r);
+                if (Object.values(r).some(v => v > 0)) logDot('dot_mantenimiento', { ...r });
             } catch (error) {
                 fail('purga', error);
             }

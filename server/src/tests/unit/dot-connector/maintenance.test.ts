@@ -16,6 +16,7 @@ function mockPrisma() {
     jest.spyOn(prisma.dotRejectedAttempt, 'deleteMany').mockResolvedValue(del as never);
     jest.spyOn(prisma.oAuthToken, 'updateMany').mockResolvedValue(del as never);
     jest.spyOn(prisma.oAuthClient, 'deleteMany').mockResolvedValue(del as never);
+    jest.spyOn(prisma.dotDecisionProposal, 'findMany').mockResolvedValue([] as never);
     const grants = jest.spyOn(prisma.oAuthGrant, 'findMany').mockResolvedValue([] as never);
     const rejections = jest.spyOn(prisma.dotRejectedAttempt, 'findMany').mockResolvedValue([] as never);
     // `oAuthGrant.findMany` también lo usa el borrado de DCR: solo cuentan las ventanas de alertas.
@@ -24,7 +25,7 @@ function mockPrisma() {
 }
 
 const flush = async () => {
-    for (let i = 0; i < 20; i += 1) await Promise.resolve();
+    for (let i = 0; i < 80; i += 1) await Promise.resolve();
 };
 
 describe('startDotMaintenance', () => {

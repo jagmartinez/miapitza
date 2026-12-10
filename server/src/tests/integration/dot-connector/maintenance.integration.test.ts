@@ -4,6 +4,8 @@ import prisma from '../../../utils/prisma';
 import { sha256Hex } from '../../../dot-connector/crypto';
 import { createCode, createPreAuth, upsertClient } from '../../../dot-connector/repo';
 import { logDotAlerts, runDotMaintenance, startDotMaintenance } from '../../../dot-connector/maintenance';
+import { proposalFingerprint } from '../../../dot-connector/proposals/repo';
+import { CLOSED_MESSAGES } from '../../../dot-connector/proposals/cancel';
 import { makeTestCfg } from './test-app';
 
 const RUN = `${Date.now()}_${process.pid}`;
@@ -63,6 +65,9 @@ async function grant(s: Seeded, clientId: string, over: { revokedAt?: Date; revo
 
 afterAll(async () => {
     const companyIds = seeded.map(s => s.companyId);
+    await prisma.dotDecisionProposal.deleteMany({ where: { companyId: { in: companyIds } } });
+    await prisma.leaveRequest.deleteMany({ where: { companyId: { in: companyIds } } });
+    await prisma.leaveType.deleteMany({ where: { companyId: { in: companyIds } } });
     await prisma.oAuthToken.deleteMany({ where: { companyId: { in: companyIds } } });
     await prisma.auditLog.deleteMany({ where: { companyId: { in: companyIds } } });
     await prisma.oAuthGrant.deleteMany({ where: { companyId: { in: companyIds } } });
@@ -204,5 +209,173 @@ describe('mantenimiento del conector dot (BD real)', () => {
         const err = logs.find(l => l.includes('dot_mantenimiento_error'));
         expect(err).toBeDefined();
         expect(JSON.parse(err!)).toEqual(expect.objectContaining({ fase: 'purga', error: expect.objectContaining({ message: 'bd caída' }) }));
+    });
+});
+
+
+describe('mantenimiento de propuestas (BD real)', () => {
+    const MIN = 60_000;
+    let seq = 0;
+
+    interface Ctx { s: Seeded; clientId: string; familyId: string; leaveTypeId: number }
+    async function ctx(tag: string, grantOver: Parameters<typeof grant>[2] = {}): Promise<Ctx> {
+        const s = await seedCompany(`P${tag}`);
+        const clientId = await client(`prop-${tag}`, 'CIMD', ago(DAY));
+        const familyId = await grant(s, clientId, grantOver);
+        const lt = await prisma.leaveType.create({ data: { companyId: s.companyId, code: `L${tag}${RUN}`.slice(0, 50), name: 'Vacaciones' } });
+        return { s, clientId, familyId, leaveTypeId: lt.id };
+    }
+
+    async function leave(c: Ctx, over: { status?: 'PENDING' | 'APPROVED' | 'REJECTED'; decidedAt?: Date; decidedById?: number } = {}) {
+        seq += 1;
+        const day = new Date(Date.UTC(2026, 5, 1) + seq * DAY);
+        const r = await prisma.leaveRequest.create({
+            data: {
+                companyId: c.s.companyId, userId: c.s.userId, leaveTypeId: c.leaveTypeId, startDate: day, endDate: day,
+                fraction: 'FULL_DAY', requestedAmount: 1, balanceUnit: 'DAYS', reason: 'Trámite', status: over.status ?? 'PENDING',
+                requestedById: c.s.userId, submittedAt: ago(DAY),
+                ...(over.decidedAt ? { decidedAt: over.decidedAt, decidedById: over.decidedById ?? c.s.userId } : {}),
+            },
+        });
+        return r.id;
+    }
+
+    async function proposal(c: Ctx, requestId: number, over: {
+        status?: 'PENDING_CONFIRMATION' | 'APPLYING' | 'CONFIRMED' | 'CANCELLED'; expiresAt?: Date;
+        applyingAt?: Date | null; firstApplyingAt?: Date | null; closedAt?: Date | null; familyId?: string;
+    } = {}) {
+        const status = over.status ?? 'PENDING_CONFIRMATION';
+        const open = status === 'PENDING_CONFIRMATION' || status === 'APPLYING';
+        return prisma.dotDecisionProposal.create({
+            data: {
+                companyId: c.s.companyId, userId: c.s.userId, familyId: over.familyId ?? c.familyId, clientId: c.clientId, kind: 'LEAVE', requestId,
+                decision: 'APPROVED', reason: 'Cumple', fingerprint: proposalFingerprint('LEAVE', requestId, 'APPROVED', null, 'Cumple'),
+                pendingKey: open ? `${c.s.userId}:LEAVE:${requestId}` : null, status,
+                expiresAt: over.expiresAt ?? new Date(NOW.getTime() + DAY), applyingAt: over.applyingAt ?? null,
+                firstApplyingAt: over.firstApplyingAt ?? null, closedAt: over.closedAt ?? (open ? null : ago(HOUR)),
+            },
+        });
+    }
+
+    const row = (id: number) => prisma.dotDecisionProposal.findUnique({ where: { id } });
+    const auditCount = (companyId: number, action: string) => prisma.auditLog.count({ where: { companyId, action: action as never } });
+
+    it('vence la pendiente y audita una vez aunque corra dos veces', async () => {
+        const c = await ctx('exp');
+        const vencida = await proposal(c, await leave(c), { expiresAt: ago(MIN) });
+        const vigente = await proposal(c, await leave(c));
+
+        const r1 = await runDotMaintenance(NOW, cfg);
+        const r2 = await runDotMaintenance(NOW, cfg);
+
+        expect(r1.vencidas).toBeGreaterThanOrEqual(1);
+        expect(await row(vencida.id)).toMatchObject({ status: 'EXPIRED', pendingKey: null });
+        expect((await row(vencida.id))!.closedAt).not.toBeNull();
+        expect(await row(vigente.id)).toMatchObject({ status: 'PENDING_CONFIRMATION' });
+        expect(r2).toMatchObject({ vencidas: expect.any(Number) });
+        expect(await auditCount(c.s.companyId, 'DOT_DECISION_EXPIRED')).toBe(1);
+    });
+
+    it('pendiente de una familia revocada a mano en la BD → CANCELLED CONEXION_REVOCADA', async () => {
+        const c = await ctx('rev', { revokedAt: ago(HOUR), revokedReason: 'MANUAL' });
+        const abierta = await proposal(c, await leave(c));
+        const aplicando = await proposal(c, await leave(c), { status: 'APPLYING', applyingAt: ago(MIN), firstApplyingAt: ago(MIN) });
+
+        const r = await runDotMaintenance(NOW, cfg);
+
+        expect(r.canceladas).toBeGreaterThanOrEqual(1);
+        expect(await row(abierta.id)).toMatchObject({ status: 'CANCELLED', closedCode: 'CONEXION_REVOCADA', closedMessage: CLOSED_MESSAGES.CONEXION_REVOCADA, pendingKey: null });
+        // Una aplicación en curso no se detiene.
+        expect(await row(aplicando.id)).toMatchObject({ status: 'APPLYING' });
+        expect(await auditCount(c.s.companyId, 'DOT_DECISION_CANCELLED')).toBe(1);
+    });
+
+    it('pendiente de una familia con familyExpiresAt pasado y sin revokedAt → CANCELLED CONEXION_VENCIDA', async () => {
+        const c = await ctx('ven', { familyExpiresAt: ago(MIN) });
+        const abierta = await proposal(c, await leave(c));
+
+        await runDotMaintenance(NOW, cfg);
+
+        expect(await row(abierta.id)).toMatchObject({ status: 'CANCELLED', closedCode: 'CONEXION_VENCIDA', closedMessage: CLOSED_MESSAGES.CONEXION_VENCIDA });
+    });
+
+    it('APPLYING de hace 11 min con la solicitud decidida por el usuario (mismos minutos) después de firstApplyingAt → CONFIRMED', async () => {
+        const c = await ctx('rc1');
+        const requestId = await leave(c, { status: 'APPROVED', decidedAt: ago(10 * MIN) });
+        const p = await proposal(c, requestId, { status: 'APPLYING', applyingAt: ago(11 * MIN), firstApplyingAt: ago(11 * MIN) });
+
+        const r = await runDotMaintenance(NOW, cfg);
+
+        expect(r.reconciliadas).toBeGreaterThanOrEqual(1);
+        expect(await row(p.id)).toMatchObject({ status: 'CONFIRMED', pendingKey: null });
+        expect(await auditCount(c.s.companyId, 'DOT_DECISION_CONFIRMED')).toBe(1);
+    });
+
+    it('APPLYING de hace 11 min, liberado y reclamado de nuevo, con la decisión entre firstApplyingAt y applyingAt → CONFIRMED (no YA_RESUELTA)', async () => {
+        const c = await ctx('rc2');
+        const requestId = await leave(c, { status: 'APPROVED', decidedAt: ago(15 * MIN) });
+        const p = await proposal(c, requestId, { status: 'APPLYING', applyingAt: ago(11 * MIN), firstApplyingAt: ago(20 * MIN) });
+
+        await runDotMaintenance(NOW, cfg);
+
+        expect(await row(p.id)).toMatchObject({ status: 'CONFIRMED' });
+    });
+
+    it('APPLYING de hace 11 min decidida por otro después → CANCELLED YA_RESUELTA', async () => {
+        const c = await ctx('rc3');
+        const requestId = await leave(c, { status: 'REJECTED', decidedAt: ago(10 * MIN) });
+        const p = await proposal(c, requestId, { status: 'APPLYING', applyingAt: ago(11 * MIN), firstApplyingAt: ago(11 * MIN) });
+
+        await runDotMaintenance(NOW, cfg);
+
+        expect(await row(p.id)).toMatchObject({ status: 'CANCELLED', closedCode: 'YA_RESUELTA', closedMessage: CLOSED_MESSAGES.YA_RESUELTA });
+    });
+
+    it('APPLYING de hace 11 min con la solicitud PENDING y la propuesta sin vencer → PENDING_CONFIRMATION', async () => {
+        const c = await ctx('rc4');
+        const p = await proposal(c, await leave(c), { status: 'APPLYING', applyingAt: ago(11 * MIN), firstApplyingAt: ago(11 * MIN) });
+
+        await runDotMaintenance(NOW, cfg);
+
+        const after = await row(p.id);
+        expect(after).toMatchObject({ status: 'PENDING_CONFIRMATION', applyingAt: null, pendingKey: `${c.s.userId}:LEAVE:${p.requestId}` });
+        // Conserva el primer reclamo.
+        expect(after!.firstApplyingAt).not.toBeNull();
+    });
+
+    it('APPLYING de hace 11 min con la solicitud PENDING y la propuesta vencida → EXPIRED', async () => {
+        const c = await ctx('rc5');
+        const p = await proposal(c, await leave(c), { status: 'APPLYING', applyingAt: ago(11 * MIN), firstApplyingAt: ago(11 * MIN), expiresAt: ago(MIN) });
+
+        await runDotMaintenance(NOW, cfg);
+
+        expect(await row(p.id)).toMatchObject({ status: 'EXPIRED', pendingKey: null });
+    });
+
+    it('APPLYING de hace 5 min no se toca', async () => {
+        const c = await ctx('rc6');
+        const requestId = await leave(c, { status: 'APPROVED', decidedAt: ago(4 * MIN) });
+        const p = await proposal(c, requestId, { status: 'APPLYING', applyingAt: ago(5 * MIN), firstApplyingAt: ago(5 * MIN) });
+
+        await runDotMaintenance(NOW, cfg);
+
+        expect(await row(p.id)).toMatchObject({ status: 'APPLYING' });
+    });
+
+    it('cerrada hace 31 días → borrada; hace 29 → se conserva; las abiertas nunca', async () => {
+        const c = await ctx('ret');
+        const vieja = await proposal(c, await leave(c), { status: 'CONFIRMED', closedAt: ago(31 * DAY) });
+        const reciente = await proposal(c, await leave(c), { status: 'CANCELLED', closedAt: ago(29 * DAY) });
+        const abierta = await proposal(c, await leave(c), { expiresAt: new Date(NOW.getTime() + 60 * DAY) });
+        // La reconciliación no la toca: `applyingAt` es nuevo.
+        const aplicando = await proposal(c, await leave(c), { status: 'APPLYING', applyingAt: ago(MIN), firstApplyingAt: ago(MIN) });
+
+        const r = await runDotMaintenance(NOW, cfg);
+
+        expect(r.propuestasPurgadas).toBeGreaterThanOrEqual(1);
+        expect(await row(vieja.id)).toBeNull();
+        expect(await row(reciente.id)).not.toBeNull();
+        expect(await row(abierta.id)).not.toBeNull();
+        expect(await row(aplicando.id)).not.toBeNull();
     });
 });
