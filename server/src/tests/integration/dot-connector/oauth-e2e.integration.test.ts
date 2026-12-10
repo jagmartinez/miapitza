@@ -103,7 +103,7 @@ async function seedCompany(): Promise<Seeded> {
     };
 }
 
-async function seed2faUser(secret: string) {
+async function seed2faUser(secret: string, recoveryCodes: string[] = []) {
     seq += 1;
     const tag = `${RUN}_${seq}`;
     const company = await prisma.company.create({ data: { name: `DOT_E2E_2FA_${tag}`, active: true } });
@@ -114,6 +114,7 @@ async function seed2faUser(secret: string) {
             name: `Dot e2e 2fa ${tag}`, email: `dot_e2e_2fa_${tag}@example.test`, username: `dot_e2e_2fa_${tag}`,
             password: await bcrypt.hash(PW, 4), roleId: role.id, companyId: company.id, status: 'ACTIVE',
             mustChangePassword: false, passwordChangedAt: new Date(), twoFactorEnabled: true, twoFactorSecret: secret,
+            twoFactorRecoveryCodes: await Promise.all(recoveryCodes.map(c => bcrypt.hash(c, 4))),
         },
     });
     return { userId: user.id, companyId: company.id, username: user.username };
@@ -409,6 +410,23 @@ describe('flujo completo', () => {
         const { code } = codeFrom(second);
         const tok = await tokenReq(app, codeBody(clientId, code, a.verifier));
         expect(tok.status).toBe(200);
+    });
+
+    it('12b. usuario con 2FA: un código de recuperación válido → 302 y el mismo código ya no sirve', async () => {
+        const recovery = `ab${RUN.replace(/\D/g, '').slice(-6)}-cd34`.toLowerCase();
+        const u = await seed2faUser(generateSecret(), [recovery]);
+        await createPreAuth({ userId: u.userId, companyId: u.companyId }, new Date(Date.now() - 1000));
+        const a = await openAuthorize(app, clientId);
+        const ok = await submitConsent(app, a.form, { usuario: u.username, password: PW, codigo: recovery });
+        expect(ok.status).toBe(302);
+        const tok = await tokenReq(app, codeBody(clientId, codeFrom(ok).code, a.verifier));
+        expect(tok.status).toBe(200);
+
+        await createPreAuth({ userId: u.userId, companyId: u.companyId }, new Date(Date.now() - 1000));
+        const b = await openAuthorize(app, clientId);
+        const reused = await submitConsent(app, b.form, { usuario: u.username, password: PW, codigo: recovery });
+        expect(reused.status).not.toBe(302);
+        expect(reused.headers.location).toBeUndefined();
     });
 
     it('13. segunda conexión con reemplazar=1 → la anterior REEMPLAZADA y /status con una sola conexión', async () => {

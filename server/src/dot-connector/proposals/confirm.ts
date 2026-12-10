@@ -47,6 +47,8 @@ const LIST_LIMIT = 50;
 const MSG_REINTENTAR = 'No se pudo aplicar; intenta de nuevo';
 const MSG_APLICANDO = 'Se está aplicando en MiaPitza; consulta su estado en unos segundos';
 const MSG_NO_ENCONTRADA = 'Propuesta no encontrada';
+const MSG_VENCIDA = 'La propuesta venció sin confirmarse';
+const MSG_OWNER_SCOPE = 'Esta operación de RH requiere alcance Owner sobre toda la empresa';
 const MSG_GENERICO = 'No se pudo aplicar la decisión; revísala en MiaPitza';
 
 /**
@@ -173,7 +175,7 @@ function resultadoDe(p: DotDecisionProposal, now: Date): ResultadoLote {
     switch (estadoPublico(p, now)) {
         case 'confirmada': return { id: p.id, resultado: 'confirmada', mensaje: null };
         case 'descartada': return { id: p.id, resultado: 'descartada', mensaje: null };
-        case 'vencida': return { id: p.id, resultado: 'vencida', mensaje: p.closedMessage };
+        case 'vencida': return { id: p.id, resultado: 'vencida', mensaje: p.closedMessage ?? MSG_VENCIDA };
         case 'cancelada': return { id: p.id, resultado: 'cancelada', mensaje: p.closedMessage };
         case 'fallida': return { id: p.id, resultado: 'fallida', mensaje: p.closedMessage };
         case 'aplicando': return { id: p.id, resultado: 'aplicando', mensaje: MSG_APLICANDO };
@@ -290,7 +292,7 @@ async function confirmOne(user: DecisionUser, id: number, now: Date): Promise<Re
             if (error.code === 'HR_OWNER_SCOPE_REQUIRED') {
                 // Carrera con un cambio de rol: sigue pendiente y no se pierde.
                 await releaseClaim(id, scope, now);
-                return { id, resultado: 'fallida', mensaje: error.message };
+                return { id, resultado: 'fallida', mensaje: MSG_OWNER_SCOPE };
             }
             if (error.code === 'HR_WORKFLOW_CAS_CONFLICT') return afterReconcile(p, now);
             const closedCode = error.code.slice(0, 64);
@@ -335,9 +337,11 @@ async function declineOne(user: DecisionUser, id: number, now: Date): Promise<Re
     if (p.status !== 'PENDING_CONFIRMATION') return resultadoDe(p, now);
     // Solo desde PENDING_CONFIRMATION: una APPLYING ya pasó por el step-up y no se descarta. No llama a RH.
     const expired = p.expiresAt.getTime() <= now.getTime();
-    const closed = await closeProposal(id, scope, expired ? 'EXPIRED' : 'DECLINED', ['PENDING_CONFIRMATION'], {}, now);
+    const closed = await closeProposal(
+        id, scope, expired ? 'EXPIRED' : 'DECLINED', ['PENDING_CONFIRMATION'], expired ? { closedMessage: MSG_VENCIDA } : {}, now,
+    );
     if (!closed) return currentResult(id, scope, now);
-    return expired ? { id, resultado: 'vencida', mensaje: null } : { id, resultado: 'descartada', mensaje: null };
+    return expired ? { id, resultado: 'vencida', mensaje: MSG_VENCIDA } : { id, resultado: 'descartada', mensaje: null };
 }
 
 export function declineProposals(user: DecisionUser, ids: number[], now: Date): Promise<ResultadoLote[]> {

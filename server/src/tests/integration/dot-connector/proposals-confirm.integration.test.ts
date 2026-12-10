@@ -444,14 +444,16 @@ describe('step-up', () => {
         await stillPending(p2.id);
     });
 
-    it('5 fallos de step-up no impiden el login web: el 6.º da 429 y un login correcto después da 200', async () => {
+    it('fallos de step-up hasta el bloqueo no impiden el login web: el 5.º da 429 y un login correcto después da 200', async () => {
         const a = await seedActor(A, 'LOCK');
         const s = await sessionOf(a);
         const p = await newProposal(a, 'OVERTIME', await newOvertime(A));
-        for (let i = 0; i < 5; i += 1) {
+        // El intento se cuenta antes de validar: el 5.º alcanza el umbral y ya no se valida.
+        for (let i = 0; i < 4; i += 1) {
             const res = await confirm(s, [p.id], '000000');
             expect(res.status).toBe(401);
         }
+        expect((await confirm(s, [p.id], '000000')).status).toBe(429);
         const spare = nextCode(a);
         const blocked = await confirm(s, [p.id], spare);
         expect(blocked.status).toBe(429);
@@ -470,6 +472,16 @@ describe('step-up', () => {
         const locked = await prisma.loginAttempt.findMany({ where: { userId: a.userId, lockedUntil: { not: null } } });
         expect(locked.length).toBeGreaterThan(0);
         expect(locked.every(r => r.ipKey.startsWith('dot-stepup:'))).toBe(true);
+    });
+
+    it('login web con código de recuperación: acepta uno válido y rechaza el mismo reutilizado', async () => {
+        const a = await seedActor(A, 'LOGINREC');
+        const code = nextCode(a);
+        const s = await webLogin(app, a.username, PW, code);
+        expect(s.csrf).toBeTruthy();
+        const reused = await request(app).post('/api/auth/login').send({ username: a.username, password: PW, twoFactorCode: code });
+        expect(reused.status).toBe(401);
+        expect(String(reused.headers['set-cookie'] ?? '')).not.toContain('auth_token=');
     });
 
     it('código de recuperación válido → confirma y el código queda consumido', async () => {
@@ -699,7 +711,7 @@ describe('confirmar', () => {
             const ot = await newOvertime(A);
             const p = await newProposal(a, 'OVERTIME', ot);
             const msg = 'Esta operación de RH requiere alcance Owner sobre toda la empresa';
-            hook.overtime = async () => { throw new HrWorkforceError(msg, 403, 'HR_OWNER_SCOPE_REQUIRED'); };
+            hook.overtime = async () => { throw new HrWorkforceError('texto variable con datos del empleado', 403, 'HR_OWNER_SCOPE_REQUIRED'); };
             const res = await confirm(s, [p.id], nextCode(a));
             expect(res.body.resultados).toEqual([{ id: p.id, resultado: 'fallida', mensaje: msg }]);
             await stillPending(p.id);
@@ -775,7 +787,7 @@ describe('confirmar', () => {
             const ot = await newOvertime(A);
             const p = await newProposal(a, 'OVERTIME', ot, { expiresAt: new Date(Date.now() - 1000) });
             const res = await confirm(s, [p.id], nextCode(a));
-            expect(res.body.resultados[0]).toMatchObject({ id: p.id, resultado: 'vencida' });
+            expect(res.body.resultados[0]).toMatchObject({ id: p.id, resultado: 'vencida', mensaje: 'La propuesta venció sin confirmarse' });
             expect(await proposalRow(p.id)).toMatchObject({ status: 'EXPIRED' });
             expect((await overtimeRow(ot)).status).toBe('PENDING');
         });
@@ -864,10 +876,10 @@ describe('rechazar', () => {
         await prisma.dotDecisionProposal.update({ where: { id: applying.id }, data: { status: 'APPLYING', applyingAt: new Date(), firstApplyingAt: new Date() } });
         const res = await decline(s, [old.id, applying.id], nextCode(a));
         expect(res.body.resultados).toEqual([
-            { id: old.id, resultado: 'vencida', mensaje: null },
+            { id: old.id, resultado: 'vencida', mensaje: 'La propuesta venció sin confirmarse' },
             { id: applying.id, resultado: 'aplicando', mensaje: expect.any(String) },
         ]);
-        expect((await proposalRow(old.id)).status).toBe('EXPIRED');
+        expect(await proposalRow(old.id)).toMatchObject({ status: 'EXPIRED', closedMessage: 'La propuesta venció sin confirmarse' });
         expect((await proposalRow(applying.id)).status).toBe('APPLYING');
     });
 });

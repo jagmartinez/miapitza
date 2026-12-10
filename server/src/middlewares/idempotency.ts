@@ -62,7 +62,10 @@ export function isSessionAuthPath(originalUrl: string): boolean {
 export function isCredentialBearingPath(originalUrl: string): boolean {
     let path = originalUrl.split('?')[0].toLowerCase().replace(/\/+/g, '/').replace(/\/+$/, '');
     path = path.replace(/^\/api(\/v\d+)?(?=\/|$)/, '');
-    return path === '/auth/me/pin' || /^\/orders\/[^/]+\/discount\/authorize$/.test(path);
+    return path === '/auth/me/pin'
+        || /^\/orders\/[^/]+\/discount\/authorize$/.test(path)
+        // Step-up 2FA del conector dot: el cuerpo lleva el código.
+        || /^\/dot-connector\/proposals\/(confirm|decline)$/.test(path);
 }
 
 export function resolveIdempotencyNamespace(req: Request): string {

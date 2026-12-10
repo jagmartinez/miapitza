@@ -56,7 +56,7 @@ describe('session-issuing auth routes bypass idempotency', () => {
 
 describe('credential-bearing routes bypass idempotency storage and replay', () => {
     it.each([
-        '/api/orders/12/discount/authorize', '/api/v1/orders/12/discount/authorize/',
+        '/api/orders/12/discount/authorize', '/api/v1/orders/12/discount/authorize/', '/api/dot-connector/proposals/confirm', '/api/dot-connector/proposals/decline/',
         '/api/ORDERS/12/Discount/Authorize?x=1', '/api/auth/me/pin', '/api//auth/ME/pin/',
     ])('%s is credential-bearing', (url) => { expect(isCredentialBearingPath(url)).toBe(true); });
 

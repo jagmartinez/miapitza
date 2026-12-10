@@ -68,12 +68,10 @@ describe('verifyStepUp', () => {
         expect(recordFailure).not.toHaveBeenCalled();
     });
 
-    it('usa validateCode y luego validateRecoveryCode; nunca bcrypt ni la contraseña', async () => {
-        validateRecovery.mockResolvedValue(true);
-        await verifyStepUp(USER, CODE, IP);
+    it('un código de 6 dígitos solo prueba validateCode (nunca bcrypt ni la contraseña)', async () => {
+        await expect(verifyStepUp(USER, CODE, IP)).rejects.toBeInstanceOf(StepUpError);
         expect(validateCode).toHaveBeenCalledWith(7, CODE);
-        expect(validateRecovery).toHaveBeenCalledWith(7, CODE);
-        expect(validateCode.mock.invocationCallOrder[0]).toBeLessThan(validateRecovery.mock.invocationCallOrder[0]);
+        expect(validateRecovery).not.toHaveBeenCalled();
         // Solo hay una lectura de usuario (twoFactorEnabled): no se pide ni se compara contraseña.
         expect(prisma.user.findUnique).toHaveBeenCalledTimes(1);
         expect(JSON.stringify(prisma.user.findUnique.mock.calls)).not.toMatch(/password/i);
@@ -88,7 +86,36 @@ describe('verifyStepUp', () => {
         validateRecovery.mockResolvedValue(false);
         const e = await fail(verifyStepUp(USER, 'x'.repeat(64), IP));
         expect(e).toMatchObject({ status: 401, code: 'STEP_UP_INVALIDO' });
+        expect(recordFailure).toHaveBeenCalledTimes(2);
+    });
+
+    it('anticipa el intento: se cuenta antes de validar y se vuelve a comprobar el bloqueo; el éxito lo limpia', async () => {
+        const calls: string[] = [];
+        assertAllowed.mockImplementation(async () => { calls.push('assert'); });
+        recordFailure.mockImplementation(async () => { calls.push('record'); });
+        validateCode.mockImplementation(async () => { calls.push('validate'); return true; });
+        recordSuccess.mockImplementation(async () => { calls.push('success'); });
+        await verifyStepUp(USER, CODE, IP);
+        expect(calls).toEqual(['assert', 'record', 'assert', 'validate', 'success']);
+    });
+
+    it('el intento que alcanza el bloqueo no llega a validar (429)', async () => {
+        assertAllowed.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('Account temporarily locked. Try again in 15 minutes'));
+        const e = await fail(verifyStepUp(USER, CODE, IP));
+        expect(e).toMatchObject({ status: 429, code: 'STEP_UP_BLOQUEADO' });
         expect(recordFailure).toHaveBeenCalledTimes(1);
+        expect(validateCode).not.toHaveBeenCalled();
+    });
+
+    it('20 peticiones en paralelo no validan más de 5 códigos por ventana de bloqueo', async () => {
+        let count = 0;
+        let locked = false;
+        assertAllowed.mockImplementation(async () => { if (locked) throw new Error('Account temporarily locked. Try again in 15 minutes'); });
+        recordFailure.mockImplementation(async () => { await new Promise(r => setTimeout(r, 1)); count += 1; if (count >= 5) { count = 0; locked = true; } });
+        validateCode.mockImplementation(async () => { await new Promise(r => setTimeout(r, 20)); return false; });
+        const out = await Promise.allSettled(Array.from({ length: 20 }, () => verifyStepUp(USER, CODE, IP)));
+        expect(validateCode.mock.calls.length).toBeLessThanOrEqual(5);
+        expect(out.every(o => o.status === 'rejected')).toBe(true);
     });
 
     it('un TOTP válido no prueba el código de recuperación', async () => {

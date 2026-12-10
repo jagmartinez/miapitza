@@ -36,21 +36,35 @@ export async function assert2fa(userId: number): Promise<void> {
     if (!row?.twoFactorEnabled) throw new StepUpError(403, 'REQUIERE_2FA', MSG_REQUIERE_2FA);
 }
 
-export async function verifyStepUp(user: DecisionUser, codigo: string, ip: string | undefined): Promise<void> {
-    await assert2fa(user.userId);
+/** Comprueba el bloqueo; el error de bloqueo de `LoginAttemptService` pasa a 429 y un fallo de BD se propaga. */
+async function assertNotLocked(userId: number, ip: string | undefined): Promise<void> {
     try {
-        await loginAttemptService.assertStepUpAllowed(user.userId, ip);
+        await loginAttemptService.assertStepUpAllowed(userId, ip);
     } catch (e) {
         if (isLockError(e)) throw new StepUpError(429, 'STEP_UP_BLOQUEADO', MSG_BLOQUEADO);
         throw e;
     }
+}
+
+/**
+ * El intento se cuenta ANTES de validar (la fila se actualiza con `FOR UPDATE`, así que las peticiones
+ * paralelas se serializan ahí) y después se vuelve a mirar el bloqueo: validar un código cuesta segundos
+ * (bcrypt de los códigos de recuperación) y comprobar-y-luego-contar dejaría pasar cientos de intentos a la vez.
+ * El éxito limpia el conteo; el intento que alcanza el umbral ya no se valida.
+ */
+export async function verifyStepUp(user: DecisionUser, codigo: string, ip: string | undefined): Promise<void> {
+    await assert2fa(user.userId);
+    await assertNotLocked(user.userId, ip);
+    await loginAttemptService.recordStepUpFailure(user.userId, ip);
+    await assertNotLocked(user.userId, ip);
 
     const code = String(codigo).trim();
-    // otplib lanza (no devuelve false) con un token que no tiene 6 dígitos, como un código de recuperación o un texto cualquiera.
-    const valid = (TOTP_FORMAT.test(code) && (await TwoFactorService.validateCode(user.userId, code)))
-        || (await TwoFactorService.validateRecoveryCode(user.userId, code));
+    // otplib lanza (no devuelve false) con un token que no tiene 6 dígitos; los códigos de recuperación son `xxxx-xxxx`.
+    const isTotp = TOTP_FORMAT.test(code);
+    const valid = isTotp
+        ? await TwoFactorService.validateCode(user.userId, code)
+        : await TwoFactorService.validateRecoveryCode(user.userId, code);
     if (!valid) {
-        await loginAttemptService.recordStepUpFailure(user.userId, ip);
         try {
             // Sin el código: ni en `details` ni en el log.
             await AuditLogService.log({

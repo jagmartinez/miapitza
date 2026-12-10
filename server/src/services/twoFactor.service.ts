@@ -28,6 +28,8 @@ function decryptSecret(stored: string): string {
  * requests with the same code cannot both succeed.
  */
 async function checkCode(token: string, storedSecret: string, userId?: number): Promise<boolean> {
+    // otplib lanza con un token que no tiene 6 dígitos (p. ej. un código de recuperación): es un código inválido, no un error.
+    if (!/^\d{6}$/.test(token)) return false;
     const secret = decryptSecret(storedSecret);
     let afterTimeStep: number | undefined;
     if (userId !== undefined) {
