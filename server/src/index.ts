@@ -36,6 +36,7 @@ let sessionPurgeTimer: ReturnType<typeof setInterval> | undefined;
 let fileCleanupTimer: ReturnType<typeof setInterval> | undefined;
 let biometricMaintenanceTimer: ReturnType<typeof setInterval> | undefined;
 let stopDotMaintenance: (() => void) | undefined;
+let stopDotDetectors: (() => void) | undefined;
 
 // The compare-and-swap lease in FileCleanupService makes this safe on every
 // replica, after storage identity has been proven.
@@ -121,6 +122,8 @@ async function bootstrap(): Promise<void> {
     if (dotConnector) {
         const { startDotMaintenance } = require('./dot-connector/maintenance') as typeof import('./dot-connector/maintenance');
         stopDotMaintenance = startDotMaintenance(dotConnector);
+        const { startDotDetectors } = require('./dot-connector/novedades/detectores') as typeof import('./dot-connector/novedades/detectores');
+        stopDotDetectors = startDotDetectors(dotConnector);
     }
 
     server.listen(PORT, () => {
@@ -152,6 +155,7 @@ const shutdown = async () => {
     if (fileCleanupTimer) clearInterval(fileCleanupTimer);
     if (biometricMaintenanceTimer) clearInterval(biometricMaintenanceTimer);
     stopDotMaintenance?.();
+    stopDotDetectors?.();
     dotConnector?.stop();
     await esperarNovedadesDot();
     await prisma.$disconnect();

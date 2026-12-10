@@ -273,6 +273,16 @@ export async function soltarFlanco(companyId: number, clave: string, now: Date, 
     return r.count === 1;
 }
 
+/** Suelta varios flancos activos de una vez (sin emisión que atribuir). Devuelve cuántos soltó. */
+export async function soltarFlancos(companyId: number, claves: string[], now: Date, db: Db = prisma): Promise<number> {
+    if (claves.length === 0) return 0;
+    const r = await db.dotDetectorEstado.updateMany({
+        where: { companyId, clave: { in: claves }, activo: true },
+        data: { activo: false, cambioEn: now },
+    });
+    return r.count;
+}
+
 /** Compensación tras un error de emisión: restaura el estado previo del flanco reclamado. */
 export async function devolverFlanco(
     companyId: number,
@@ -296,6 +306,16 @@ export async function reclamarRecordatorio(companyId: number, clave: string, hoy
         data: { fecha: hoy },
     });
     return r.count === 1;
+}
+
+/** Compensación del recordatorio: vuelve a `fecha = null` solo lo reclamado hoy, para reclamarse otra vez. */
+export async function devolverRecordatorio(companyId: number, claves: string[], hoy: string, db: Db = prisma): Promise<number> {
+    if (claves.length === 0) return 0;
+    const r = await db.dotDetectorEstado.updateMany({
+        where: { companyId, clave: { in: claves }, fecha: hoy },
+        data: { fecha: null },
+    });
+    return r.count;
 }
 
 /** Avance monótono (lo usa el barrido de encuestas como `ultimoId`). */
