@@ -14,7 +14,7 @@ describe('identity surfaces UX contract', () => {
         expect(login).toContain('role="alert"');
         expect(login).toContain('autoComplete="one-time-code"');
         expect(login).toContain("twoFactorCode.length !== 6");
-        expect(login).toContain("navigate('/dashboard')");
+        expect(login).toContain("navigate(takeReturnPath() ?? '/dashboard', { replace: true })");
     });
 
     it('aligns login depth, panel, border and radius with the authenticated shell palette', () => {

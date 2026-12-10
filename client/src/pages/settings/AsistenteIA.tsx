@@ -18,6 +18,7 @@ const MOTIVOS: Record<DotMotivoRevocacion, string> = {
   SEGURIDAD: 'por seguridad',
   REUSO: 'por uso indebido del token',
   REEMPLAZADA: 'reemplazada por otra conexión',
+  VENCIDA: 'vencida a los 30 días',
 };
 
 const TIPOS: Record<DotRejected['tipo'], string> = {
@@ -49,6 +50,7 @@ export default function AsistenteIA() {
   const [rechazos, setRechazos] = useState<DotRejected[]>([]);
   const [rechazosError, setRechazosError] = useState<string | null>(null);
   const [rechazosLoading, setRechazosLoading] = useState(false);
+  const [pendientes, setPendientes] = useState<number | null>(null);
 
   const cargarRechazos = useCallback(async () => {
     setRechazosLoading(true);
@@ -59,6 +61,16 @@ export default function AsistenteIA() {
       setRechazosError(getApiErrorMessage(err, 'No se pudieron cargar los intentos rechazados'));
     } finally {
       setRechazosLoading(false);
+    }
+  }, []);
+
+  // El número de pendientes es un dato accesorio: sin permiso o sin 2FA el enlace simplemente no lo muestra.
+  const cargarPendientes = useCallback(async () => {
+    try {
+      const lista = await dotConnectorAPI.propuestas();
+      setPendientes(lista.filter((p) => p.estado === 'pendiente').length);
+    } catch {
+      setPendientes(null);
     }
   }, []);
 
@@ -76,6 +88,7 @@ export default function AsistenteIA() {
       setStatus(s);
       setLoadError(null);
       if (s.habilitado && s.puedeVerRechazos) void cargarRechazos();
+      if (s.habilitado) void cargarPendientes();
       if (opts.segundoPlano) avisarCambio();
     } catch (err) {
       if (consulta !== consultaRef.current) return;
@@ -86,7 +99,7 @@ export default function AsistenteIA() {
     } finally {
       if (consulta === consultaRef.current) setLoading(false);
     }
-  }, [cargarRechazos, toast]);
+  }, [cargarRechazos, cargarPendientes, toast]);
 
   useEffect(() => { void cargar(); }, [cargar]);
 
@@ -186,7 +199,14 @@ export default function AsistenteIA() {
     },
   ];
 
-  const bitacora = <Link to="/reporteria/audit" className="ui-button ui-button--ghost ui-button--md asistente-ia__link">Ver bitácora</Link>;
+  const bitacora = (
+    <>
+      <Link to="/configuracion/asistente-ia/propuestas" className="ui-button ui-button--secondary ui-button--md asistente-ia__link">
+        {pendientes !== null ? `Propuestas del asistente (${pendientes})` : 'Propuestas del asistente'}
+      </Link>
+      <Link to="/reporteria/audit" className="ui-button ui-button--ghost ui-button--md asistente-ia__link">Ver bitácora</Link>
+    </>
+  );
 
   return (
     <PageContent>
@@ -213,6 +233,9 @@ export default function AsistenteIA() {
                       <dt>Conectado el</dt><dd>{fmtFecha(status.conexion.conectadaEn)}</dd>
                       <dt>Última actividad</dt>
                       <dd>{status.conexion.ultimaActividad ? fmtFecha(status.conexion.ultimaActividad) : 'Sin actividad todavía'}</dd>
+                      {status.conexion.venceEn && (
+                        <><dt>Vigencia</dt><dd>{`El permiso para proponer decisiones vence el ${fmtFecha(status.conexion.venceEn)}`}</dd></>
+                      )}
                       <dt>Permisos</dt>
                       <dd>
                         <ul className="asistente-ia__permisos">
@@ -223,6 +246,16 @@ export default function AsistenteIA() {
                   ) : (
                     <p className="asistente-ia__muted">No hay ningún asistente conectado a esta empresa.</p>
                   )}
+                  {status.conexion?.requiere2fa && (
+                    <p className="asistente-ia__aviso" role="alert">
+                      Activa la verificación en dos pasos para decidir propuestas del asistente.{' '}
+                      <Link to="/profile?tab=seguridad">Ir a seguridad de la cuenta</Link>
+                    </p>
+                  )}
+                  <p className="asistente-ia__muted">{`Solo inicia sesión si la dirección empieza con ${window.location.origin}`}</p>
+                  <p className="asistente-ia__muted">
+                    <Link to="/configuracion">Topes del asistente</Link>: límites de horas extra, días y propuestas por hora y por día.
+                  </p>
                   {!status.conexion && status.ultimaRevocacion && (
                     <p className="asistente-ia__muted">
                       {`Última desconexión: ${fmtFecha(status.ultimaRevocacion.en)} (${MOTIVOS[status.ultimaRevocacion.motivo] ?? status.ultimaRevocacion.motivo}).`}

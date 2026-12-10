@@ -1,5 +1,6 @@
 import { Navigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
+import { rememberReturnPath } from '../utils/returnPath';
 
 export default function PrivateRoute({ children }: { children: React.ReactNode }) {
     const { user, isLoading, mustChangePassword, passwordExpired } = useAuth();
@@ -18,7 +19,10 @@ export default function PrivateRoute({ children }: { children: React.ReactNode }
         );
     }
 
-    if (!user) return <Navigate to="/login" replace />;
+    if (!user) {
+        rememberReturnPath(location.pathname + location.search);
+        return <Navigate to="/login" replace />;
+    }
 
     // Force password change — allow only the change-password route
     if ((mustChangePassword || passwordExpired) && location.pathname !== '/change-password') {

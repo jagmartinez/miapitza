@@ -11,6 +11,7 @@ import {
     UtensilsCrossed,
 } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
+import { takeReturnPath } from '../utils/returnPath';
 import { Button, Field, IconButton, Input } from '@/ui';
 import './Login.css';
 
@@ -49,7 +50,7 @@ export default function Login() {
                 setLoading(false);
                 return;
             }
-            navigate('/dashboard');
+            navigate(takeReturnPath() ?? '/dashboard', { replace: true });
         } catch (err: unknown) {
             const raw = err instanceof Error ? err.message : String(err);
             setError(translateError(raw));

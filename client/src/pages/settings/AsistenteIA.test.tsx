@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   preAutorizar: vi.fn(),
   revocar: vi.fn(),
   intentosRechazados: vi.fn(),
+  propuestas: vi.fn(),
   confirm: vi.fn(),
   user: { id: 1, role: 'ADMIN', roles: ['ADMIN'] } as { id: number; role: string; roles: string[] },
 }));
@@ -19,6 +20,7 @@ vi.mock('../../services/dotConnector', () => ({
     preAutorizar: (r?: boolean) => mocks.preAutorizar(r),
     revocar: () => mocks.revocar(),
     intentosRechazados: () => mocks.intentosRechazados(),
+    propuestas: () => mocks.propuestas(),
   },
   DOT_CONNECTOR_CHANGED: 'dot-connector:changed',
 }));
@@ -38,6 +40,8 @@ const conConexion = {
     permisos: ['Leer informes y pendientes'],
     usuario: null,
     cliente: 'ChatGPT',
+    venceEn: null,
+    requiere2fa: false,
   },
   ultimaRevocacion: { motivo: 'MANUAL', en: '2026-12-01T10:00:00.000Z' },
   avisos: [],
@@ -57,6 +61,7 @@ describe('AsistenteIA', () => {
     mocks.preAutorizar.mockReset().mockResolvedValue(pre);
     mocks.revocar.mockReset().mockResolvedValue({ revocadas: 1 });
     mocks.intentosRechazados.mockReset().mockResolvedValue([]);
+    mocks.propuestas.mockReset().mockResolvedValue([{ estado: 'pendiente' }, { estado: 'pendiente' }, { estado: 'confirmada' }]);
     mocks.confirm.mockReset().mockResolvedValue(true);
   });
 
@@ -263,5 +268,46 @@ describe('AsistenteIA', () => {
     renderPage();
     const link = await screen.findByRole('link', { name: 'Ver bitácora' });
     expect(link).toHaveAttribute('href', '/reporteria/audit');
+  });
+  it('enlace a Propuestas con el número de pendientes', async () => {
+    renderPage();
+    const enlace = await screen.findByRole('link', { name: 'Propuestas del asistente (2)' });
+    expect(enlace).toHaveAttribute('href', '/configuracion/asistente-ia/propuestas');
+  });
+
+  it('si no se pueden leer las propuestas (p. ej. sin 2FA) el enlace sale sin número', async () => {
+    mocks.propuestas.mockRejectedValue(new Error('403'));
+    renderPage();
+    expect(await screen.findByRole('link', { name: 'Propuestas del asistente' })).toBeInTheDocument();
+  });
+
+  it('aviso de dominio visible', async () => {
+    renderPage();
+    expect(await screen.findByText(`Solo inicia sesión si la dirección empieza con ${window.location.origin}`)).toBeInTheDocument();
+  });
+
+  it('conexion.requiere2fa true → aviso de 2FA con enlace a seguridad; false → no', async () => {
+    mocks.status.mockResolvedValue({ ...conConexion, conexion: { ...conConexion.conexion, requiere2fa: true } });
+    const { unmount } = renderPage();
+    expect(await screen.findByText(/Activa la verificación en dos pasos para decidir propuestas del asistente/)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Ir a seguridad de la cuenta' })).toHaveAttribute('href', '/profile?tab=seguridad');
+    unmount();
+    mocks.status.mockResolvedValue(conConexion);
+    renderPage();
+    await screen.findByText('Conectado');
+    expect(screen.queryByText(/Activa la verificación en dos pasos/)).toBeNull();
+  });
+
+  it('VENCIDA traducido', async () => {
+    mocks.status.mockResolvedValue({ ...sinConexion, ultimaRevocacion: { motivo: 'VENCIDA', en: '2026-12-01T10:00:00.000Z' } });
+    renderPage();
+    expect(await screen.findByText(/vencida a los 30 días/)).toBeInTheDocument();
+  });
+
+  it("muestra 'vence el' y el enlace a Topes del asistente", async () => {
+    mocks.status.mockResolvedValue({ ...conConexion, conexion: { ...conConexion.conexion, venceEn: '2027-01-08T15:00:00.000Z' } });
+    renderPage();
+    expect(await screen.findByText(/El permiso para proponer decisiones vence el/)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Topes del asistente' })).toHaveAttribute('href', '/configuracion');
   });
 });

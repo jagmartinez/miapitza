@@ -15,6 +15,7 @@ import { closeWebSocket } from '../utils/websocket';
 import { resolveApiBaseUrl } from '../utils/runtime-routing';
 import { markLiveResponse, markServedFromCache } from './cacheStatus';
 import { describeApiError } from '../utils/apiError';
+import { rememberReturnPath } from '../utils/returnPath';
 
 const IDEMPOTENCY_HEADER = 'X-Idempotency-Key';
 
@@ -212,6 +213,8 @@ export const NON_SESSION_401_CODES: ReadonlySet<string> = new Set([
     'CHALLENGE_TOKEN_INVALID',
     'DEVICE_INVALID',
     'DEVICE_CREDENTIALS_REQUIRED',
+    // Código 2FA inválido en una propuesta del asistente: la sesión sigue vigente.
+    'STEP_UP_INVALIDO',
 ]);
 
 /** True when a 401 response means the browser session itself is no longer valid. */
@@ -279,6 +282,7 @@ api.interceptors.response.use(
             }
 
             if (!isLoginRequest && !isOnLoginPage) {
+                rememberReturnPath(window.location.pathname + window.location.search);
                 window.location.href = '/login';
             }
         }

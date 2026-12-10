@@ -28,3 +28,4 @@
 .ui-table--stacked td:has(.asistente-ia__cell)::before { max-width: none; }
 .ui-table--stacked .asistente-ia__raw { display: block; max-width: 100%; overflow: visible; white-space: normal; overflow-wrap: anywhere; word-break: break-all; }
 .ui-table--stacked .asistente-ia__envline { display: flex; flex-direction: column; align-items: flex-start; width: 100%; min-width: 0; }
+.asistente-ia__aviso { margin: 0; font-size: var(--ui-text-md); color: var(--ui-danger); }
