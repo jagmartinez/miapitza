@@ -175,6 +175,9 @@ describe('novedades: aislamiento por empresa y entrega por usuario', () => {
         const B = await seedMundo(B_MARK, 1);
         // Un branchId de B guardado a propósito en una novedad de A.
         const ajena = await fila(A.companyId, 'cliente_inconforme', { branchId: B.branchId, datos: { encuestaId: 2, nps: 1 } });
+        // B ya tiene su conexión activa y sus lecturas antes de que A lea: el aislamiento se prueba con las dos conectadas.
+        const ub = await conectar(B, B.admins[0]);
+        const rb = await llamar(ub, 'novedades');
         const u1 = await conectar(A, A.admins[0]);
         const r = await llamar(u1, 'novedades');
         const json = JSON.stringify(r);
@@ -185,8 +188,6 @@ describe('novedades: aislamiento por empresa y entrega por usuario', () => {
         expect(r.structuredContent!.novedades.find((n: any) => n.id === ajena).sucursal).toBeNull();
 
         // La inversa: B solo ve lo suyo.
-        const ub = await conectar(B, B.admins[0]);
-        const rb = await llamar(ub, 'novedades');
         expect(JSON.stringify(rb)).not.toContain(A_MARK);
         expect(idsDe(rb).sort()).toEqual(Object.values(B.nov).sort());
     });
@@ -197,6 +198,7 @@ describe('novedades: aislamiento por empresa y entrega por usuario', () => {
         const rhB = await fila(A.companyId, 'solicitud_rh_nueva', { urgente: true, datos: { id: B.leaveId, permiso: true } });
         const stockB = await fila(A.companyId, 'stock_critico', { datos: { productos: [{ productoId: B.productId, existencia: 0, minimo: 5 }], total: 1, recordatorio: false } });
         const cajaB = await fila(A.companyId, 'caja_descuadrada', { urgente: true, datos: { turnoId: B.shiftId, diferencia: -90, tolerancia: 50, forzado: false } });
+        await llamar(await conectar(B, B.admins[0]), 'novedades');
         const r = await llamar(await conectar(A, A.admins[0]), 'novedades');
         expect(JSON.stringify(r)).not.toContain(B_MARK);
         const por = (id: number) => r.structuredContent!.novedades.find((n: any) => n.id === id);
