@@ -40,6 +40,17 @@ function bullet(prefix: string, text: string, width = TICKET_WIDTH): string[] {
     return body.map((l, i) => (i === 0 ? prefix : pad) + l);
 }
 
+/**
+ * Product name on the left, quantity flush right, joined by a dotted leader so the cook's eye follows the row
+ * to its quantity. A long name wraps; the quantity goes on the first line, continuation lines carry only the name.
+ */
+export function qtyRow(name: string, quantity: number | string, width = TICKET_WIDTH): string[] {
+    const qty = String(quantity);
+    const body = wrap(name, Math.max(1, width - qty.length - 3));
+    const first = body[0] ?? '';
+    return [`${first} ${'.'.repeat(Math.max(1, width - first.length - qty.length - 2))} ${qty}`, ...body.slice(1)];
+}
+
 /** Printer-safe text helper bound to a page. */
 function writer(cfg: EscPosConfig) {
     const b = new EscPosBuilder(cfg);
@@ -94,7 +105,9 @@ export function comanda(t: KitchenTicket, cfg: EscPosConfig, opts: TemplateOpts 
     b.rule('-');
     for (const it of t.items) {
         b.bold(true);
-        w.big(`${it.quantity} x ${w.t(it.name).toUpperCase()}`);
+        b.size('double');
+        w.lines(qtyRow(w.t(it.name).toUpperCase(), it.quantity, w.double));
+        b.size('normal');
         b.bold(false);
         // Silla como en la comanda HTML y el KDS de producción ("Silla 2" o "M2 · Silla 2").
         const seat = seatLabel(it.seat ?? null, it.originTableNumber);
@@ -301,7 +314,7 @@ export function orderTicket(o: OrderTicketData, cfg: EscPosConfig, opts: Templat
 
     const printLine = (it: OrderTicketLine) => {
         b.bold(true).size('tall');
-        w.lines(w.bullet('', w.t(`${it.quantity} x ${it.name}${it.unsent ? ' (sin enviar)' : ''}`)));
+        w.lines(qtyRow(w.t(`${it.name}${it.unsent ? ' (sin enviar)' : ''}`), it.quantity, w.width));
         b.size('normal').bold(false);
         lineDetails(w, it.modifiers, it.notes?.trim() || null);
     };

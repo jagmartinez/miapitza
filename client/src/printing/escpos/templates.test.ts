@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { PrintableInvoiceSnapshot } from '../../utils/invoicePrint';
-import { aviso, comanda, invoiceTicket, kitchenPayload, orderTicket, testPage, textDocument, type OrderTicketData } from './templates';
+import { aviso, comanda, invoiceTicket, kitchenPayload, orderTicket, qtyRow, testPage, textDocument, type OrderTicketData } from './templates';
 import type { EscPosConfig } from './index';
 import { encode } from './index';
 import { formatAmount } from './text';
@@ -83,7 +83,7 @@ describe('comanda', () => {
         const t = decode(b);
         expect(t).toContain('MESA 5');
         expect(t).toContain('#000123');
-        expect(t).toContain('2 x PIZZA MARGARITA');
+        expect(t).toMatch(/^PIZZA MARGARITA \.+ 2$/m);
         expect(t).toContain('  + Sin cebolla');
         expect(t).toContain('  + Extra queso');
         expect(t).toContain('  * Bien cocida');
@@ -96,7 +96,9 @@ describe('comanda', () => {
     });
     it('ítems en doble tamaño y nombre largo se parte a 24', () => {
         const r = rows(comanda(ticket, cfg, UTC));
-        const first = r.find((x) => x.text.startsWith('2 x PIZZA'))!;
+        const first = r.find((x) => x.text.startsWith('PIZZA MARGARITA'))!;
+        expect(first.text).toHaveLength(24);
+        expect(first.text.endsWith(' 2')).toBe(true);
         expect(first.double).toBe(true);
         const long = r.filter((x) => x.double && /ENSALADA|CASA|ADEREZO|CHEF/.test(x.text));
         expect(long.length).toBeGreaterThan(1);
@@ -343,7 +345,9 @@ describe('orderTicket (Imprimir comanda, sin dinero)', () => {
     it('lleva encabezado, líneas, modificadores y notas, y ningún importe', () => {
         const b = orderTicket(order, cfg, UTC);
         const t = decode(b);
-        for (const s of ['Sucursal Centro', 'COMANDA', 'Mesa 5', 'Orden #77', '08/12/2026 18:42', 'Mesero: Ana López', 'Personas: 3', '2 x Pizza Margarita', '  + Sin cebolla', '  * Bien cocida', '1 x Ensalada de la casa']) expect(t).toContain(s);
+        for (const s of ['Sucursal Centro', 'COMANDA', 'Mesa 5', 'Orden #77', '08/12/2026 18:42', 'Mesero: Ana López', 'Personas: 3', '  + Sin cebolla', '  * Bien cocida', 'Ensalada de la casa']) expect(t).toContain(s);
+        expect(t).toMatch(/^Pizza Margarita \.+ 2$/m);
+        expect(rows(b).find((x) => x.text.startsWith('Pizza Margarita'))!.text).toHaveLength(48);
         for (const s of ['C$', 'Total', 'TOTAL', 'IVA', 'Subtotal', 'PRE-CUENTA', 'FACTURA', 'NOTA:']) expect(t).not.toContain(s);
         expect(t).not.toMatch(/\d+\.\d{2}/);
         expect(allFit(b)).toBe(true);
@@ -355,10 +359,10 @@ describe('orderTicket (Imprimir comanda, sin dinero)', () => {
         const r = rows(b);
         const note = r.findIndex((x) => x.text.startsWith('NOTA:'));
         expect(note).toBeGreaterThan(r.findIndex((x) => x.text.startsWith('Personas')));
-        expect(note).toBeLessThan(r.findIndex((x) => x.text.startsWith('2 x Pizza')));
+        expect(note).toBeLessThan(r.findIndex((x) => x.text.startsWith('Pizza Margarita')));
         expect(r[note].tall).toBe(true);
         expect(r[note].double).toBe(false);
-        const item = r.find((x) => x.text.startsWith('2 x Pizza'))!;
+        const item = r.find((x) => x.text.startsWith('Pizza Margarita'))!;
         expect(item.tall).toBe(true);
         expect(r.find((x) => x.text.startsWith('  + Sin cebolla'))!.tall).toBe(false);
         expect(r[note - 1].text).toBe('='.repeat(48));
@@ -393,7 +397,7 @@ describe('orderTicket (Imprimir comanda, sin dinero)', () => {
 
     it('marca las líneas guardadas que aún no van a cocina', () => {
         const t = decode(orderTicket({ ...order, items: [{ quantity: 1, name: 'Cola', modifiers: [], notes: null, unsent: true }, { quantity: 1, name: 'Pan', modifiers: [], notes: null }] }, cfg, UTC));
-        expect(t).toContain('1 x Cola (sin enviar)');
+        expect(t).toMatch(/^Cola \(sin enviar\) \.+ 1$/m);
         expect(t).not.toContain('Pan (sin enviar)');
     });
 
@@ -402,7 +406,7 @@ describe('orderTicket (Imprimir comanda, sin dinero)', () => {
         expect(t).not.toContain('Mesero');
         expect(t).not.toContain('Personas');
         expect(t).not.toContain('Orden #');
-        expect(t).toContain('1 x Pizza ? "especial"');
+        expect(t).toMatch(/^Pizza \? "especial" \.+ 1$/m);
     });
 });
 
@@ -469,5 +473,20 @@ describe('importes en papel: separador de miles y alineados a la derecha', () =>
     it('sin columnas configuradas sigue a 48', () => {
         const r = rows(invoiceTicket(big, 'cuenta', cfg, UTC));
         expect(r.find((x) => x.text.startsWith('Subtotal bruto'))!.text.length).toBe(48);
+    });
+});
+
+describe('qtyRow (cantidad a la derecha con guía de puntos)', () => {
+    it('nombre a la izquierda, puntos y cantidad al borde derecho', () => {
+        expect(qtyRow('Basilea', 3, 20)).toEqual(['Basilea .......... 3']);
+        expect(qtyRow('Basilea', 12, 20)).toEqual(['Basilea ......... 12']);
+    });
+    it('un nombre largo se parte; la cantidad va en la primera línea y nada se sale del ancho', () => {
+        const r = qtyRow('Ensalada de la casa con aderezo especial', 2, 24);
+        expect(r.length).toBeGreaterThan(1);
+        expect(r[0].endsWith(' 2')).toBe(true);
+        expect(r[0]).toMatch(/ \.+ 2$/);
+        expect(r.every((l) => l.length <= 24)).toBe(true);
+        expect(r.slice(1).every((l) => !l.includes('..'))).toBe(true);
     });
 });
