@@ -111,7 +111,7 @@ export function buildDotWebRouter(h: DotConnectorHandle | null, deps: { now?: ()
     const { assertDotEligible } = require('./eligibility') as typeof import('./eligibility');
     const { displayNameFor } = require('./consent') as typeof import('./consent');
     const { buildAuthContext } = require('../services/auth-context.service') as typeof import('../services/auth-context.service');
-    const { AuditLogService } = require('../services/audit-log.service') as typeof import('../services/audit-log.service');
+    const { auditDotRevoked } = require('./audit') as typeof import('./audit');
     const { logDot } = require('./log') as typeof import('./log');
     const { DECIDE_SCOPE } = require('./constants') as typeof import('./constants');
 
@@ -279,14 +279,7 @@ export function buildDotWebRouter(h: DotConnectorHandle | null, deps: { now?: ()
             // revokeGrantsOfCompany) y, al final, la auditoría.
             const ids = await repo.revokeGrantsOfCompany(companyId, 'MANUAL', now, tx);
             if (ids.length > 0) {
-                await AuditLogService.log({
-                    companyId,
-                    userId,
-                    entityType: 'Company',
-                    entityId: companyId,
-                    action: 'DOT_REVOKED',
-                    details: { via: 'web', familyIds: ids },
-                }, tx);
+                await auditDotRevoked({ companyId, userId, entityId: companyId, entityType: 'Company' }, { via: 'web', familyIds: ids }, tx);
             }
             return ids;
         });

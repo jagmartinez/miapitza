@@ -1,5 +1,5 @@
 import type { Prisma } from '@prisma/client';
-import { AuditLogService } from '../services/audit-log.service';
+import { auditDotRevoked } from './audit';
 import { cancelOpenProposalsOfFamilies } from './proposals/cancel';
 
 export type DotRevocationDetalle = 'CAMBIO_CONTRASENA' | 'USUARIO_DESACTIVADO' | 'CAMBIO_ROL';
@@ -78,14 +78,7 @@ export async function revokeDotGrantsForUser(
     });
     await cancelOpenProposalsOfFamilies(active.map(g => g.familyId), 'CONEXION_REVOCADA', now, db);
     for (const g of active) {
-        await AuditLogService.log({
-            companyId: g.companyId,
-            userId: g.userId,
-            entityType: 'OAuthGrant',
-            entityId: g.id,
-            action: 'DOT_REVOKED',
-            details: { via: 'sistema', detalle, familyId: g.familyId },
-        }, db);
+        await auditDotRevoked({ companyId: g.companyId, userId: g.userId, entityId: g.id }, { via: 'sistema', detalle, familyId: g.familyId }, db);
     }
     return result.count;
 }

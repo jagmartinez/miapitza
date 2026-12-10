@@ -1,4 +1,4 @@
-import { AuditLogService } from '../services/audit-log.service';
+import { auditDotRevokedSafe } from './audit';
 import type { DotConfig } from './config';
 import { DCR_UNUSED_TTL_MS, MAINTENANCE_EVERY_MS } from './constants';
 import type { DotConnectorHandle } from './index';
@@ -26,19 +26,10 @@ export async function revokeExpiredFamilies(now: Date): Promise<number> {
         // `true` solo si esta llamada la revocó (otra petición pudo hacerlo antes).
         if (!(await revokeGrant(g.familyId, 'VENCIDA', now))) continue;
         revocadas += 1;
-        try {
-            await AuditLogService.log({
-                companyId: g.companyId,
-                userId: g.userId,
-                entityType: 'OAuthGrant',
-                entityId: g.id,
-                action: 'DOT_REVOKED',
-                details: { via: 'dot', motivo: 'VENCIDA', causa: 'mantenimiento', familyId: g.familyId, detalle: 'VENCIDA_30_DIAS' },
-            });
-        } catch (error) {
-            // La familia ya quedó revocada: un fallo de auditoría no detiene el ciclo.
-            logDot('auditoria_no_guardada', { accion: 'DOT_REVOKED', familyId: g.familyId, error: error instanceof Error ? error.message.slice(0, 120) : 'desconocido' });
-        }
+        // La familia ya quedó revocada: un fallo de auditoría no detiene el ciclo.
+        await auditDotRevokedSafe({ companyId: g.companyId, userId: g.userId, entityId: g.id }, {
+            via: 'dot', motivo: 'VENCIDA', causa: 'mantenimiento', familyId: g.familyId, detalle: 'VENCIDA_30_DIAS',
+        }, g.familyId);
     }
     return revocadas;
 }

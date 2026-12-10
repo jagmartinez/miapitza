@@ -26,7 +26,7 @@ describe('TOTP: tolerancia de un paso hacia atrás con un solo uso', () => {
             return { count: 1 };
         });
     });
-    afterEach(() => jest.useRealTimers());
+    afterEach(() => { jest.useRealTimers(); });
 
     const codeAt = (ms: number) => generate({ secret: SECRET, epoch: Math.floor(ms / 1000) });
 

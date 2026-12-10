@@ -3,6 +3,7 @@ import type { AuthInfo } from '@modelcontextprotocol/sdk/server/auth/types.js';
 import { InvalidGrantError, InvalidScopeError, InvalidTokenError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import type { DotRevocationReason, OAuthAuthorizationCode } from '@prisma/client';
 import { AuditLogService } from '../services/audit-log.service';
+import { auditDotRevoked } from './audit';
 import type { AuthContext, AuthContextResult } from '../services/auth-context.service';
 import type { DotConfig } from './config';
 import {
@@ -111,16 +112,9 @@ async function revokeFamily(ref: FamilyRef, reason: DotRevocationReason, now: Da
     if (!revoked) return;
     const grant = await findGrant(ref.familyId);
     if (!grant) return;
-    await AuditLogService.log({
-        companyId: grant.companyId,
-        userId: grant.userId,
-        entityType: 'OAuthGrant',
-        entityId: grant.id,
-        action: 'DOT_REVOKED',
-        details: {
-            via: 'dot', motivo: reason, causa, familyId: grant.familyId,
-            ...(reason === 'VENCIDA' ? { detalle: 'VENCIDA_30_DIAS' } : {}),
-        },
+    await auditDotRevoked({ companyId: grant.companyId, userId: grant.userId, entityId: grant.id }, {
+        via: 'dot', motivo: reason, causa, familyId: grant.familyId,
+        ...(reason === 'VENCIDA' ? { detalle: 'VENCIDA_30_DIAS' } : {}),
     });
 }
 
@@ -136,13 +130,8 @@ async function auditExpired(familyIds: string[], companyId: number): Promise<voi
             const grant = await findGrant(familyId);
             if (!grant || grant.companyId !== companyId) continue;
             logDot('familia_revocada', { familyId, motivo: 'VENCIDA', causa: 'vencida_al_canjear', efectiva: true });
-            await AuditLogService.log({
-                companyId: grant.companyId,
-                userId: grant.userId,
-                entityType: 'OAuthGrant',
-                entityId: grant.id,
-                action: 'DOT_REVOKED',
-                details: { via: 'dot', motivo: 'VENCIDA', causa: 'vencida_al_canjear', familyId, detalle: 'VENCIDA_30_DIAS' },
+            await auditDotRevoked({ companyId: grant.companyId, userId: grant.userId, entityId: grant.id }, {
+                via: 'dot', motivo: 'VENCIDA', causa: 'vencida_al_canjear', familyId, detalle: 'VENCIDA_30_DIAS',
             });
         } catch (error) {
             logDot('auditoria_no_guardada', { accion: 'DOT_REVOKED', familyId, error: errorText(error) });
