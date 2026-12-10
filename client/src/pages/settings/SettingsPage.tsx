@@ -333,7 +333,7 @@ export default function SettingsPage() {
         />
       ) : null}
 
-      <Drawer isOpen={historyOpen} onClose={() => setHistoryOpen(false)} title="Historial de cambios">
+      <Drawer isOpen={historyOpen} onClose={() => setHistoryOpen(false)} title="Historial de cambios" className="settings-history-drawer">
         {history.length === 0 ? <p className="settings-page__empty">Aún no hay cambios registrados.</p> : (
           <ul className="settings-page__history" aria-label="Cambios de configuración">
             {history.map((h, i) => (
