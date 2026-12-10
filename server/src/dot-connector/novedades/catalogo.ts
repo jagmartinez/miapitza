@@ -22,17 +22,13 @@ export interface DefTipo {
     tool: string;
 }
 
-const def = (
-    tipo: TipoNovedad, titulo: string, urgente: boolean, silencio: PoliticaSilencio, vence: DefTipo['vence'], tool: string,
-): [TipoNovedad, DefTipo] => [tipo, { tipo, titulo, urgente, silencio, vence, tool }];
-
-export const CATALOGO: Record<TipoNovedad, DefTipo> = Object.fromEntries([
-    def('solicitud_rh_nueva', 'Solicitud de RH nueva', true, 'siempre', 'general', 'ver_solicitud'),
-    def('caja_descuadrada', 'Caja descuadrada', true, 'siempre', 'general', 'estado_cajas'),
-    def('caja_efectivo_alto', 'Mucho efectivo en caja', false, 'retener', 'general', 'estado_cajas'),
-    def('caja_turno_prolongado', 'Turno de caja abierto demasiado tiempo', false, 'retener', 'general', 'estado_cajas'),
-    def('stock_critico', 'Productos bajo el mínimo', false, 'retener', 'general', 'alertas_inventario'),
-    def('cliente_inconforme', 'Cliente inconforme', false, 'retener', 'general', 'resumen_nps'),
-    def('nps_en_baja', 'El NPS bajó', false, 'retener', 'general', 'resumen_nps'),
-    def('ocupacion_alta', 'Ocupación alta', false, 'descartar', 'ocupacion', 'ocupacion'),
-]) as Record<TipoNovedad, DefTipo>;
+export const CATALOGO = {
+    solicitud_rh_nueva: { tipo: 'solicitud_rh_nueva', titulo: 'Solicitud de RH nueva', urgente: true, silencio: 'siempre', vence: 'general', tool: 'ver_solicitud' },
+    caja_descuadrada: { tipo: 'caja_descuadrada', titulo: 'Caja descuadrada', urgente: true, silencio: 'siempre', vence: 'general', tool: 'estado_cajas' },
+    caja_efectivo_alto: { tipo: 'caja_efectivo_alto', titulo: 'Mucho efectivo en caja', urgente: false, silencio: 'retener', vence: 'general', tool: 'estado_cajas' },
+    caja_turno_prolongado: { tipo: 'caja_turno_prolongado', titulo: 'Turno de caja abierto demasiado tiempo', urgente: false, silencio: 'retener', vence: 'general', tool: 'estado_cajas' },
+    stock_critico: { tipo: 'stock_critico', titulo: 'Productos bajo el mínimo', urgente: false, silencio: 'retener', vence: 'general', tool: 'alertas_inventario' },
+    cliente_inconforme: { tipo: 'cliente_inconforme', titulo: 'Cliente inconforme', urgente: false, silencio: 'retener', vence: 'general', tool: 'resumen_nps' },
+    nps_en_baja: { tipo: 'nps_en_baja', titulo: 'El NPS bajó', urgente: false, silencio: 'retener', vence: 'general', tool: 'resumen_nps' },
+    ocupacion_alta: { tipo: 'ocupacion_alta', titulo: 'Ocupación alta', urgente: false, silencio: 'descartar', vence: 'ocupacion', tool: 'ocupacion' },
+} as const satisfies Record<TipoNovedad, DefTipo>;

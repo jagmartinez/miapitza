@@ -200,11 +200,19 @@ export async function tocarLector(
     campo: 'leidoEn' | 'confirmadoEn',
     db: Db = prisma,
 ): Promise<void> {
-    await db.dotNovedadesLector.upsert({
-        where: { userId },
-        create: { userId, companyId, leidoEn: now, confirmadoEn: campo === 'confirmadoEn' ? now : null },
-        update: { [campo]: now },
-    });
+    const actualizar = () =>
+        db.dotNovedadesLector.update({ where: { userId }, data: { companyId, [campo]: now } });
+    try {
+        await db.dotNovedadesLector.upsert({
+            where: { userId },
+            create: { userId, companyId, leidoEn: now, confirmadoEn: campo === 'confirmadoEn' ? now : null },
+            update: { companyId, [campo]: now },
+        });
+    } catch (e) {
+        // MySQL no tiene upsert nativo: dos primeras lecturas simultáneas chocan en la clave única.
+        if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') await actualizar();
+        else throw e;
+    }
 }
 
 export function leerLector(userId: number, db: Db = prisma) {

@@ -149,17 +149,20 @@ describe('novedades repo (BD real)', () => {
         expect(e.ultimaEn).toEqual(T0);
     });
 
-    it('registrarEntregas no pisa una CONFIRMADA concurrente', async () => {
+    it('registrarEntregas no pisa una CONFIRMADA concurrente (aunque ya esté en el tope)', async () => {
         const { a, u1 } = await mundo();
         const id = await crear(a);
         const paso = ENTREGA_INTERVALO_MIN_MS + MIN;
         await registrarEntregas(a, u1, [{ id, urgente: false }], T0);
-        await registrarEntregas(a, u1, [{ id, urgente: false }], new Date(T0.getTime() + paso));
-        await confirmarEntregas(a, u1, [id], new Date(T0.getTime() + paso));
+        // La confirmación llega entre la lectura y el registro: entregas ya en el tope y CONFIRMADA.
+        await prisma.dotNovedadEntrega.update({
+            where: { novedadId_userId: { novedadId: id, userId: u1 } },
+            data: { entregas: 3, cerradaEn: new Date(T0.getTime() + paso), cierre: 'CONFIRMADA' },
+        });
         await registrarEntregas(a, u1, [{ id, urgente: false }], new Date(T0.getTime() + 2 * paso));
         const e = await entrega(id, u1);
         expect(e.cierre).toBe('CONFIRMADA');
-        expect(e.entregas).toBe(2);
+        expect(e.cerradaEn).toEqual(new Date(T0.getTime() + paso));
     });
 
     it('devolverFlanco restaura episodio, cambioEn y fecha previos; un reclamarFlanco posterior con la ventana de 4 h vuelve a dar el mismo episodio', async () => {

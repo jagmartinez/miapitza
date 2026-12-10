@@ -93,7 +93,7 @@ function extraOf(authInfo: AuthInfo | undefined): DotAuthExtra | null {
 }
 
 /** `null` si el gate se cumple; si no, el detalle que se muestra en la negativa. */
-async function deniedBy(gate: ToolGate, ctx: AuthContext): Promise<string | null> {
+export async function gateDenegado(gate: ToolGate, ctx: AuthContext): Promise<string | null> {
     if (gate.tipo === 'permiso') {
         const ok = (await hasPermission(ctx, gate.permiso, gate.rolesRespaldo)) && (!gate.requiereEmpresa || isCompanyWide(ctx));
         return ok ? null : gate.permiso;
@@ -192,7 +192,7 @@ async function runTool(
             resultado = 'DENEGADO';
             return errorResult(MSG_SIN_DECISION);
         }
-        const denied = await deniedBy(def.gate, ctx);
+        const denied = await gateDenegado(def.gate, ctx);
         if (denied !== null) {
             resultado = 'DENEGADO';
             return errorResult(`No tienes permiso para esta consulta (${denied})`);

@@ -1,8 +1,15 @@
 jest.mock('../../../services/bi/bi-summary.service', () => ({ getBiSummary: jest.fn() }));
 jest.mock('../../../services/bi/bi-insights.service', () => ({ getBiInsights: jest.fn() }));
+jest.mock('../../../dot-connector/novedades/repo', () => ({
+    dbNow: jest.fn(), pendientesDeUsuario: jest.fn(), registrarEntregas: jest.fn(), confirmarEntregas: jest.fn(),
+    tocarLector: jest.fn(), leerLector: jest.fn(),
+}));
 
 import { ROLES } from '../../../constants/roles';
 import { READ_TOOLS } from '../../../dot-connector/tools';
+import { crearToolsNovedades } from '../../../dot-connector/tools/novedades';
+import * as repo from '../../../dot-connector/novedades/repo';
+import { makeTestCfg } from '../../integration/dot-connector/test-app';
 import type { ToolGate } from '../../../dot-connector/tools/registry';
 import { ARGS, connectTools, makeCtx, mockWorld } from './tools-harness';
 
@@ -82,5 +89,28 @@ describe('permisos de las tools de lectura', () => {
         expect(nomina.total).toBe(1);
         expect(nomina.anomalias[0]).toMatchObject({ id: 90, runId: 2, codigo: 'SIN_CONTRATO' });
         expect(nomina.anomalias[0]).not.toHaveProperty('message');
+    });
+
+    describe('novedades y confirmar_novedades', () => {
+        const tools = crearToolsNovedades(makeTestCfg());
+
+        it('declaran el gate autenticado con empresa', () => {
+            expect(tools.map(t => [t.name, t.gate])).toEqual([
+                ['novedades', { tipo: 'autenticado', requiereEmpresa: true }],
+                ['confirmar_novedades', { tipo: 'autenticado', requiereEmpresa: true }],
+            ]);
+        });
+
+        it.each([['novedades', {}], ['confirmar_novedades', { ids: [1] }]])('%s: un usuario sin alcance de empresa → isError y no toca la bandeja', async (name, args) => {
+            mockWorld({ permisos: [] });
+            const conn = await connectTools(tools, makeCtx({ role: 'CAJERO', roles: ['CAJERO'], branchId: 3 }));
+            closers.push(conn.close);
+            const r = await conn.call(name, args);
+            expect(r.isError).toBe(true);
+            expect(r.content[0].text).toMatch(/^No tienes permiso para esta consulta/);
+            expect(repo.pendientesDeUsuario).not.toHaveBeenCalled();
+            expect(repo.confirmarEntregas).not.toHaveBeenCalled();
+            expect(repo.dbNow).not.toHaveBeenCalled();
+        });
     });
 });

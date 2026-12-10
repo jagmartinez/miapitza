@@ -326,7 +326,9 @@ describe('flujo completo', () => {
         expect(list.status).toBe(200);
         expect(list.headers['mcp-session-id']).toBeUndefined();
         const names = (list.response.result.tools as Array<{ name: string }>).map(x => x.name).sort();
-        expect(names).toEqual(TOOL_NAMES);
+        expect(names).toEqual(expect.arrayContaining(TOOL_NAMES));
+        expect(names).toContain('novedades');
+        expect(names).toContain('confirmar_novedades');
 
         const before = await prisma.auditLog.count({ where: { companyId: A.companyId, action: 'DOT_TOOL_READ' } });
         const call = await mcp.callTool('listar_pendientes');
