@@ -35,14 +35,14 @@ describe('cashReportTicket', () => {
     it('lleva los totales del HTML', () => {
         const html = buildCashShiftReportHtml(input);
         expect(html).toContain('Turno #77');
-        for (const v of ['100.00', '1234.50', '20.00', '35.25', '1319.25', '1300.00', '19.25']) expect(all).toContain(v);
+        for (const v of ['100.00', '1,234.50', '20.00', '35.25', '1,319.25', '1,300.00', '19.25']) expect(all).toContain(v);
         expect(all).toContain('Turno #77');
         expect(all).toContain('Caja 1');
         expect(all).toContain('Marta P');
     });
 
     it('lleva el billetaje con conteos y subtotales', () => {
-        expect(all).toMatch(/Billete C\$ 100\s+12\s+C\$ 1200\.00/);
+        expect(all).toMatch(/Billete C\$ 100\s+12\s+C\$ 1,200\.00/);
         expect(all).toMatch(/Billete C\$ 20\s+5\s+C\$ 100\.00/);
         expect(all).toMatch(/Moneda C\$ 0\.50\s+4\s+C\$ 2\.00/);
         expect(all).toContain('TOTAL EFECTIVO');
@@ -90,7 +90,7 @@ describe('cashReportTicket', () => {
         expect(all).toContain('Centro - Av. Central - Tel. 2222-0000');
         expect(all).toContain('VENTAS POR MEDIO DE PAGO');
         expect(all).toMatch(/Tarjeta\s+C\$ 300\.00/);
-        expect(all).toMatch(/Total vendido\s+C\$ 1584\.50/);
+        expect(all).toMatch(/Total vendido\s+C\$ 1,584\.50/);
         expect(all).toMatch(/Ordenes cobradas\s+42/);
         expect(all).toMatch(/Descuentos aplicados\s+C\$ 15\.00/);
         expect(all).not.toContain('Propinas');

@@ -1,7 +1,7 @@
 import { splitHeading, visibleLines, type PrintableInvoiceSnapshot } from '../../utils/invoicePrint';
 import { seatLabel } from '../../utils/seatLabel';
 import { EscPosBuilder, type EscPosConfig } from './builder';
-import { DOUBLE_WIDTH, TICKET_WIDTH, padLine, ticketText, wrap } from './text';
+import { TICKET_WIDTH, formatAmount, padLine, ticketText, wrap } from './text';
 import type { KitchenNotice, KitchenNoticeKind, KitchenPrintPayload, KitchenTicket } from './types';
 
 export interface TemplateOpts {
@@ -44,26 +44,33 @@ function bullet(prefix: string, text: string, width = TICKET_WIDTH): string[] {
 function writer(cfg: EscPosConfig) {
     const b = new EscPosBuilder(cfg);
     const t = (s: string) => ticketText(s, cfg.codePage);
+    const width = b.width;
+    const double = Math.floor(width / 2);
     return {
         b,
         t,
+        width,
+        double,
         lines(ls: string[]) {
             for (const l of ls) b.text(l);
         },
-        wrapped(s: string, width = TICKET_WIDTH) {
-            for (const l of wrap(t(s), width)) b.text(l);
+        bullet(prefix: string, text: string) {
+            return bullet(prefix, text, width);
         },
-        big(s: string, width = DOUBLE_WIDTH) {
+        wrapped(s: string, w = width) {
+            for (const l of wrap(t(s), w)) b.text(l);
+        },
+        big(s: string, w = double) {
             b.size('double');
-            for (const l of wrap(t(s), width)) b.text(l);
+            for (const l of wrap(t(s), w)) b.text(l);
             b.size('normal');
         },
     };
 }
 
 function lineDetails(w: ReturnType<typeof writer>, modifiers: string[], notes: string | null) {
-    for (const m of modifiers) w.lines(bullet('  + ', w.t(m)));
-    if (notes) w.lines(bullet('  * ', w.t(notes)));
+    for (const m of modifiers) w.lines(w.bullet('  + ', w.t(m)));
+    if (notes) w.lines(w.bullet('  * ', w.t(notes)));
 }
 
 export function comanda(t: KitchenTicket, cfg: EscPosConfig, opts: TemplateOpts = {}): Uint8Array {
@@ -88,7 +95,7 @@ export function comanda(t: KitchenTicket, cfg: EscPosConfig, opts: TemplateOpts 
         const seat = seatLabel(it.seat ?? null, it.originTableNumber);
         if (seat) {
             b.bold(true);
-            w.lines(bullet('  ', w.t(seat)));
+            w.lines(w.bullet('  ', w.t(seat)));
             b.bold(false);
         } else if (it.originTableNumber) b.text(`  De mesa ${w.t(it.originTableNumber)}`);
         lineDetails(w, it.modifiers, it.notes);
@@ -96,7 +103,7 @@ export function comanda(t: KitchenTicket, cfg: EscPosConfig, opts: TemplateOpts 
     }
     if (t.notes) {
         b.rule('-');
-        w.lines(bullet('NOTA: ', w.t(t.notes)));
+        w.lines(w.bullet('NOTA: ', w.t(t.notes)));
     }
     return b.rule('-').feed(4).cut().bytes();
 }
@@ -107,7 +114,7 @@ export function aviso(n: KitchenNotice, cfg: EscPosConfig, opts: TemplateOpts = 
     b.init().align('center');
     if (opts.reprint) b.invert(true).bold(true).size('double').text('REIMPRESIÓN').size('normal').bold(false).invert(false);
     b.invert(true).bold(true).size('double');
-    for (const l of wrap(NOTICE_TITLE[n.kind], DOUBLE_WIDTH)) b.text(l);
+    for (const l of wrap(NOTICE_TITLE[n.kind], w.double)) b.text(l);
     b.size('normal').bold(false).invert(false);
     b.bold(true);
     if (n.kind === 'CAMBIO_MESA') w.big(`Mesa ${n.fromTable ?? '?'} -> Mesa ${n.toTable ?? n.table}`);
@@ -117,7 +124,7 @@ export function aviso(n: KitchenNotice, cfg: EscPosConfig, opts: TemplateOpts = 
     b.align('left').rule('-');
     b.line(w.t(n.actor), hhmm(n.at, opts.timeZone));
     b.text(full(n.at, opts.timeZone));
-    if (n.reason) w.lines(bullet('Motivo: ', w.t(n.reason)));
+    if (n.reason) w.lines(w.bullet('Motivo: ', w.t(n.reason)));
     b.rule('-');
     for (const l of n.lines) {
         b.bold(true);
@@ -127,7 +134,7 @@ export function aviso(n: KitchenNotice, cfg: EscPosConfig, opts: TemplateOpts = 
         const seat = seatLabel(l.seat ?? null, l.originTableNumber ?? null);
         if (seat) {
             b.bold(true);
-            w.lines(bullet('  ', w.t(seat)));
+            w.lines(w.bullet('  ', w.t(seat)));
             b.bold(false);
         }
         lineDetails(w, l.modifiers, l.notes);
@@ -141,7 +148,7 @@ export function kitchenPayload(p: KitchenPrintPayload, cfg: EscPosConfig, opts: 
     return p.kind === 'COMANDA' ? comanda(p.ticket, cfg, opts) : aviso(p.notice, cfg, opts);
 }
 
-const money = (v: number) => Number(v).toFixed(2);
+const money = (v: number) => formatAmount(v);
 
 export function invoiceTicket(s: PrintableInvoiceSnapshot, kind: 'cuenta' | 'factura', cfg: EscPosConfig, opts: TemplateOpts = {}): Uint8Array {
     const w = writer(cfg);
@@ -175,11 +182,11 @@ export function invoiceTicket(s: PrintableInvoiceSnapshot, kind: 'cuenta' | 'fac
     b.text(full(s.date, opts.timeZone));
     b.align('left').rule('-');
 
-    w.lines(bullet('', w.t(`Cliente: ${s.customerName || 'Cliente general'}`)));
-    w.lines(bullet('', w.t(`${s.customerTaxIdType || 'Identificación'}: ${s.customerRuc || 'N/A'}`)));
-    if (s.customerFiscalAddress) w.lines(bullet('', w.t(`Dirección fiscal: ${s.customerFiscalAddress}`)));
-    if (s.customerEmail) w.lines(bullet('', w.t(`Correo: ${s.customerEmail}`)));
-    if (s.customerPhone) w.lines(bullet('', w.t(`Tel: ${s.customerPhone}`)));
+    w.lines(w.bullet('', w.t(`Cliente: ${s.customerName || 'Cliente general'}`)));
+    w.lines(w.bullet('', w.t(`${s.customerTaxIdType || 'Identificación'}: ${s.customerRuc || 'N/A'}`)));
+    if (s.customerFiscalAddress) w.lines(w.bullet('', w.t(`Dirección fiscal: ${s.customerFiscalAddress}`)));
+    if (s.customerEmail) w.lines(w.bullet('', w.t(`Correo: ${s.customerEmail}`)));
+    if (s.customerPhone) w.lines(w.bullet('', w.t(`Tel: ${s.customerPhone}`)));
     b.rule('-');
 
     b.bold(true).line('Descripción', 'Subtotal').bold(false);
@@ -196,7 +203,13 @@ export function invoiceTicket(s: PrintableInvoiceSnapshot, kind: 'cuenta' | 'fac
     b.line('Subtotal neto', m(s.subtotal));
     b.line(`IVA (${s.taxRatePercent}%)`, m(s.tax));
     if (s.tipAmount > 0) b.line(`Propina (${s.tipRatePercent}%)`, m(s.tipAmount));
-    b.rule('=').bold(true).size('double').text(padLine('TOTAL', m(s.total), DOUBLE_WIDTH)).size('normal').bold(false);
+    // TOTAL in double size, amount flush right; on narrow paper a large amount goes under the label, never cut.
+    const total = m(s.total);
+    b.rule('=').bold(true);
+    if ('TOTAL'.length + 1 + total.length <= w.double) b.size('double').text(padLine('TOTAL', total, w.double)).size('normal');
+    else if (total.length <= w.double) b.size('double').text('TOTAL').text(total.padStart(w.double)).size('normal');
+    else b.line('TOTAL', total);
+    b.bold(false);
     const payments = Array.isArray(s.payments) ? s.payments : [];
     if (payments.length > 0) {
         b.rule('-').bold(true).text('Método de pago').bold(false);
@@ -268,7 +281,7 @@ export function orderTicket(o: OrderTicketData, cfg: EscPosConfig, opts: Templat
     if (o.orderNumber != null && String(o.orderNumber).trim()) w.wrapped(`Orden #${o.orderNumber}`);
     b.text(full(o.date, opts.timeZone));
     b.align('left').rule('-');
-    if (o.waiter?.trim()) w.lines(bullet('Mesero: ', w.t(o.waiter.trim())));
+    if (o.waiter?.trim()) w.lines(w.bullet('Mesero: ', w.t(o.waiter.trim())));
     if (o.guests != null && o.guests > 0) b.text(`Personas: ${o.guests}`);
     const comment = o.comment?.replace(/\s+/g, ' ').trim().slice(0, ORDER_COMMENT_MAX);
     if (comment) {
@@ -279,7 +292,7 @@ export function orderTicket(o: OrderTicketData, cfg: EscPosConfig, opts: Templat
 
     const printLine = (it: OrderTicketLine) => {
         b.bold(true);
-        w.lines(bullet('', w.t(`${it.quantity} x ${it.name}${it.unsent ? ' (sin enviar)' : ''}`)));
+        w.lines(w.bullet('', w.t(`${it.quantity} x ${it.name}${it.unsent ? ' (sin enviar)' : ''}`)));
         b.bold(false);
         lineDetails(w, it.modifiers, it.notes?.trim() || null);
     };
@@ -309,9 +322,9 @@ export function textDocument(text: string, cfg: EscPosConfig): Uint8Array {
     w.b.init().align('left');
     for (const raw of String(text ?? '').split(/\r?\n/)) {
         const line = w.t(raw.replace(/\s+$/, ''));
-        // Pre-formatted lines (<= 48 columns) pass through untouched; only longer ones are wrapped.
-        if (line.length <= TICKET_WIDTH) w.b.text(line);
-        else w.lines(wrap(line));
+        // Pre-formatted lines that fit pass through untouched; only longer ones are wrapped.
+        if (line.length <= w.width) w.b.text(line);
+        else w.lines(wrap(line, w.width));
     }
     return w.b.feed(4).cut().bytes();
 }

@@ -30,6 +30,18 @@ export function ticketText(input: string, codePage?: CodePage): string {
     return out;
 }
 
+/**
+ * Money on paper: comma thousands, dot decimals, always two decimals ("1,234,567.50", "-1,234.50", "0.00").
+ * Hand-rolled on purpose: the tablet's locale must never change a printed amount. Anything not a finite number is 0.00.
+ */
+export function formatAmount(value: unknown): string {
+    const n = Number(value);
+    const v = Number.isFinite(n) ? n : 0;
+    const cents = Math.round(Math.abs(v) * 100);
+    const whole = String(Math.floor(cents / 100)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    return `${v < 0 && cents > 0 ? '-' : ''}${whole}.${String(cents % 100).padStart(2, '0')}`;
+}
+
 /** Left text and right text on one row, padded with spaces; the left is cut (never the right) so the row fits. */
 export function padLine(left: string, right: string, width = TICKET_WIDTH): string {
     const r = right.slice(0, width);

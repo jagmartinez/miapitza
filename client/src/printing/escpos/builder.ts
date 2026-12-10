@@ -5,6 +5,8 @@ export interface EscPosConfig {
     codePage: CodePage;
     /** Table number sent with ESC t (varies per printer model). */
     codePageIndex: number;
+    /** Characters per line in the normal font: 48 on 80 mm paper (default), 42 or 32 on narrower printers/fonts. */
+    columns?: 32 | 42 | 48;
 }
 
 const ESC = 0x1b;
@@ -13,7 +15,11 @@ const GS = 0x1d;
 /** Chainable ESC/POS byte builder. Text is expected to have gone through ticketText already. */
 export class EscPosBuilder {
     private parts: number[] = [];
-    constructor(private cfg: EscPosConfig) {}
+    /** Characters per line (normal font); double size fits half. */
+    readonly width: number;
+    constructor(private cfg: EscPosConfig) {
+        this.width = cfg.columns ?? TICKET_WIDTH;
+    }
 
     private raw(...b: number[]) {
         this.parts.push(...b);
@@ -37,11 +43,12 @@ export class EscPosBuilder {
     text(s: string) {
         return this.raw(...encode(s, this.cfg.codePage), 0x0a);
     }
+    /** Label left, value flush right at the paper width; a long label is cut, never the value. */
     line(l: string, r: string) {
-        return this.text(padLine(l, r));
+        return this.text(padLine(l, r, this.width));
     }
     rule(ch: '-' | '=') {
-        return this.text(ch.repeat(TICKET_WIDTH));
+        return this.text(ch.repeat(this.width));
     }
     feed(n: number) {
         return this.raw(ESC, 0x64, Math.max(0, Math.min(255, Math.floor(n))));

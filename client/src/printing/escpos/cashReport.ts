@@ -1,11 +1,11 @@
 import { buildCashShiftReportHtml, getMovementAuditLabel, getMovementPaymentOrigin } from '../../pages/cashShiftReport';
 import type { CashMovement } from '../../types';
 import { EscPosBuilder, type EscPosConfig } from './builder';
-import { DOUBLE_WIDTH, TICKET_WIDTH, ticketText, wrap } from './text';
+import { formatAmount, ticketText, wrap } from './text';
 
 export type CashShiftReportInput = Parameters<typeof buildCashShiftReportHtml>[0];
 
-const money = (v: unknown) => Number(v || 0).toFixed(2);
+const money = (v: unknown) => formatAmount(v || 0);
 
 function stamp(value: string | Date | null | undefined): string {
     if (!value) return '';
@@ -23,12 +23,13 @@ const hhmm = (value: string) => {
 export function cashReportTicket(data: CashShiftReportInput, cfg: EscPosConfig): Uint8Array {
     const { shift, amounts, movements, counts, symbol, header, salesByMethod, discounts, tips } = data;
     const b = new EscPosBuilder(cfg);
+    const W = b.width;
     const t = (s: unknown) => ticketText(String(s ?? ''), cfg.codePage);
     const cur = t(symbol);
     const m = (v: unknown) => `${cur} ${money(v)}`;
     const wrapped = (s: string, prefix = '') => {
         const pad = ' '.repeat(prefix.length);
-        wrap(t(s), TICKET_WIDTH - prefix.length).forEach((l, i) => b.text((i === 0 ? prefix : pad) + l));
+        wrap(t(s), W - prefix.length).forEach((l, i) => b.text((i === 0 ? prefix : pad) + l));
     };
 
     b.init().align('center');
@@ -42,7 +43,7 @@ export function cashReportTicket(data: CashShiftReportInput, cfg: EscPosConfig):
     const branchLine = [header?.branchName, header?.branchAddress, header?.branchPhone ? `Tel. ${header.branchPhone}` : ''].filter(Boolean).join(' - ');
     if (branchLine) wrapped(branchLine);
     b.bold(true).size('double');
-    for (const l of wrap('CIERRE DE CAJA', DOUBLE_WIDTH)) b.text(l);
+    for (const l of wrap('CIERRE DE CAJA', Math.floor(W / 2))) b.text(l);
     b.size('normal').bold(false);
     wrapped(`Turno #${shift.id}`);
     b.align('left').rule('=');
@@ -101,8 +102,8 @@ export function cashReportTicket(data: CashShiftReportInput, cfg: EscPosConfig):
         wrapped(`${getMovementPaymentOrigin(mv)} - ${getMovementAuditLabel(mv)}`, '  ');
         wrapped(`${mv.description ?? ''}${mv.supplier ? ` (${mv.supplier.name})` : ''}`, '  ');
     }
-    b.rule('-').text('').text('').text('_'.repeat(TICKET_WIDTH / 2 - 2) + '  ' + '_'.repeat(TICKET_WIDTH / 2 - 2));
-    b.line('Firma del Cajero'.padEnd(TICKET_WIDTH / 2), 'Firma del Supervisor');
+    b.rule('-').text('').text('').text('_'.repeat(Math.floor(W / 2) - 2) + '  ' + '_'.repeat(Math.floor(W / 2) - 2));
+    b.line('Firma del Cajero'.padEnd(Math.floor(W / 2)), 'Firma del Supervisor');
     b.text('').align('center');
     wrapped('Comprobante oficial de arqueo de caja.');
     wrapped(`Generado ${stamp(new Date())}`);

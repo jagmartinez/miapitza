@@ -3,6 +3,7 @@ import type { PrintableInvoiceSnapshot } from '../../utils/invoicePrint';
 import { aviso, comanda, invoiceTicket, kitchenPayload, orderTicket, testPage, textDocument, type OrderTicketData } from './templates';
 import type { EscPosConfig } from './index';
 import { encode } from './index';
+import { formatAmount } from './text';
 import type { KitchenNotice, KitchenTicket } from './types';
 
 const cfg: EscPosConfig = { codePage: 'CP850', codePageIndex: 2 };
@@ -378,5 +379,71 @@ describe('orderTicket (Imprimir comanda, sin dinero)', () => {
         expect(t).not.toContain('Personas');
         expect(t).not.toContain('Orden #');
         expect(t).toContain('1 x Pizza ? "especial"');
+    });
+});
+
+describe('importes en papel: separador de miles y alineados a la derecha', () => {
+    it('formatAmount no depende del idioma del equipo', () => {
+        expect(formatAmount(1234567.5)).toBe('1,234,567.50');
+        expect(formatAmount(0)).toBe('0.00');
+        expect(formatAmount(-1234.5)).toBe('-1,234.50');
+        expect(formatAmount(999.999)).toBe('1,000.00');
+        expect(formatAmount(-0.001)).toBe('0.00');
+        expect(formatAmount('3731.75')).toBe('3,731.75');
+        expect(formatAmount(Number.NaN)).toBe('0.00');
+    });
+
+    const big = {
+        ...snapshot,
+        items: [
+            { name: 'Pizza Margarita familiar con extra queso y orilla rellena de la casa', quantity: 10, price: 1234.5, subtotal: 12345 },
+            { name: 'Agua', quantity: 1, price: 2, subtotal: 2 },
+        ],
+        grossSubtotal: 1234567.5,
+        discount: 1234.5,
+        subtotal: 1233333,
+        tax: 184999.95,
+        tipAmount: 123333.3,
+        total: 1541666.25,
+        payments: [{ methodName: 'Tarjeta de crédito internacional con un nombre larguísimo', methodType: 'CARD', amount: 1541666.25 }],
+    } as PrintableInvoiceSnapshot;
+
+    for (const columns of [32, 48] as const) {
+        it(`a ${columns} columnas cada importe termina en el borde y nada se pasa`, () => {
+            const r = rows(invoiceTicket(big, 'factura', { ...cfg, columns }, UTC));
+            for (const row of r) expect(row.text.length).toBeLessThanOrEqual(row.double ? columns / 2 : columns);
+            const at = (start: string) => r.find((x) => x.text.trimStart().startsWith(start))!;
+            const amounts: [string, string][] = [
+                ['Subtotal bruto', 'C$ 1,234,567.50'],
+                ['Descuento', '-C$ 1,234.50'],
+                ['Subtotal neto', 'C$ 1,233,333.00'],
+                ['IVA', 'C$ 184,999.95'],
+                ['Propina', 'C$ 123,333.30'],
+                ['Tarjeta', 'C$ 1,541,666.25'],
+            ];
+            for (const [label, amount] of amounts) {
+                const line = at(label);
+                expect(line.text.length).toBe(columns);
+                expect(line.text.endsWith(amount)).toBe(true);
+            }
+            // TOTAL double size; at 32 columns (16 double) the amount goes on its own line, still flush right and whole.
+            const at2 = r.findIndex((x) => x.double && x.text.startsWith('TOTAL'));
+            const total = columns === 48 ? r[at2] : r[at2 + 1];
+            expect(total.double).toBe(true);
+            expect(total.text.length).toBe(columns / 2);
+            expect(total.text.endsWith('C$ 1,541,666.25')).toBe(true);
+            // Item rows: unit price with separators on the left, line amount flush right.
+            const item = r.find((x) => x.text.startsWith('  10 x'))!;
+            expect(item.text).toContain('C$ 1,234.50');
+            expect(item.text.length).toBe(columns);
+            expect(item.text.endsWith('C$ 12,345.00')).toBe(true);
+            // The long name wraps above its amounts.
+            expect(r.some((x) => x.text.startsWith('Pizza Margarita familiar'))).toBe(true);
+        });
+    }
+
+    it('sin columnas configuradas sigue a 48', () => {
+        const r = rows(invoiceTicket(big, 'cuenta', cfg, UTC));
+        expect(r.find((x) => x.text.startsWith('Subtotal bruto'))!.text.length).toBe(48);
     });
 });
