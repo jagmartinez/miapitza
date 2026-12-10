@@ -356,12 +356,8 @@ export async function exchangeCodeAtomically(
             select: { familyId: true },
         });
         const expiredFamilyIds = expired.map(e => e.familyId);
-        if (expiredFamilyIds.length > 0) {
-            await tx.oAuthGrant.updateMany({
-                where: { companyId: code.companyId, familyId: { in: expiredFamilyIds }, revokedAt: null },
-                data: { revokedAt: now, revokedReason: 'VENCIDA' },
-            });
-        }
+        // Por `revokeGrant`, como el resto de vencimientos: Task 3 cancela ahí las propuestas.
+        for (const familyId of expiredFamilyIds) await revokeGrant(familyId, 'VENCIDA', now, tx);
         const others = await tx.oAuthGrant.findMany({
             where: { companyId: code.companyId, revokedAt: null, familyId: { not: code.familyId } },
             select: { familyId: true },

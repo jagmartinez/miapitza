@@ -623,6 +623,8 @@ describe('casilla «Proponer decisiones» (dot:hr.decide)', () => {
         expect(res.text).toContain(DECIDIR_TEXTO);
         // Pedir dot:hr.decide en la URL tampoco la marca ni otorga nada.
         const asked = await start(t.app, { scope: 'dot:read dot:hr.decide' });
+        expect(asked.status).toBe(200);
+        expect(checkboxOf(asked.text)).toContain('value="1"');
         expect(checkboxOf(asked.text)).not.toContain('checked');
     });
 
@@ -657,6 +659,7 @@ describe('casilla «Proponer decisiones» (dot:hr.decide)', () => {
         const ask = await post(t.app, { ...f, ...creds(s, { decidir: '1' }) });
         expect(ask.status).toBe(200);
         expect(ask.text).toContain('Escribe tu código de verificación');
+        expect(checkboxOf(ask.text)).toContain('value="1"');
         expect(checkboxOf(ask.text)).toContain('checked');
         expect(checkboxOf(ask.text)).not.toContain('disabled');
 
@@ -712,6 +715,7 @@ describe('casilla «Proponer decisiones» (dot:hr.decide)', () => {
         const res = await post(t.app, { ...f, ...creds(s, { decidir: '1' }) });
         expect(res.status).toBe(200);
         expect(res.text).toContain(AVISO_SIN_2FA);
+        expect(checkboxOf(res.text)).toContain('value="1"');
         expect(checkboxOf(res.text)).toContain('disabled');
         expect(checkboxOf(res.text)).not.toContain('checked');
         expect(await prisma.oAuthAuthorizationCode.count({ where: { companyId: s.companyId } })).toBe(0);
@@ -730,6 +734,8 @@ describe('casilla «Proponer decisiones» (dot:hr.decide)', () => {
         const res = await post(t.app, { ...f, usuario: s.username, password: 'mala', codigo: '', decidir: '1' });
         expect(res.status).toBe(401);
         expect(res.text).toContain(GENERIC);
+        expect(checkboxOf(res.text)).toContain('value="1"');
+        expect(checkboxOf(res.text)).toContain('checked');
         expect(checkboxOf(res.text)).not.toContain('disabled');
         expect(res.text).not.toContain(AVISO_SIN_2FA);
     });
