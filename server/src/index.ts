@@ -75,6 +75,7 @@ async function bootstrap(): Promise<void> {
         });
         WebSocketService.shutdown();
         stopAuthCleanup();
+        await esperarNovedadesDot();
         await prisma.$disconnect().catch(() => undefined);
         process.exit(1);
     }
@@ -130,6 +131,17 @@ async function bootstrap(): Promise<void> {
 
 void bootstrap();
 
+/** Deja terminar los ganchos de novedades en curso (acotado) antes de cerrar la BD. Inerte con el flag apagado. */
+async function esperarNovedadesDot(): Promise<void> {
+    try {
+        const { esperarNovedadesPendientes } = require('./dot-connector/novedades/ganchos') as typeof import('./dot-connector/novedades/ganchos');
+        const { GANCHOS_APAGADO_MS } = require('./dot-connector/novedades/constantes') as typeof import('./dot-connector/novedades/constantes');
+        await esperarNovedadesPendientes(GANCHOS_APAGADO_MS);
+    } catch {
+        // el apagado nunca falla por las novedades
+    }
+}
+
 // Graceful shutdown
 const shutdown = async () => {
     console.log('Shutdown signal received: closing HTTP server');
@@ -141,6 +153,7 @@ const shutdown = async () => {
     if (biometricMaintenanceTimer) clearInterval(biometricMaintenanceTimer);
     stopDotMaintenance?.();
     dotConnector?.stop();
+    await esperarNovedadesDot();
     await prisma.$disconnect();
     if (!server.listening) {
         process.exit(0);
