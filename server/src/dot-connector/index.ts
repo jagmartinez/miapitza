@@ -13,7 +13,7 @@ import { esc, sendMessagePage } from './pages';
 import { isDotConnectorPath } from './paths';
 import { DotOAuthProvider } from './provider';
 import type { DecisionToolDef, ReadToolDef } from './tools/registry';
-import { READ_TOOLS } from './tools';
+import { DECISION_TOOLS, READ_TOOLS } from './tools';
 
 export { isDotConnectorPath } from './paths';
 export { MCP_INSTRUCTIONS } from './instructions';
@@ -62,7 +62,7 @@ export function createDotConnector(
         twoFactor: TwoFactorService,
     };
     const provider = new DotOAuthProvider({ ...consentDeps, clients: new DotClientsStore(cfg, { now }) });
-    const mcp = buildMcpRouter({ verifier: provider, cfg, tools: deps.tools ?? READ_TOOLS, decisionTools: deps.decisionTools ?? [], now });
+    const mcp = buildMcpRouter({ verifier: provider, cfg, tools: deps.tools ?? READ_TOOLS, decisionTools: deps.decisionTools ?? DECISION_TOOLS, now });
 
     const router = express.Router();
     router.use((req, _res, next) => (isDotConnectorPath(req.path) ? next() : next('router')));

@@ -10,6 +10,7 @@ import { AuditLogService } from '../../../services/audit-log.service';
 import { SettingsScopeService } from '../../../services/settings-scope.service';
 import type { AuthContext } from '../../../services/auth-context.service';
 import { buildMcpRouter } from '../../../dot-connector/mcp-server';
+import { DECISION_TOOLS } from '../../../dot-connector/tools';
 import { dotResponseLogger } from '../../../dot-connector/log';
 import type { DecisionToolDef, ReadToolDef } from '../../../dot-connector/tools/registry';
 import { makeTestCfg } from '../../integration/dot-connector/test-app';
@@ -246,5 +247,37 @@ describe('/mcp sin estado', () => {
         const all = logs.join('\n');
         expect(all).not.toContain(TOKEN);
         expect(all).not.toContain('tok-invalido-xyz');
+    });
+});
+
+describe('/mcp con las tools de decisión reales', () => {
+    it('familia de decisión → tools/list contiene las tres; las proponer_* con destructiveHint', async () => {
+        jest.spyOn(console, 'log').mockImplementation(() => undefined);
+        const decideCtx = { ...ctx };
+        const verifier: OAuthTokenVerifier = {
+            verifyAccessToken: async token =>
+                authInfo(token, { extra: { ctx: decideCtx, familyId: 'fam-D', clientId: 'cli-1', scopes: ['dot:read'], familyScopes: ['dot:read', 'dot:hr.decide'] } }),
+        };
+        const mcp = buildMcpRouter({ verifier, cfg: makeTestCfg(), tools: [tool], decisionTools: DECISION_TOOLS });
+        const app = express();
+        app.use(mcp.router);
+        const server = http.createServer(app).listen(0);
+        try {
+            const r = await request(server).post('/mcp').set('Accept', ACCEPT).set('Content-Type', 'application/json')
+                .set('Authorization', `Bearer ${TOKEN}`).send(JSON.stringify(list));
+            expect(r.status).toBe(200);
+            const tools: Array<{ name: string; annotations: Record<string, unknown> }> = sse(r.text)[0].result.tools;
+            expect(tools.map(t => t.name)).toEqual(
+                expect.arrayContaining(['proponer_decision_horas_extra', 'proponer_decision_permiso', 'estado_propuesta']),
+            );
+            for (const n of ['proponer_decision_horas_extra', 'proponer_decision_permiso']) {
+                expect(tools.find(t => t.name === n)!.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true });
+            }
+            expect(tools.find(t => t.name === 'estado_propuesta')!.annotations).toMatchObject({ readOnlyHint: true });
+            expect(tools.map(t => t.name).filter(n => /confirm|aplicar|aprobar_directo/.test(n))).toEqual([]);
+        } finally {
+            mcp.stop();
+            await new Promise(r => server.close(r));
+        }
     });
 });

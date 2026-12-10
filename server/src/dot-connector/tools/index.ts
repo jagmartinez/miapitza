@@ -1,4 +1,7 @@
-import type { ReadToolDef } from './registry';
+import type { DecisionToolDef, ReadToolDef } from './registry';
+import { proponerDecisionHorasExtra } from './proponer-horas-extra';
+import { proponerDecisionPermiso } from './proponer-permiso';
+import { estadoPropuesta } from './estado-propuesta';
 import { listarPendientes } from './listar-pendientes';
 import { verSolicitud } from './ver-solicitud';
 import { resumenVentas } from './resumen-ventas';
@@ -19,3 +22,6 @@ export const READ_TOOLS: ReadToolDef<any>[] = [
     resumenNps,
     alertasNegocio,
 ];
+
+/** Tools de decisión de la Fase 2: solo proponen; se registran si la familia tiene `dot:hr.decide`. */
+export const DECISION_TOOLS: DecisionToolDef<any>[] = [proponerDecisionHorasExtra, proponerDecisionPermiso, estadoPropuesta];
