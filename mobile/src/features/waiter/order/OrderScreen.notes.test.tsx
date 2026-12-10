@@ -93,6 +93,44 @@ describe('line notes on every unsent product', () => {
         setup({ permissions: ['orders.view'], order: orderOf([serverItem(3, 2, 'Cola', { sentAt: null })]) });
         const unsent = await within(ticket()).findByTestId('unsent-3');
         expect(within(unsent).queryByRole('button', { name: /nota$/ })).toBeNull();
+        // No printer, no edit, no pay: no empty "Acciones del ticket" group.
+        expect(screen.queryByRole('group', { name: 'Acciones del ticket' })).toBeNull();
+    });
+
+    it('line breaks become spaces on every path (draft and saved line)', async () => {
+        const { api } = setup({ order: orderOf([serverItem(3, 2, 'Cola', { sentAt: null })]) });
+        await writeNote(await within(ticket()).findByTestId('unsent-3'), ' sin\n\nhielo\t y limón ');
+        await waitFor(() => expect(api.updateItem).toHaveBeenCalledWith(3, { notes: 'sin hielo y limón' }));
+        fireEvent.click(await product('Pizza Margarita'));
+        await waitFor(() => expect(within(ticket()).getByTestId(/^draft-/)).toBeInTheDocument());
+        await writeNote(within(ticket()).getByTestId(/^draft-/), 'sin\ncebolla');
+        await waitFor(() => expect(within(ticket()).getByTestId(/^draft-/)).toHaveTextContent('sin cebolla'));
+    });
+
+    it('a saved line note that could not be saved keeps the sheet open with the text', async () => {
+        const { api } = setup({ order: orderOf([serverItem(3, 2, 'Cola', { sentAt: null })]) });
+        const unsent = await within(ticket()).findByTestId('unsent-3');
+        const onLine = Object.getOwnPropertyDescriptor(Navigator.prototype, 'onLine');
+        Object.defineProperty(navigator, 'onLine', { value: false, configurable: true });
+        try {
+            await writeNote(unsent, 'sin hielo');
+            expect(await screen.findByText('Editar el pedido requiere conexión.')).toBeInTheDocument();
+            const sheet = screen.getByRole('dialog', { name: 'Nota' });
+            expect(within(sheet).getByLabelText('Nota')).toHaveValue('sin hielo');
+            expect(api.updateItem).not.toHaveBeenCalled();
+        } finally {
+            delete (navigator as unknown as Record<string, unknown>).onLine;
+            if (onLine) Object.defineProperty(Navigator.prototype, 'onLine', onLine);
+        }
+        // Server error: still open with the text.
+        (api.updateItem as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error('boom'));
+        fireEvent.click(within(screen.getByRole('dialog', { name: 'Nota' })).getByRole('button', { name: 'Guardar' }));
+        await waitFor(() => expect(api.updateItem).toHaveBeenCalledTimes(1));
+        expect(within(screen.getByRole('dialog', { name: 'Nota' })).getByLabelText('Nota')).toHaveValue('sin hielo');
+        // Saved: the sheet closes.
+        fireEvent.click(within(screen.getByRole('dialog', { name: 'Nota' })).getByRole('button', { name: 'Guardar' }));
+        await waitFor(() => expect(api.updateItem).toHaveBeenCalledTimes(2));
+        await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Nota' })).toBeNull());
     });
 
     it('an offline pending line changes its queued note; once tried it is read-only', async () => {

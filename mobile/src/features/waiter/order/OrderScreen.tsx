@@ -11,6 +11,7 @@ import type { OfflineQueue, QueuedLine } from '../../../data/offlineQueue';
 import { OfflineIndicator } from '../../../data/OfflineIndicator';
 import { ownerKeyOf } from '../../../data/types';
 import { isOnline } from '../../../data/useOnline';
+import { cleanNote } from '../../../data/offlineQueue';
 import type { OrderRef, WaiterApi } from '../../../data/waiterApi';
 import type { PaymentApi } from '../payment/PaymentScreen';
 import type { OrderIntent } from '../tables/TablesScreen';
@@ -544,18 +545,23 @@ export function OrderScreen(props: OrderScreenProps) {
         // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once, when the order first shows
     }, [intent, order, draft.loaded, canPay]);
 
-    /** One server mutation at a time (deliver, edit an unsent server line): a double tap never repeats it. */
-    const run = async (action: () => Promise<string | void>, needsConnection: string) => {
-        if (busyRef.current) return;
+    /**
+     * One server mutation at a time (deliver, edit an unsent server line): a double tap never repeats it.
+     * Resolves true once the action itself succeeded (false when busy, offline or it failed).
+     */
+    const run = async (action: () => Promise<string | void>, needsConnection: string): Promise<boolean> => {
+        if (busyRef.current) return false;
         if (!isOnline()) {
             setNotice(needsConnection);
-            return;
+            return false;
         }
         busyRef.current = true;
         setBusy(true);
         setNotice(null);
+        let done = false;
         try {
             const message = await action();
+            done = true;
             await loadOrder();
             if (message) setNotice(message);
         } catch (cause) {
@@ -565,6 +571,7 @@ export function OrderScreen(props: OrderScreenProps) {
             busyRef.current = false;
             setBusy(false);
         }
+        return done;
     };
     const deliver = (ids: number[]) =>
         void run(async () => {
@@ -574,14 +581,17 @@ export function OrderScreen(props: OrderScreenProps) {
         }, 'Entregar requiere conexión.');
     const editConn = 'Editar el pedido requiere conexión.';
     const serverQuantity = (l: ServerLine, q: number) => void run(async () => void (await (q <= 0 ? api.removeItem(l.id) : api.updateItem(l.id, { quantity: q }))), editConn);
-    const serverNote = (l: ServerLine, note: string) => void run(async () => void (await api.updateItem(l.id, { notes: note.trim() })), editConn);
+    /** Resolves false when the note was not saved (busy, offline, error): the sheet then stays open with the text. */
+    const serverNote = (l: ServerLine, note: string) => run(async () => void (await api.updateItem(l.id, { notes: cleanNote(note) })), editConn);
     /** Note of a line still in the offline queue: only while it was never sent (the queue refuses otherwise). */
-    const queuedNote = async (id: number, note: string) => {
-        if (!queue?.setQueuedNote) return;
+    const queuedNote = async (id: number, note: string): Promise<boolean> => {
+        if (!queue?.setQueuedNote) return false;
         try {
             if (!(await queue.setQueuedNote(id, note))) setNotice('Ese producto ya se está enviando: su nota ya no se puede cambiar.');
+            return true; // saved, or refused for good: nothing to keep open
         } catch (cause) {
             setNotice(getApiErrorMessage(cause));
+            return false;
         }
     };
     const serverRemove = (l: ServerLine) => void run(async () => void (await api.removeItem(l.id)), editConn);
@@ -813,7 +823,7 @@ export function OrderScreen(props: OrderScreenProps) {
                     onDraftNote={draft.setNote}
                     onServerQuantity={serverQuantity}
                     onServerNote={serverNote}
-                    onQueuedNote={queue?.setQueuedNote ? (id, note) => void queuedNote(id, note) : undefined}
+                    onQueuedNote={queue?.setQueuedNote ? queuedNote : undefined}
                     onServerRemove={serverRemove}
                     onDeliver={deliver}
                     onSend={() => void draft.send()}
@@ -844,7 +854,7 @@ export function OrderScreen(props: OrderScreenProps) {
                     onBack={() => setFull(false)}
                     onDraftNote={canEdit ? draft.setNote : undefined}
                     onServerNote={canEdit ? serverNote : undefined}
-                    onQueuedNote={canEdit && queue?.setQueuedNote ? (id, note) => void queuedNote(id, note) : undefined}
+                    onQueuedNote={canEdit && queue?.setQueuedNote ? queuedNote : undefined}
                     seats={seats}
                     seatTables={seatTables}
                 />

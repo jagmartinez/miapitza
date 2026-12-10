@@ -33,3 +33,15 @@ describe('order screen layout on the landscape tablet', () => {
         expect(ticket).toMatch(/\n\.seat-chip\s*\{[^}]*min-height:\s*44px/);
     });
 });
+
+describe('full ticket action cell', () => {
+    it('lays the note button and "Silla" side by side on one line (the row is 56px)', () => {
+        const css = read('ticket.css');
+        const cell = css.match(/\n\.frow-action\s*\{[^}]*\}/)?.[0] ?? '';
+        expect(cell).toMatch(/display:\s*flex/);
+        expect(cell).toMatch(/flex-wrap:\s*nowrap/);
+        expect(cell).toMatch(/align-items:\s*center/);
+        expect(cell).toMatch(/justify-content:\s*flex-end/);
+        expect(css).toMatch(/\n\.frow-action \.trow-note\s*\{[^}]*margin-right:\s*0/);
+    });
+});

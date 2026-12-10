@@ -625,6 +625,19 @@
     border-radius: 8px;
 }
 
+.frow-action {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 4px;
+    min-width: 0;
+}
+
+.frow-action .trow-note {
+    margin-right: 0;
+}
+
 .trow-note[data-has-note='true'] {
     color: var(--text);
 }

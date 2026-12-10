@@ -140,8 +140,8 @@
     display: flex;
     align-items: center;
     justify-content: flex-start;
-    padding: 4px 10px;
-    font-size: 14px;
+    padding: 4px 6px;
+    font-size: 13px;
     line-height: 1.25;
     text-align: left;
     color: var(--muted);
@@ -150,13 +150,15 @@
     border-radius: var(--radius-m);
 }
 
-/* At most two even lines; a longer name ends in an ellipsis instead of being cut mid-glyph. */
+/* At most two even lines of whole words (a word breaks only if it cannot fit a line alone); then an ellipsis. */
 .rail-label {
     display: -webkit-box;
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
     overflow: hidden;
-    overflow-wrap: anywhere;
+    overflow-wrap: break-word;
+    word-break: normal;
+    hyphens: none;
     text-wrap: balance;
 }
 

@@ -8,7 +8,7 @@ import { money, sumQuantity, type LineState, type ServerLine } from './orderMode
 import { SeatBar, SeatSheet } from './SeatPicker';
 import { TextSheet } from './TextSheet';
 import { foreignTable, seatLabel } from './seats';
-import type { QueuedLine } from '../../../data/offlineQueue';
+import { cleanNote, type QueuedLine } from '../../../data/offlineQueue';
 import type { DraftTicketLine } from './useOrderDraft';
 
 export interface TicketActions {
@@ -98,9 +98,9 @@ export interface TicketPanelProps {
     onQuantity: (key: string, quantity: number) => void;
     onDraftNote: (key: string, note: string) => void;
     onServerQuantity: (line: ServerLine, quantity: number) => void;
-    onServerNote: (line: ServerLine, note: string) => void;
+    onServerNote: (line: ServerLine, note: string) => void | Promise<boolean>;
     /** Note of a queued (offline) line that was never sent; absent: queued lines are read-only. */
-    onQueuedNote?: (id: number, note: string) => void;
+    onQueuedNote?: (id: number, note: string) => void | Promise<boolean>;
     onServerRemove: (line: ServerLine) => void;
     onDeliver: (itemIds: number[]) => void;
     onSend: () => void;
@@ -226,6 +226,7 @@ type ActionBarProps = {
 export function TicketActionBar({ sendCount, sending, canEdit, actions, onSend, onMore }: ActionBarProps) {
     const sendLabel = sendCount > 0 ? `Enviar a cocina · ${sendCount}` : 'Enviar a cocina';
     const icon = { size: 22, stroke: 1.5, 'aria-hidden': true } as const;
+    if (!canEdit && !actions.onPrintComanda && !actions.canPay && !actions.canSplit && !hasMoreActions(actions)) return null;
     return (
         <div className="ticket-actions" role="group" aria-label="Acciones del ticket">
             {canEdit && (
@@ -316,11 +317,11 @@ export type NoteTarget = { kind: 'draft'; key: string; initial: string } | { kin
 
 export interface NoteHandlers {
     onDraftNote?: (key: string, note: string) => void;
-    onServerNote?: (line: ServerLine, note: string) => void;
-    onQueuedNote?: (id: number, note: string) => void;
+    onServerNote?: (line: ServerLine, note: string) => void | Promise<boolean>;
+    onQueuedNote?: (id: number, note: string) => void | Promise<boolean>;
 }
 
-/** Line note (max 200): saved as typed, trimmed; empty clears it. */
+/** Line note (max 200): saved on one line, trimmed; empty clears it. */
 export function NoteSheet({ initial, onSave, onClose }: { initial: string; onSave: (note: string) => void; onClose: () => void }) {
     return <TextSheet label="Nota" title="Nota" fieldLabel="Nota" placeholder="Ej. sin mariscos, cliente alérgico" initial={initial} confirmLabel="Guardar" onConfirm={onSave} onCancel={onClose} />;
 }
@@ -328,14 +329,18 @@ export function NoteSheet({ initial, onSave, onClose }: { initial: string; onSav
 /** The note sheet of the ticket lines, shared by the panel and the full ticket. */
 export function useNoteEditor(handlers: NoteHandlers, afterDraft?: () => void) {
     const [target, setTarget] = useState<NoteTarget | null>(null);
-    const save = (text: string) => {
+    const save = async (typed: string) => {
         if (!target) return;
+        const text = cleanNote(typed); // one line: breaks and repeated spaces become one space, on every path
         if (target.kind === 'draft') {
             handlers.onDraftNote?.(target.key, text);
             afterDraft?.();
-        } else if (target.kind === 'server') handlers.onServerNote?.(target.line, text);
-        else handlers.onQueuedNote?.(target.id, text);
-        setTarget(null);
+            setTarget(null);
+            return;
+        }
+        const saved = target.kind === 'server' ? await handlers.onServerNote?.(target.line, text) : await handlers.onQueuedNote?.(target.id, text);
+        // Not saved (busy, offline, error): the sheet stays open with what was typed.
+        if (saved !== false) setTarget((now) => (now === target ? null : now));
     };
     return { open: setTarget, sheet: target ? <NoteSheet initial={target.initial} onSave={save} onClose={() => setTarget(null)} /> : null };
 }

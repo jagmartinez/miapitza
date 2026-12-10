@@ -31,6 +31,15 @@ describe('CategoryRail', () => {
         expect(btn).toMatch(/flex:\s*none/);
         expect(css).toMatch(/\n\.rail-label\s*\{[^}]*-webkit-line-clamp:\s*2/);
         expect(css).toMatch(/\n\.rail\s*\{[^}]*overflow-y:\s*auto/);
+        // Whole words: a word breaks only if it cannot fit a line on its own, and never hyphenated.
+        const label = css.match(/\n\.rail-label\s*\{[^}]*\}/)?.[0] ?? '';
+        expect(label).toMatch(/overflow-wrap:\s*break-word/);
+        expect(label).not.toMatch(/overflow-wrap:\s*anywhere/);
+        expect(label).toMatch(/hyphens:\s*none/);
+        expect(label).toMatch(/word-break:\s*normal/);
+        // Narrow padding and 13px text so "Antipastos", "Focaccias", "Ensaladas" fit a line.
+        expect(btn).toMatch(/padding:\s*4px 6px/);
+        expect(btn).toMatch(/font-size:\s*13px/);
         // The rail keeps its width (the product grid is not narrowed).
         expect(css).toMatch(/grid-template-columns:\s*clamp\(88px, 8vw, 112px\)/);
     });

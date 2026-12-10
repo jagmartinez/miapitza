@@ -53,8 +53,11 @@ export interface QueuedLine {
     noteEditable?: boolean;
 }
 
-/** A queued line whose payload may still change: pending, never attempted (no retry, no network failure). */
-const noteEditable = (r: SyncItem) => r.operationType === 'ADD_ORDER_ITEM' && r.status === 'pending' && !r.retryCount && !r.networkFailures;
+/** A queued line whose payload may still change: pending and never attempted (not even by a run killed mid-request). */
+const noteEditable = (r: SyncItem) => r.operationType === 'ADD_ORDER_ITEM' && r.status === 'pending' && !r.attempted && !r.retryCount && !r.networkFailures;
+
+/** Item notes are one line: line breaks, tabs and repeated spaces become one space; trimmed, max 200. */
+export const cleanNote = (note: string) => note.replace(/\s+/g, ' ').trim().slice(0, 200);
 
 export interface QueueSnapshot {
     pending: number;
@@ -260,7 +263,8 @@ export function createOfflineQueue(deps: QueueDeps) {
 
             if (item.nextAttemptAt && item.nextAttemptAt > now()) continue;
 
-            await db.syncQueue.update(item.id!, { status: 'processing', lastError: null });
+            // 'attempted' is never cleared (kill recovery and Reintentar keep it): from here the payload may be on the server.
+            await db.syncQueue.update(item.id!, { status: 'processing', attempted: true, lastError: null });
             // Payload as it is now: a line note may have changed (setQueuedNote) after the item was read above; once it
             // is 'processing' it can no longer change.
             const payload = (await db.syncQueue.get(item.id!))?.data ?? item.data;
@@ -572,7 +576,7 @@ export function createOfflineQueue(deps: QueueDeps) {
                     const row = await db.syncQueue.get(id);
                     if (!row || row.ownerKey !== owner || !noteEditable(row)) return false;
                     const data = { ...((row.data ?? {}) as Record<string, unknown>) };
-                    const note = notes.trim().slice(0, 200);
+                    const note = cleanNote(notes);
                     if (note) data.notes = note;
                     else delete data.notes;
                     await db.syncQueue.update(id, { data });

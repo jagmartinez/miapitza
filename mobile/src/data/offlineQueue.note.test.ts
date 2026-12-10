@@ -47,4 +47,40 @@ describe('offlineQueue line notes', () => {
         }
         expect((await queue.queuedLines(5))[0].noteEditable).toBe(false);
     });
+
+    it('an attempt marks the row, so a row recovered after a kill or reset for retry keeps its note (it may be on the server)', async () => {
+        const { queue, db, reply } = await setup();
+        const item = await queue.enqueue({ ...add });
+        let during: unknown;
+        reply(async () => {
+            during = (await db.syncQueue.get(item.id!))?.attempted;
+            return { network: true };
+        });
+        await queue.process();
+        expect(during).toBe(true);
+        // A manual retry clears the failure counters but not the attempt.
+        await db.syncQueue.update(item.id!, { networkFailures: 0, retryCount: 0, nextAttemptAt: null });
+        await expect(queue.setQueuedNote(item.id!, 'nueva')).resolves.toBe(false);
+        expect((await queue.queuedLines(5))[0].noteEditable).toBe(false);
+    });
+
+    it('a row left processing by a killed app is reset to pending but stays read-only', async () => {
+        const { queue, db, reply } = await setup();
+        const first = await queue.enqueue({ ...add, url: '/orders/4/items' });
+        const killed = await queue.enqueue({ ...add });
+        await db.syncQueue.update(killed.id!, { status: 'processing', attempted: true });
+        reply(() => ({ network: true }));
+        await queue.process(); // the earlier item fails on network, the pass stops before the recovered row
+        expect((await db.syncQueue.get(killed.id!))?.status).toBe('pending');
+        expect((await db.syncQueue.get(first.id!))?.networkFailures).toBe(1);
+        await expect(queue.setQueuedNote(killed.id!, 'nueva')).resolves.toBe(false);
+        expect(((await db.syncQueue.get(killed.id!))?.data as { notes?: string }).notes).toBe('vieja');
+    });
+
+    it('line breaks and repeated spaces collapse to one space', async () => {
+        const { queue, db } = await setup();
+        const item = await queue.enqueue({ ...add });
+        await queue.setQueuedNote(item.id!, ' sin\n\nmariscos   y\tsin queso ');
+        expect(((await db.syncQueue.get(item.id!))?.data as { notes?: string }).notes).toBe('sin mariscos y sin queso');
+    });
 });
