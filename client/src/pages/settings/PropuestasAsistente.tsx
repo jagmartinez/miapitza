@@ -303,15 +303,17 @@ export default function PropuestasAsistente() {
                     hidePaginationIfSinglePage
                     stackOnMobile
                   />
-                  <div className="propuestas__footer">
-                    <div className="propuestas__actions">
-                      <Button variant="primary" disabled={n === 0} onClick={() => abrirDialogo('confirmar')}>{`Confirmar seleccionadas (${n})`}</Button>
-                      <Button variant="secondary" disabled={n === 0} onClick={() => abrirDialogo('rechazar')}>
-                        {n > 1 ? `Rechazar propuestas (${n})` : 'Rechazar propuesta'}
-                      </Button>
+                  {pendientes.length > 0 && (
+                    <div className="propuestas__footer">
+                      <div className="propuestas__actions">
+                        <Button variant="primary" disabled={n === 0} onClick={() => abrirDialogo('confirmar')}>{`Confirmar seleccionadas (${n})`}</Button>
+                        <Button variant="secondary" disabled={n === 0} onClick={() => abrirDialogo('rechazar')}>
+                          {n > 1 ? `Rechazar propuestas (${n})` : 'Rechazar propuesta'}
+                        </Button>
+                      </div>
+                      <p className="propuestas__muted">{NOTA_RECHAZO}</p>
                     </div>
-                    <p className="propuestas__muted">{NOTA_RECHAZO}</p>
-                  </div>
+                  )}
                 </section>
 
                 {recientes.length > 0 && (

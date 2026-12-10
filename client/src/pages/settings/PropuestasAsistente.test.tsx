@@ -117,6 +117,15 @@ describe('PropuestasAsistente', () => {
     expect(screen.getByText('Aprobar permiso «Vacaciones»')).toBeInTheDocument();
   });
 
+  it('sin propuestas pendientes no se muestran las acciones del pie ni su nota', async () => {
+    mocks.propuestas.mockResolvedValue([cerrada(9, 'confirmada')]);
+    renderPage();
+    expect(await screen.findByText('No hay propuestas pendientes.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Confirmar seleccionadas/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Rechazar propuesta/ })).toBeNull();
+    expect(screen.queryByText(/Rechazar propuesta no cambia la solicitud/)).toBeNull();
+  });
+
   it('con n = 0 los botones del pie están deshabilitados; en el diálogo, sin código el botón de envío está deshabilitado', async () => {
     renderPage();
     await screen.findByRole('checkbox', { name: 'Seleccionar propuesta 1' });
