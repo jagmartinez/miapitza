@@ -61,11 +61,11 @@ describe('SettingController scoped API', () => {
             expect(data.sections.some((s) => s.id === 'seguridad')).toBe(true);
         });
 
-        it('encendido: aparece la sección con sus 5 topes', async () => {
+        it('encendido: aparece la sección con sus 16 topes y avisos', async () => {
             process.env.DOT_CONNECTOR_ENABLED = 'true';
             const { data } = await registry();
             expect(data.sections.some((s) => s.id === 'asistente-ia')).toBe(true);
-            expect(data.definitions.filter((d) => d.section === 'asistente-ia')).toHaveLength(5);
+            expect(data.definitions.filter((d) => d.section === 'asistente-ia')).toHaveLength(16);
         });
     });
 

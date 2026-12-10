@@ -165,6 +165,9 @@ model Company {
   dotGrants                       OAuthGrant[]
   dotTokens                       OAuthToken[]
   dotProposals                    DotDecisionProposal[]
+  dotNovedades                    DotNovedad[]
+  dotDetectorEstados              DotDetectorEstado[]
+  dotNovedadesLectores            DotNovedadesLector[]
 }
 
 enum CostingMethod {
@@ -638,6 +641,8 @@ model User {
   dotGrants                         OAuthGrant[]
   dotTokens                         OAuthToken[]
   dotProposals                      DotDecisionProposal[]
+  dotNovedadEntregas                DotNovedadEntrega[]
+  dotNovedadesLector                DotNovedadesLector?
 
   // DEFERRED (require data migration / backfill - NOT done in this additive pass):
   //  - email/username are globally @unique; making them tenant-scoped composite
@@ -5739,4 +5744,78 @@ model DotDecisionProposal {
   @@index([familyId, status])
   @@index([status, expiresAt])
   @@index([status, closedAt])
+}
+
+/// Aviso (novedad) para el asistente dot. `datos` guarda solo ids, numeros y booleanos.
+model DotNovedad {
+  id           Int       @id @default(autoincrement())
+  companyId    Int
+  tipo         String    @db.VarChar(40)
+  branchId     Int?
+  datos        Json
+  dedupeKey    String    @db.VarChar(191)
+  urgente      Boolean
+  agrupada     Boolean   @default(false)
+  /// Se escribe con dbNow(), no con now().
+  creadoEn     DateTime  @db.DateTime(3)
+  visibleDesde DateTime  @db.DateTime(3)
+  venceEn      DateTime? @db.DateTime(3)
+
+  company  Company             @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  entregas DotNovedadEntrega[]
+
+  @@unique([companyId, dedupeKey])
+  @@index([companyId, visibleDesde, id])
+  @@index([companyId, tipo, branchId, creadoEn])
+  @@index([creadoEn])
+}
+
+/// Entregas de una novedad a un usuario; se cierra por confirmacion o al agotar entregas.
+model DotNovedadEntrega {
+  novedadId Int
+  userId    Int
+  companyId Int
+  entregas  Int       @default(0)
+  primeraEn DateTime  @db.DateTime(3)
+  ultimaEn  DateTime  @db.DateTime(3)
+  cerradaEn DateTime? @db.DateTime(3)
+  /// 'CONFIRMADA' | 'AGOTADA'
+  cierre    String?   @db.VarChar(12)
+
+  novedad DotNovedad @relation(fields: [novedadId], references: [id], onDelete: Cascade)
+  user    User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([novedadId, userId])
+  @@index([userId, cerradaEn])
+}
+
+/// Estado de un detector (stock, ocupacion, ...): flanco por episodio con compare-and-set.
+model DotDetectorEstado {
+  id            Int       @id @default(autoincrement())
+  companyId     Int
+  clave         String    @db.VarChar(191)
+  activo        Boolean   @default(false)
+  episodio      Int       @default(0)
+  fecha         String?   @db.Char(10)
+  cambioEn      DateTime? @db.DateTime(3)
+  valor         Json?
+  actualizadoEn DateTime  @updatedAt @db.DateTime(3)
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@unique([companyId, clave])
+  @@index([actualizadoEn])
+}
+
+/// Ultima lectura de novedades por usuario (estado actual y latido del canal).
+model DotNovedadesLector {
+  userId       Int       @id
+  companyId    Int
+  leidoEn      DateTime  @db.DateTime(3)
+  confirmadoEn DateTime? @db.DateTime(3)
+
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, leidoEn])
 }
