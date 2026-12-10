@@ -45,6 +45,7 @@ function makeTx(grants: Array<{ id: number; familyId: string; companyId: number;
             findFirst: jest.fn().mockResolvedValue((grants.length > 0 ? { id: grants[0].id } : null) as never),
             updateMany: jest.fn().mockResolvedValue({ count: grants.length } as never),
         },
+        dotDecisionProposal: { findMany: jest.fn().mockResolvedValue([] as never), updateMany: jest.fn() },
         auditLog: { create: jest.fn().mockResolvedValue({} as never) },
     };
 }
