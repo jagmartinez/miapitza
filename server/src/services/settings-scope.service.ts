@@ -134,10 +134,14 @@ export class SettingsScopeService {
     }
 
     static async getNumber(companyId: number, branchId: number | null, key: string): Promise<number> {
+        return this.numberFrom(await this.resolve(companyId, branchId), key);
+    }
+
+    /** Valor numérico de un parámetro ya resuelto: permite varias lecturas con una sola consulta a la BD. */
+    static numberFrom(resolved: Record<string, ResolvedSetting>, key: string): number {
         const def = DEF_BY_KEY.get(key);
         if (!def) throw new Error(`Parámetro desconocido: ${key}`);
-        const resolved = (await this.resolve(companyId, branchId))[key];
-        const n = Number(resolved.value);
+        const n = Number(resolved[key]?.value);
         return Number.isFinite(n) ? n : Number(def.default);
     }
 

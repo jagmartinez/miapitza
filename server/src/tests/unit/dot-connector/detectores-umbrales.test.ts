@@ -78,6 +78,8 @@ function cargar() {
     SettingService = require('../../../services/setting.service').SettingService;
     CashArqueoService = require('../../../services/cash-arqueo.service').CashArqueoService;
     jest.spyOn(SettingsScopeService, 'getNumber').mockImplementation((async (_c: number, _b: unknown, k: string) => ajustes[k]) as never);
+    jest.spyOn(SettingsScopeService, 'resolve').mockImplementation((async () =>
+        Object.fromEntries(Object.entries(ajustes).map(([k, value]) => [k, { value }]))) as never);
     jest.spyOn(SettingService, 'getTimezone').mockResolvedValue('America/Managua' as never);
     jest.spyOn(console, 'log').mockImplementation(() => undefined);
 }
@@ -255,6 +257,21 @@ describe('detector de caja', () => {
         expect(emitir).toHaveBeenCalledTimes(1);
     });
 
+    it('revisa primero los turnos más recientes (los huérfanos viejos no los desplazan)', async () => {
+        await preparar([turno(5, 13)]).correr(1, DIA);
+        expect((prisma.cashShift.findMany as jest.Mock).mock.calls[0][0]).toMatchObject({
+            where: { companyId: 1, endDate: null }, orderBy: { id: 'desc' }, take: 100,
+        });
+    });
+
+    it('una sola lectura de ajustes por sucursal (no una por parámetro)', async () => {
+        const resolver = jest.spyOn(SettingsScopeService, 'resolve');
+        const lecturas = jest.spyOn(SettingsScopeService, 'getNumber');
+        await preparar([turno(5, 15), turno(6, 15, 1000, 8)]).correr(1, DIA);
+        expect(resolver.mock.calls.map((c: any[]) => c[1]).sort()).toEqual([7, 8]);
+        expect(lecturas).not.toHaveBeenCalled();
+    });
+
     it('13 h con máximo 14 → nada', async () => {
         expect(await preparar([turno(5, 13)]).correr(1, DIA)).toBe(0);
     });
@@ -289,13 +306,13 @@ describe('detector de caja', () => {
     it('sin turnos abiertos → no consulta nada más', async () => {
         const d = preparar([]);
         expect(await d.correr(1, DIA)).toBe(0);
-        expect(SettingsScopeService.getNumber).not.toHaveBeenCalled();
+        expect(SettingsScopeService.resolve).not.toHaveBeenCalled();
     });
 
     it('el tope y el máximo son de la sucursal de cada turno', async () => {
         ajustes.dot_cash_high_amount = 0;
-        (SettingsScopeService.getNumber as jest.Mock<any>).mockImplementation((async (_c: number, b: number | null, k: string) =>
-            (k === 'dot_cash_shift_max_hours' && b === 8 ? 5 : ajustes[k])) as never);
+        (SettingsScopeService.resolve as jest.Mock<any>).mockImplementation((async (_c: number, b: number | null) =>
+            Object.fromEntries(Object.entries(ajustes).map(([k, value]) => [k, { value: k === 'dot_cash_shift_max_hours' && b === 8 ? 5 : value }]))) as never);
         const d = preparar([turno(5, 6, 1000, 7), turno(6, 6, 1000, 8)]);
         expect(await d.correr(1, DIA)).toBe(1);
         expect(emitidas()[0]).toMatchObject({ dedupeKey: 'caja:6:PROLONGADO', branchId: 8 });

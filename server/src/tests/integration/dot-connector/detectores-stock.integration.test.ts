@@ -138,14 +138,14 @@ describe('detector de stock crítico (BD real)', () => {
 
     it('crónico: al día siguiente a las 00:10 (silencio) → nada; a las 07:05 → un recordatorio; a las 07:20 → nada', async () => {
         const { A, wA } = await escenario();
-        await producto(A, wA, 10, 4);
+        const p = await producto(A, wA, 10, 4);
         await correr(A);
         expect(await correr(A, new Date('2026-12-11T06:10:00.000Z'))).toBe(0); // 00:10 local
         expect(await filas(A)).toHaveLength(1);
         expect(await correr(A, new Date('2026-12-11T13:05:00.000Z'))).toBe(1); // 07:05 local
         const f = await filas(A);
         expect(f).toHaveLength(2);
-        expect(f[1]).toMatchObject({ dedupeKey: 'stock:rec:2026-12-11', datos: expect.objectContaining({ recordatorio: true, total: 1 }) });
+        expect(f[1]).toMatchObject({ dedupeKey: `stock:rec:2026-12-11:${hash16([String(p)])}`, datos: expect.objectContaining({ recordatorio: true, total: 1 }) });
         expect(await correr(A, new Date('2026-12-11T13:20:00.000Z'))).toBe(0);
         expect(await filas(A)).toHaveLength(2);
     });
@@ -161,7 +161,7 @@ describe('detector de stock crítico (BD real)', () => {
         expect(await correr(A, new Date('2026-12-11T13:05:00.000Z'))).toBe(0); // 07:05 local
         expect(await filas(A)).toHaveLength(1);
         expect(await correr(A, new Date('2026-12-12T13:05:00.000Z'))).toBe(1); // 07:05 del día siguiente
-        expect((await filas(A))[1]).toMatchObject({ dedupeKey: 'stock:rec:2026-12-12' });
+        expect((await filas(A))[1]).toMatchObject({ dedupeKey: `stock:rec:2026-12-12:${hash16([String(p)])}` });
     });
 
     it('aviso nuevo de madrugada (03:00 local) sella el mismo día; fuera de silencio sella hoy', async () => {
@@ -233,7 +233,24 @@ describe('detector de stock crítico (BD real)', () => {
         expect((await estado(A, p)).fecha).toBeNull();
         expect(await correr(A, new Date('2026-12-11T13:20:00.000Z'))).toBe(1);
         const f = await filas(A);
-        expect(f.map((n) => n.dedupeKey)).toContain('stock:rec:2026-12-11');
+        expect(f.map((n) => n.dedupeKey)).toContain(`stock:rec:2026-12-11:${hash16([String(p)])}`);
+    });
+
+    it('un producto reactivado tras el recordatorio del día recibe el suyo (la clave no es solo la fecha)', async () => {
+        const { A, wA } = await escenario();
+        const p1 = await producto(A, wA, 10, 4);
+        const p2 = await producto(A, wA, 10, 4);
+        await correr(A); // aviso inicial de los dos (fecha 10-dic)
+        await poner(p2, 100);
+        expect(await correr(A, new Date('2026-12-11T13:00:00.000Z'))).toBe(1); // 07:00: p2 se suelta; recordatorio de p1
+        await poner(p2, 4);
+        expect(await correr(A, new Date('2026-12-11T13:20:00.000Z'))).toBe(0); // p2 se reactiva sin episodio, con fecha vieja
+        expect(await correr(A, new Date('2026-12-11T13:35:00.000Z'))).toBe(1); // ahora es candidato
+        const recordatorios = (await filas(A)).filter((n) => (n.datos as unknown as Datos).recordatorio);
+        expect(recordatorios).toHaveLength(2);
+        expect((recordatorios[1].datos as unknown as Datos).productos.map((x) => x.productoId)).toEqual([p2]);
+        expect((await estado(A, p1)).fecha).toBe('2026-12-11');
+        expect((await estado(A, p2)).fecha).toBe('2026-12-11');
     });
 
     it('ningún producto ni id de B aparece en las novedades de A', async () => {

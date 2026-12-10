@@ -21,7 +21,7 @@ export const detectorCaja: Detector = {
         const turnos = await prisma.cashShift.findMany({
             where: { companyId, endDate: null },
             select: { id: true, startDate: true, startAmount: true, cashRegister: { select: { branchId: true } } },
-            orderBy: { id: 'asc' },
+            orderBy: { id: 'desc' }, // los turnos huérfanos viejos no desplazan a los actuales
             take: TOPE_TURNOS,
         });
         if (turnos.length === 0) return 0;
@@ -29,11 +29,11 @@ export const detectorCaja: Detector = {
         const sucursales = [...new Set(turnos.map((t) => t.cashRegister?.branchId ?? null))];
         const ajustes = new Map<number | null, { max: number; tope: number }>();
         await Promise.all(sucursales.map(async (b) => {
-            const [max, tope] = await Promise.all([
-                SettingsScopeService.getNumber(companyId, b, 'dot_cash_shift_max_hours'),
-                SettingsScopeService.getNumber(companyId, b, 'dot_cash_high_amount'),
-            ]);
-            ajustes.set(b, { max, tope });
+            const r = await SettingsScopeService.resolve(companyId, b);
+            ajustes.set(b, {
+                max: SettingsScopeService.numberFrom(r, 'dot_cash_shift_max_hours'),
+                tope: SettingsScopeService.numberFrom(r, 'dot_cash_high_amount'),
+            });
         }));
         const de = (t: (typeof turnos)[number]) => ajustes.get(t.cashRegister?.branchId ?? null)!;
 

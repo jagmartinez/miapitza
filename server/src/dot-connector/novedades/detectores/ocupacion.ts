@@ -37,12 +37,13 @@ export const detectorOcupacion: Detector = {
         if (porSucursal.size === 0) return 0;
 
         const ids = [...porSucursal.keys()].sort((a, b) => a - b);
-        const [tz, inicio, fin, umbrales] = await Promise.all([
+        const [tz, empresa, umbrales] = await Promise.all([
             SettingService.getTimezone(companyId),
-            SettingsScopeService.getNumber(companyId, null, 'dot_quiet_start_hour'),
-            SettingsScopeService.getNumber(companyId, null, 'dot_quiet_end_hour'),
-            Promise.all(ids.map((id) => SettingsScopeService.getNumber(companyId, id, 'dot_occupancy_high_pct'))),
+            SettingsScopeService.resolve(companyId, null),
+            Promise.all(ids.map(async (id) => SettingsScopeService.numberFrom(await SettingsScopeService.resolve(companyId, id), 'dot_occupancy_high_pct'))),
         ]);
+        const inicio = SettingsScopeService.numberFrom(empresa, 'dot_quiet_start_hour');
+        const fin = SettingsScopeService.numberFrom(empresa, 'dot_quiet_end_hour');
         const umbralDe = new Map(ids.map((id, i) => [id, umbrales[i]]));
         const silencio = enSilencio(now, tz, inicio, fin);
 

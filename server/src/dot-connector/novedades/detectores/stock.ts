@@ -44,13 +44,13 @@ export const detectorStock: Detector = {
     nombre: 'stock',
     cadaMs: STOCK_EVERY_MS,
     async correr(companyId: number, now: Date): Promise<number> {
-        const num = (k: string) => SettingsScopeService.getNumber(companyId, null, k);
-        const [tz, pagina, inicio, fin] = await Promise.all([
+        const [tz, pagina, ajustes] = await Promise.all([
             SettingService.getTimezone(companyId),
             StockAlertService.getLowStockProductsPaged(companyId, { skip: 0, take: TOPE_PRODUCTOS }),
-            num('dot_quiet_start_hour'),
-            num('dot_quiet_end_hour'),
+            SettingsScopeService.resolve(companyId, null),
         ]);
+        const inicio = SettingsScopeService.numberFrom(ajustes, 'dot_quiet_start_hour');
+        const fin = SettingsScopeService.numberFrom(ajustes, 'dot_quiet_end_hour');
         const silencio: Silencio = { tz, inicio, fin };
         if (pagina.total > TOPE_PRODUCTOS) logDot('stock_truncado', { companyId, total: pagina.total });
         const hoy = zonedDateKey(now, tz);
@@ -133,7 +133,8 @@ async function recordarCronicos(
     const resultado = await emitirNovedad({
         companyId, tipo: 'stock_critico', branchId: null,
         datos: { productos: ganados.slice(0, STOCK_MAX_ITEMS).map(item), total: ganados.length, recordatorio: true },
-        dedupeKey: `stock:rec:${hoy}`,
+        // La clave incluye los productos: un recordatorio posterior del mismo día para otros productos no es un duplicado.
+        dedupeKey: `stock:rec:${hoy}:${hash16(ganados.map((b) => String(b.productId)))}`,
     });
     if (resultado === 'error') await devolverRecordatorio(companyId, ganados.map((b) => clave(b.productId)), hoy);
     return resultado === 'creada' ? 1 : 0;

@@ -22,6 +22,8 @@ function mockBase(over: { grant?: unknown; count?: number } = {}) {
     const consola = jest.spyOn(console, 'log').mockImplementation(() => undefined);
     const grant = jest.spyOn(prisma.oAuthGrant, 'findFirst').mockResolvedValue((over.grant === undefined ? { id: 1 } : over.grant) as never);
     jest.spyOn(SettingsScopeService, 'getNumber').mockImplementation((async (_c: number, _b: unknown, key: string) => AJUSTES[key]) as never);
+    jest.spyOn(SettingsScopeService, 'resolve').mockImplementation((async () =>
+        Object.fromEntries(Object.entries(AJUSTES).map(([k, value]) => [k, { value }]))) as never);
     jest.spyOn(SettingService, 'getTimezone').mockResolvedValue('America/Managua' as never);
     const count = jest.spyOn(prisma.dotNovedad, 'count').mockResolvedValue((over.count ?? 0) as never);
     const create = jest.spyOn(prisma.dotNovedad, 'create').mockResolvedValue({} as never);
@@ -44,6 +46,16 @@ describe('emitirNovedad', () => {
         expect((grant.mock.calls[0][0] as any).where).toMatchObject({
             companyId: 1, revokedAt: null, OR: [{ familyExpiresAt: null }, { familyExpiresAt: { gt: DIA } }],
         });
+    });
+
+    it('lee los ajustes una sola vez por emisión', async () => {
+        mockBase();
+        const resolver = jest.spyOn(SettingsScopeService, 'resolve');
+        const lecturas = jest.spyOn(SettingsScopeService, 'getNumber');
+        await emitir().emitirNovedad({ ...base, tipo: 'stock_critico' });
+        expect(resolver).toHaveBeenCalledTimes(1);
+        expect(resolver).toHaveBeenCalledWith(1, null);
+        expect(lecturas).not.toHaveBeenCalled();
     });
 
     it('retener en silencio → visibleDesde = fin del silencio y venceEn = visibleDesde + 24 h', async () => {

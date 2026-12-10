@@ -29,14 +29,12 @@ export async function emitirNovedad(e: EmisionNovedad): Promise<'creada' | 'dupl
         const now = await dbNow();
         if (!(await findActiveGrantOfCompany(e.companyId, now))) return 'omitida';
         const def = CATALOGO[e.tipo];
-        const num = (key: string) => SettingsScopeService.getNumber(e.companyId, null, key);
-        const [tz, inicio, fin, max, vigencia] = await Promise.all([
-            SettingService.getTimezone(e.companyId),
-            num('dot_quiet_start_hour'),
-            num('dot_quiet_end_hour'),
-            num('dot_alerts_max_per_type'),
-            def.vence === 'ocupacion' ? num('dot_occupancy_alert_expiry_minutes').then((m) => m * MIN) : num('dot_alert_expiry_hours').then((h) => h * HOUR),
-        ]);
+        const [tz, ajustes] = await Promise.all([SettingService.getTimezone(e.companyId), SettingsScopeService.resolve(e.companyId, null)]);
+        const num = (key: string) => SettingsScopeService.numberFrom(ajustes, key);
+        const inicio = num('dot_quiet_start_hour');
+        const fin = num('dot_quiet_end_hour');
+        const max = num('dot_alerts_max_per_type');
+        const vigencia = def.vence === 'ocupacion' ? num('dot_occupancy_alert_expiry_minutes') * MIN : num('dot_alert_expiry_hours') * HOUR;
 
         const silencio = enSilencio(now, tz, inicio, fin);
         if (silencio && def.silencio === 'descartar') return 'omitida';

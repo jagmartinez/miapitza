@@ -32,10 +32,11 @@ export const detectorNps: Detector = {
     nombre: 'nps',
     cadaMs: NPS_EVERY_MS,
     async correr(companyId: number, now: Date): Promise<number> {
-        const num = (k: string) => SettingsScopeService.getNumber(companyId, null, k);
-        const caida = await num('dot_nps_drop_points');
+        const [ajustes, tz] = await Promise.all([SettingsScopeService.resolve(companyId, null), SettingService.getTimezone(companyId)]);
+        const num = (k: string) => SettingsScopeService.numberFrom(ajustes, k);
+        const caida = num('dot_nps_drop_points');
         if (caida <= 0) return 0;
-        const [minimo, tz] = await Promise.all([num('dot_nps_min_responses'), SettingService.getTimezone(companyId)]);
+        const minimo = num('dot_nps_min_responses');
         const hoy = zonedDateKey(now, tz);
         const [actual, anterior] = await Promise.all([
             periodo(companyId, addDaysKey(hoy, -(NPS_VENTANA_DIAS - 1)), hoy, tz),
