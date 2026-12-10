@@ -106,7 +106,7 @@ async function main() {
         'tables.group.manage',
     ];
     const kdsPermissions = ['kds.view', 'kds.manage'];
-    const devicePermissions = ['devices.manage'];
+    const devicePermissions = ['devices.manage', 'printers.manage'];
     const surveyPermissions = ['surveys.view'];
     const inventoryCountPermissions = ['inventory.count'];
     const operationalPermissions = [

@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Sheet } from '../tables/Sheet';
-import { IconArrowsMaximize, IconChevronRight, IconDots } from '../../../ui/Icon';
+import { IconArrowsMaximize, IconArrowsSplit, IconCash, IconChevronRight, IconDots, IconPrinter, IconSend } from '../../../ui/Icon';
 import { ReadyCard } from './ReadyCard';
 import { TicketList, type ListRow } from './TicketList';
 import { EXPANDED_HEIGHT, ROW_HEIGHT, TicketRow } from './TicketRow';
 import { money, sumQuantity, type LineState, type ServerLine } from './orderModel';
 import { SeatBar, SeatSheet } from './SeatPicker';
+import { TextSheet } from './TextSheet';
 import { foreignTable, seatLabel } from './seats';
-import type { QueuedLine } from '../../../data/offlineQueue';
+import { cleanNote, type QueuedLine } from '../../../data/offlineQueue';
 import type { DraftTicketLine } from './useOrderDraft';
 
 export interface TicketActions {
@@ -15,6 +16,12 @@ export interface TicketActions {
     onSplit?: () => void;
     onDiscount?: () => void;
     onMore?: () => void;
+    /** "Imprimir comanda" (the order without money); only when this tablet has a printer. */
+    onPrintComanda?: () => void;
+    /** "Imprimir cuenta" (issues the pre-invoice and prints it); only when this tablet has a printer and the user may bill. */
+    onPrintBill?: () => void;
+    /** A print is in progress: the print buttons wait. */
+    printing?: boolean;
     canPay: boolean;
     canSplit: boolean;
     canDiscount: boolean;
@@ -91,7 +98,9 @@ export interface TicketPanelProps {
     onQuantity: (key: string, quantity: number) => void;
     onDraftNote: (key: string, note: string) => void;
     onServerQuantity: (line: ServerLine, quantity: number) => void;
-    onServerNote: (line: ServerLine, note: string) => void;
+    onServerNote: (line: ServerLine, note: string) => void | Promise<boolean>;
+    /** Note of a queued (offline) line that was never sent; absent: queued lines are read-only. */
+    onQueuedNote?: (id: number, note: string) => void | Promise<boolean>;
     onServerRemove: (line: ServerLine) => void;
     onDeliver: (itemIds: number[]) => void;
     onSend: () => void;
@@ -105,7 +114,7 @@ export interface TicketPanelProps {
 const NOT_SYNCED = 'No se pudo sincronizar';
 
 /** Rows of the queued lines: plain (the queue list is where they are retried or discarded). */
-export function queuedRows(queued: QueuedLine[]): ListRow[] {
+export function queuedRows(queued: QueuedLine[], onNote?: (line: QueuedLine) => void): ListRow[] {
     if (queued.length === 0) return [];
     return [
         { key: 'h-queued', height: 32, node: <h3 className="ticket-section">Pendiente de sincronizar</h3> },
@@ -123,6 +132,8 @@ export function queuedRows(queued: QueuedLine[]): ListRow[] {
                         onQuantity={() => undefined}
                         onNote={() => undefined}
                         onRemove={() => undefined}
+                        onNoteQuick={onNote && l.noteEditable ? () => onNote(l) : undefined}
+                        hasNote={!!l.notes}
                     />
                 ),
             }),
@@ -135,7 +146,12 @@ const EMPTY_QUEUED: QueuedLine[] = [];
 export const STATE_LABEL: Record<Exclude<LineState, 'new'>, string> = { ready: 'Listo', preparing: 'En preparación', delivered: 'Entregado' };
 
 /** "···" sheet: Descuento and the table actions. Shared by the panel and the full ticket. */
-export function MoreActionsSheet({ actions, onClose }: { actions: Pick<TicketActions, 'canDiscount' | 'onDiscount' | 'onMore'>; onClose: () => void }) {
+type MoreActions = Pick<TicketActions, 'canDiscount' | 'onDiscount' | 'onMore' | 'onPrintBill' | 'printing'>;
+
+/** Whether the "···" button has anything to offer (Imprimir comanda has its own button in the action row). */
+export const hasMoreActions = (actions: MoreActions): boolean => (actions.canDiscount && !!actions.onDiscount) || !!actions.onMore || !!actions.onPrintBill;
+
+export function MoreActionsSheet({ actions, onClose }: { actions: MoreActions; onClose: () => void }) {
     return (
         <Sheet label="Más acciones" title="Más acciones" onClose={onClose}>
             <div className="more-actions">
@@ -164,6 +180,19 @@ export function MoreActionsSheet({ actions, onClose }: { actions: Pick<TicketAct
                         Acciones de la mesa
                     </button>
                 )}
+                {actions.onPrintBill && (
+                    <button
+                        type="button"
+                        className="btn btn-ghost"
+                        disabled={actions.printing}
+                        onClick={() => {
+                            onClose();
+                            actions.onPrintBill?.();
+                        }}
+                    >
+                        Imprimir cuenta
+                    </button>
+                )}
             </div>
         </Sheet>
     );
@@ -181,12 +210,60 @@ export function unsentWithTax(pricing: TicketPricing | undefined, unsent: number
     return { unsentGross: Math.round((unsent + Math.round(unsent * rate * 100 + 1e-9) / 100) * 100) / 100, rateKnown: true };
 }
 
+type ActionBarProps = {
+    sendCount: number;
+    sending: boolean;
+    canEdit: boolean;
+    actions: Pick<TicketActions, 'canPay' | 'canSplit' | 'onPay' | 'onSplit' | 'canDiscount' | 'onDiscount' | 'onMore' | 'onPrintComanda' | 'onPrintBill' | 'printing'>;
+    onSend: () => void;
+    onMore: () => void;
+};
+
+/**
+ * One row of icon-only buttons (full text in aria-label and title): Enviar a cocina, Imprimir comanda, Cobrar, Dividir,
+ * then "···" with the rest. A button the user may not use is not rendered. Shared by the panel and the full ticket.
+ */
+export function TicketActionBar({ sendCount, sending, canEdit, actions, onSend, onMore }: ActionBarProps) {
+    const sendLabel = sendCount > 0 ? `Enviar a cocina · ${sendCount}` : 'Enviar a cocina';
+    const icon = { size: 22, stroke: 1.5, 'aria-hidden': true } as const;
+    if (!canEdit && !actions.onPrintComanda && !actions.canPay && !actions.canSplit && !hasMoreActions(actions)) return null;
+    return (
+        <div className="ticket-actions" role="group" aria-label="Acciones del ticket">
+            {canEdit && (
+                <button type="button" className="btn btn-primary icon-action ticket-send" aria-label={sendLabel} title={sendLabel} disabled={sendCount === 0 || sending} onClick={onSend}>
+                    <IconSend {...icon} />
+                    {sendCount > 0 && <span className="icon-action-badge">{sendCount}</span>}
+                </button>
+            )}
+            {actions.onPrintComanda && (
+                <button type="button" className="btn btn-outline icon-action" aria-label="Imprimir comanda" title="Imprimir comanda" disabled={actions.printing} onClick={actions.onPrintComanda}>
+                    <IconPrinter {...icon} />
+                </button>
+            )}
+            {actions.canPay && (
+                <button type="button" className="btn btn-outline icon-action" aria-label="Cobrar" title="Cobrar" disabled={!actions.onPay} onClick={actions.onPay}>
+                    <IconCash {...icon} />
+                </button>
+            )}
+            {actions.canSplit && (
+                <button type="button" className="btn btn-outline icon-action" aria-label="Dividir" title="Dividir" disabled={!actions.onSplit} onClick={actions.onSplit}>
+                    <IconArrowsSplit {...icon} />
+                </button>
+            )}
+            {hasMoreActions(actions) && (
+                <button type="button" className="btn btn-outline icon-action" aria-label="Más acciones" title="Más acciones" onClick={onMore}>
+                    <IconDots {...icon} />
+                </button>
+            )}
+        </div>
+    );
+}
+
 type FooterProps = Pick<TicketPanelProps, 'total' | 'pricing' | 'unsentTotal' | 'sendCount' | 'sending' | 'canEdit' | 'actions' | 'onSend'>;
 
-/** Pinned footer: total, one primary "Enviar a cocina · N" and the outlined secondary row (Cobrar | Dividir | ···). Never scrolls with the list. */
+/** Pinned footer: totals and the icon action row (TicketActionBar). Never scrolls with the list. */
 export function TicketFooter({ total, pricing, unsentTotal, sendCount, sending, canEdit, actions, onSend }: FooterProps) {
     const [moreOpen, setMoreOpen] = useState(false);
-    const showMore = (actions.canDiscount && !!actions.onDiscount) || !!actions.onMore;
     const { unsentGross, rateKnown } = unsentWithTax(pricing, unsentTotal);
     const hasPricing = !!pricing && pricing.subtotal > 0;
     return (
@@ -230,61 +307,42 @@ export function TicketFooter({ total, pricing, unsentTotal, sendCount, sending, 
             <span className={sending || unsentTotal > 0 ? 'ticket-unsent muted' : 'ticket-unsent-ghost'} role={sending ? 'status' : undefined}>
                 {sending ? 'Enviando…' : unsentTotal > 0 ? `${money(unsentGross)} sin enviar${rateKnown ? '' : ' (antes de IVA)'}` : ' '}
             </span>
-            {(() => {
-                const moreBtn = (
-                    <button type="button" className="btn btn-outline icon-btn" aria-label="Más acciones" onClick={() => setMoreOpen(true)}>
-                        <IconDots size={20} stroke={1.5} aria-hidden />
-                    </button>
-                );
-                const hasSecondary = actions.canPay || actions.canSplit;
-                const sendBtn = canEdit && (
-                    <button type="button" className="btn btn-primary ticket-send" disabled={sendCount === 0 || sending} onClick={onSend}>
-                        {sendCount > 0 ? `Enviar a cocina · ${sendCount}` : 'Enviar a cocina'}
-                    </button>
-                );
-                return (
-                    <>
-                        {/* Without Cobrar/Dividir (waiter) the "···" sits at the right of the send row instead of alone. */}
-                        {sendBtn && (hasSecondary || !showMore ? sendBtn : <div className="ticket-sendrow">{sendBtn}{moreBtn}</div>)}
-                        {(hasSecondary || (!sendBtn && showMore)) && (
-                            <div className="ticket-secondary">
-                                {actions.canPay && (
-                                    <button type="button" className="btn btn-outline" disabled={!actions.onPay} onClick={actions.onPay}>
-                                        Cobrar
-                                    </button>
-                                )}
-                                {actions.canSplit && (
-                                    <button type="button" className="btn btn-outline" disabled={!actions.onSplit} onClick={actions.onSplit}>
-                                        Dividir
-                                    </button>
-                                )}
-                                {showMore && moreBtn}
-                            </div>
-                        )}
-                    </>
-                );
-            })()}
+            <TicketActionBar sendCount={sendCount} sending={sending} canEdit={canEdit} actions={actions} onSend={onSend} onMore={() => setMoreOpen(true)} />
             {moreOpen && <MoreActionsSheet actions={actions} onClose={() => setMoreOpen(false)} />}
         </footer>
     );
 }
 
-type NoteTarget = { kind: 'draft'; key: string; initial: string } | { kind: 'server'; line: ServerLine; initial: string };
+export type NoteTarget = { kind: 'draft'; key: string; initial: string } | { kind: 'server'; line: ServerLine; initial: string } | { kind: 'queued'; id: number; initial: string };
 
+export interface NoteHandlers {
+    onDraftNote?: (key: string, note: string) => void;
+    onServerNote?: (line: ServerLine, note: string) => void | Promise<boolean>;
+    onQueuedNote?: (id: number, note: string) => void | Promise<boolean>;
+}
+
+/** Line note (max 200): saved on one line, trimmed; empty clears it. */
 export function NoteSheet({ initial, onSave, onClose }: { initial: string; onSave: (note: string) => void; onClose: () => void }) {
-    const [text, setText] = useState(initial);
-    return (
-        <Sheet label="Nota" onClose={onClose}>
-            <h2 className="sheet-title">Nota</h2>
-            <label className="field">
-                Nota
-                <input value={text} maxLength={200} autoFocus placeholder="Ej. sin cebolla" onChange={(e) => setText(e.target.value)} />
-            </label>
-            <button type="button" className="btn btn-primary sheet-main" onClick={() => onSave(text)}>
-                Guardar nota
-            </button>
-        </Sheet>
-    );
+    return <TextSheet label="Nota" title="Nota" fieldLabel="Nota" placeholder="Ej. sin mariscos, cliente alérgico" initial={initial} confirmLabel="Guardar" onConfirm={onSave} onCancel={onClose} />;
+}
+
+/** The note sheet of the ticket lines, shared by the panel and the full ticket. */
+export function useNoteEditor(handlers: NoteHandlers, afterDraft?: () => void) {
+    const [target, setTarget] = useState<NoteTarget | null>(null);
+    const save = async (typed: string) => {
+        if (!target) return;
+        const text = cleanNote(typed); // one line: breaks and repeated spaces become one space, on every path
+        if (target.kind === 'draft') {
+            handlers.onDraftNote?.(target.key, text);
+            afterDraft?.();
+            setTarget(null);
+            return;
+        }
+        const saved = target.kind === 'server' ? await handlers.onServerNote?.(target.line, text) : await handlers.onQueuedNote?.(target.id, text);
+        // Not saved (busy, offline, error): the sheet stays open with what was typed.
+        if (saved !== false) setTarget((now) => (now === target ? null : now));
+    };
+    return { open: setTarget, sheet: target ? <NoteSheet initial={target.initial} onSave={save} onClose={() => setTarget(null)} /> : null };
 }
 
 const SectionCaption = ({ label, count }: { label: string; count: number }) => (
@@ -342,7 +400,8 @@ export function TicketPanel(props: TicketPanelProps) {
     const { title, subtitle, drafts, highlightKey, serverLines, now, error, canEdit, canDeliver, busy, sending } = props;
     const queued = props.queued ?? EMPTY_QUEUED;
     const [expanded, setExpanded] = useState<string | null>(null); // one row open at a time
-    const [noteFor, setNoteFor] = useState<NoteTarget | null>(null);
+    const notes = useNoteEditor({ onDraftNote: props.onDraftNote, onServerNote: props.onServerNote, onQueuedNote: props.onQueuedNote }, () => setExpanded(null));
+    const setNoteFor = notes.open;
     const [seatFor, setSeatFor] = useState<SeatTarget | null>(null);
     const { seats, seatTables } = props;
     const seatEdit = !!seats && seats.editable;
@@ -388,6 +447,8 @@ export function TicketPanel(props: TicketPanelProps) {
                             props.onQuantity(l.key, q);
                         }}
                         onNote={() => setNoteFor({ kind: 'draft', key: l.key, initial: l.notes })}
+                        onNoteQuick={canEdit && !sending ? () => setNoteFor({ kind: 'draft', key: l.key, initial: l.notes }) : undefined}
+                        hasNote={!!l.notes}
                         onRemove={() => {
                             setExpanded(null);
                             props.onQuantity(l.key, 0);
@@ -429,6 +490,8 @@ export function TicketPanel(props: TicketPanelProps) {
                             props.onServerQuantity(l, q);
                         }}
                         onNote={() => setNoteFor({ kind: 'server', line: l, initial: l.notes })}
+                        onNoteQuick={canEdit ? () => setNoteFor({ kind: 'server', line: l, initial: l.notes }) : undefined}
+                        hasNote={!!l.notes}
                         onRemove={() => {
                             setExpanded(null);
                             props.onServerRemove(l);
@@ -451,7 +514,7 @@ export function TicketPanel(props: TicketPanelProps) {
             } });
         }
         out.push(...groupBySeat(fresh, seatTables));
-        out.push(...queuedRows(queued));
+        out.push(...queuedRows(queued, canEdit && props.onQueuedNote ? (l) => setNoteFor({ kind: 'queued', id: l.id, initial: l.notes }) : undefined));
         if (sent.length > 0) {
             const by = (s: LineState) => sumQuantity(sent.filter((l) => l.state === s));
             const parts = (['ready', 'preparing', 'delivered'] as const).map((s) => ({ s, n: by(s) })).filter((p) => p.n > 0);
@@ -482,16 +545,9 @@ export function TicketPanel(props: TicketPanelProps) {
         }
         return out;
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [drafts, unsent, sent, queued, expanded, highlightKey, canEdit, sending, busy, props.onOpenFull, seats, seatEdit, seatTables]);
+    }, [drafts, unsent, sent, queued, expanded, highlightKey, canEdit, sending, busy, props.onOpenFull, props.onQueuedNote, seats, seatEdit, seatTables]);
 
-    const saveNote = (text: string) => {
-        if (!noteFor) return;
-        if (noteFor.kind === 'draft') {
-            props.onDraftNote(noteFor.key, text);
-            setExpanded(null);
-        } else props.onServerNote(noteFor.line, text);
-        setNoteFor(null);
-    };
+
 
     return (
         <section className="ticket" aria-label="Ticket">
@@ -513,7 +569,7 @@ export function TicketPanel(props: TicketPanelProps) {
                 </p>
             )}
             <TicketFooter {...props} />
-            {noteFor && <NoteSheet initial={noteFor.initial} onSave={saveNote} onClose={() => setNoteFor(null)} />}
+            {notes.sheet}
             {seatFor && seats && (
                 <SeatSheet
                     name={seatFor.name}

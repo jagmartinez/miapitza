@@ -2,6 +2,7 @@ import { AxiosError } from 'axios';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { TablesScreen } from './TablesScreen';
 import { activeOrders, makeApi, makeRealtime, result, userSession, type FakeTablesApi } from './testkit';
+import { PrinterError } from '@web/printing/transport';
 import { TableHasLocalOrderError } from '../../../data/waiterApi';
 
 const ALL = ['orders.view', 'orders.create', 'payments.process', 'invoices.issue', 'tables.transfer', 'tables.group.manage'];
@@ -375,5 +376,197 @@ describe('Factura tile', () => {
         fireEvent.click(within(sheet).getByRole('button', { name: 'Factura' })); // tapping again retries
         await waitFor(() => expect(sharePdf).toHaveBeenCalledTimes(1));
         expect(within(sheet).queryByRole('alert')).toBeNull();
+    });
+});
+
+describe('Bluetooth printing from the sheet', () => {
+    const SNAP = { invoiceNumber: 'PRE-9' };
+    function setupBt(permissions: string[], over: { printInvoice?: ReturnType<typeof vi.fn>; configured?: boolean; preInvoiced?: boolean } = {}) {
+        const sharePdf = vi.fn().mockResolvedValue(undefined);
+        const printInvoice = over.printInvoice ?? vi.fn().mockResolvedValue(undefined);
+        const preinvoice = vi.fn().mockResolvedValue(SNAP);
+        const invoiceData = vi.fn().mockResolvedValue({ invoiceNumber: 'F-7' });
+        const invoicePdf = vi.fn().mockResolvedValue(new Blob(['%PDF']));
+        const api = makeApi({ activeOrders: vi.fn().mockResolvedValue(result(activeOrders.map((o) => (o.id === 104 ? { ...o, invoiceNumber: 'F-7' } : o.id === 102 && over.preInvoiced ? { ...o, preInvoicedAt: '2026-12-08T10:00:00Z' } : o)))), preinvoice, invoiceData, invoicePdf } as never);
+        const printer = { sharePdf, printInvoice, configured: vi.fn().mockResolvedValue(over.configured ?? true) };
+        render(<TablesScreen session={userSession(permissions)} api={api} realtime={makeRealtime()} queue={null} invalidate={vi.fn().mockResolvedValue(undefined)} onOpenOrder={vi.fn()} onSwitchUser={vi.fn()} printer={printer as never} />);
+        return { sharePdf, printInvoice, preinvoice, invoiceData, invoicePdf, printer };
+    }
+    const sheetOf = async (id: number) => {
+        await screen.findByTestId(`tile-${id}`);
+        await longPress(tile(id));
+        return screen.findByRole('dialog');
+    };
+
+    it('Imprimir cuenta issues the pre-invoice and prints it as a cuenta', async () => {
+        const { printInvoice, preinvoice } = setupBt(ALL);
+        const sheet = await sheetOf(2);
+        fireEvent.click(await within(sheet).findByRole('button', { name: 'Imprimir cuenta' }));
+        const dialog = await screen.findByRole('alertdialog', { name: 'Imprimir cuenta' });
+        expect(dialog).toHaveTextContent('Se emitirá la prefactura y la mesa ya no podrá agregar productos, propina ni datos fiscales. ¿Continuar?');
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Continuar' }));
+        await waitFor(() => expect(printInvoice).toHaveBeenCalledTimes(1));
+        expect(preinvoice).toHaveBeenCalledWith(102);
+        expect(printInvoice.mock.calls[0][1]).toBe('cuenta');
+        await expect(printInvoice.mock.calls[0][0]()).resolves.toBe(SNAP);
+    });
+
+    it('a printer failure explains why and the tile retries', async () => {
+        const printInvoice = vi.fn().mockRejectedValueOnce(new PrinterError('permission')).mockResolvedValue(undefined);
+        setupBt(ALL, { printInvoice });
+        const sheet = await sheetOf(2);
+        fireEvent.click(await within(sheet).findByRole('button', { name: 'Imprimir cuenta' }));
+        const dialog = await screen.findByRole('alertdialog', { name: 'Imprimir cuenta' });
+        expect(dialog).toHaveTextContent('Se emitirá la prefactura y la mesa ya no podrá agregar productos, propina ni datos fiscales. ¿Continuar?');
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Continuar' }));
+        expect(await within(sheet).findByRole('alert')).toHaveTextContent('Sin permiso de Bluetooth');
+        fireEvent.click(within(sheet).getByRole('button', { name: 'Imprimir cuenta' }));
+        fireEvent.click(within(await screen.findByRole('alertdialog', { name: 'Imprimir cuenta' })).getByRole('button', { name: 'Continuar' }));
+        await waitFor(() => expect(printInvoice).toHaveBeenCalledTimes(2));
+        await waitFor(() => expect(within(sheet).queryByRole('alert')).toBeNull());
+    });
+
+    it('with a printer, Factura prints it and Compartir PDF shares the PDF', async () => {
+        const { printInvoice, invoiceData, sharePdf, invoicePdf } = setupBt([...ALL, 'invoices.view']);
+        const sheet = await sheetOf(4);
+        expect(within(sheet).queryByRole('button', { name: 'Imprimir cuenta' })).toBeNull(); // already invoiced
+        fireEvent.click(await within(sheet).findByRole('button', { name: 'Factura' }));
+        await waitFor(() => expect(printInvoice).toHaveBeenCalledTimes(1));
+        expect(printInvoice.mock.calls[0][1]).toBe('factura');
+        await printInvoice.mock.calls[0][0]();
+        expect(invoiceData).toHaveBeenCalledWith(104);
+        expect(sharePdf).not.toHaveBeenCalled();
+        await waitFor(() => expect(within(sheet).getByRole('button', { name: 'Compartir PDF' })).toBeEnabled());
+        fireEvent.click(within(sheet).getByRole('button', { name: 'Compartir PDF' }));
+        await waitFor(() => expect(sharePdf).toHaveBeenCalledTimes(1));
+        expect(invoicePdf).toHaveBeenCalledWith(104);
+    });
+
+    it('without a printer there is no Imprimir cuenta and Factura shares the PDF as always', async () => {
+        const { sharePdf, printInvoice } = setupBt([...ALL, 'invoices.view'], { configured: false });
+        const sheet = await sheetOf(4);
+        await within(sheet).findByRole('button', { name: 'Factura' });
+        expect(within(sheet).queryByRole('button', { name: /Imprimir cuenta|Compartir PDF/ })).toBeNull();
+        fireEvent.click(within(sheet).getByRole('button', { name: 'Factura' }));
+        await waitFor(() => expect(sharePdf).toHaveBeenCalledTimes(1));
+        expect(printInvoice).not.toHaveBeenCalled();
+    });
+
+    it('Cancelar en la confirmación no emite la prefactura ni imprime', async () => {
+        const { preinvoice, printInvoice } = setupBt(ALL);
+        const sheet = await sheetOf(2);
+        fireEvent.click(await within(sheet).findByRole('button', { name: 'Imprimir cuenta' }));
+        const dialog = await screen.findByRole('alertdialog', { name: 'Imprimir cuenta' });
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Cancelar' }));
+        expect(screen.queryByRole('alertdialog')).toBeNull();
+        expect(preinvoice).not.toHaveBeenCalled();
+        expect(printInvoice).not.toHaveBeenCalled();
+    });
+
+    it('con prefactura ya emitida imprime directo, sin confirmación', async () => {
+        const { preinvoice, printInvoice } = setupBt(ALL, { preInvoiced: true });
+        const sheet = await sheetOf(2);
+        fireEvent.click(await within(sheet).findByRole('button', { name: 'Imprimir cuenta' }));
+        expect(screen.queryByRole('alertdialog')).toBeNull();
+        await waitFor(() => expect(printInvoice).toHaveBeenCalledTimes(1));
+        expect(preinvoice).toHaveBeenCalledWith(102);
+    });
+});
+
+describe('Anular prefactura', () => {
+    const FROZEN = '2026-12-08T10:00:00Z';
+    function setupReverse(permissions: string[], over: { reverse?: ReturnType<typeof vi.fn>; order?: Record<string, unknown> } = {}) {
+        const reversePreinvoice = over.reverse ?? vi.fn().mockResolvedValue(undefined);
+        const orders = activeOrders.map((o) => (o.id === 102 ? { ...o, preInvoicedAt: FROZEN, ...over.order } : o));
+        const api = makeApi({ activeOrders: vi.fn().mockResolvedValue(result(orders)), reversePreinvoice } as never);
+        render(<TablesScreen session={userSession(permissions)} api={api} realtime={makeRealtime()} queue={null} invalidate={vi.fn().mockResolvedValue(undefined)} onOpenOrder={vi.fn()} onSwitchUser={vi.fn()} />);
+        return { api, reversePreinvoice };
+    }
+    const sheetOf = async () => {
+        await screen.findByTestId('tile-2');
+        await longPress(tile(2));
+        return screen.findByRole('dialog', { name: /Acciones de la mesa 2/ });
+    };
+    const openDialog = async () => {
+        const sheet = await sheetOf();
+        fireEvent.click(within(sheet).getByRole('button', { name: 'Anular prefactura' }));
+        return screen.findByRole('alertdialog', { name: 'Anular prefactura' });
+    };
+
+    it('the tile is hidden without preInvoicedAt, with an invoice number, or without invoices.issue', async () => {
+        setupReverse(ALL, { order: { preInvoicedAt: null } });
+        expect(within(await sheetOf()).queryByRole('button', { name: 'Anular prefactura' })).toBeNull();
+        cleanup();
+        setupReverse(ALL, { order: { invoiceNumber: 'F-1' } });
+        expect(within(await sheetOf()).queryByRole('button', { name: 'Anular prefactura' })).toBeNull();
+        cleanup();
+        setupReverse(['orders.view', 'tables.transfer']);
+        expect(within(await sheetOf()).queryByRole('button', { name: 'Anular prefactura' })).toBeNull();
+    });
+
+    it('offline the tile is disabled and says it needs a connection', async () => {
+        setupReverse(ALL);
+        await screen.findByTestId('tile-2');
+        setOnline(false);
+        await longPress(tile(2));
+        const tileBtn = within(await screen.findByRole('dialog')).getByRole('button', { name: /Anular prefactura/ });
+        expect(tileBtn).toBeDisabled();
+        expect(within(tileBtn).getByText('requiere conexión')).toBeInTheDocument();
+    });
+
+    it('Anular stays disabled until the trimmed reason has 3 characters; the field caps at 500', async () => {
+        setupReverse(ALL);
+        const dialog = await openDialog();
+        const anular = within(dialog).getByRole('button', { name: 'Anular' });
+        const motivo = within(dialog).getByLabelText('Motivo');
+        expect(motivo).toHaveAttribute('maxlength', '500');
+        expect(anular).toBeDisabled();
+        fireEvent.change(motivo, { target: { value: '  ab  ' } });
+        expect(anular).toBeDisabled();
+        fireEvent.change(motivo, { target: { value: '  abc ' } });
+        expect(anular).toBeEnabled();
+    });
+
+    it('Cancelar closes the dialog without calling the API', async () => {
+        const { reversePreinvoice } = setupReverse(ALL);
+        const dialog = await openDialog();
+        fireEvent.change(within(dialog).getByLabelText('Motivo'), { target: { value: 'error de mesa' } });
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Cancelar' }));
+        expect(screen.queryByRole('alertdialog')).toBeNull();
+        expect(reversePreinvoice).not.toHaveBeenCalled();
+    });
+
+    it('Anular sends the trimmed reason once, closes everything, refreshes and tells the waiter', async () => {
+        let release: () => void = () => undefined;
+        const reverse = vi.fn().mockReturnValue(new Promise<void>((r) => (release = r)));
+        const { api } = setupReverse(ALL, { reverse });
+        const dialog = await openDialog();
+        fireEvent.change(within(dialog).getByLabelText('Motivo'), { target: { value: '  cliente pidió cambios  ' } });
+        const anular = within(dialog).getByRole('button', { name: 'Anular' });
+        const before = api.activeOrders.mock.calls.length;
+        fireEvent.click(anular);
+        fireEvent.click(anular); // double tap
+        expect(anular).toBeDisabled();
+        expect(reverse).toHaveBeenCalledTimes(1);
+        expect(reverse).toHaveBeenCalledWith(102, 'cliente pidió cambios');
+        await act(async () => release());
+        await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+        expect(screen.queryByRole('dialog')).toBeNull();
+        expect(await screen.findByText('Prefactura anulada. Ya puedes agregar productos a la misma cuenta.')).toBeInTheDocument();
+        await waitFor(() => expect(api.activeOrders.mock.calls.length).toBeGreaterThan(before));
+    });
+
+    it('a server error shows inside the dialog, which stays open and can retry', async () => {
+        const rejection = new AxiosError('fail', '400', undefined, null, { status: 400, data: { success: false, message: 'El motivo para revertir la prefactura debe tener entre 3 y 500 caracteres' }, statusText: '', headers: {}, config: {} as never });
+        const reverse = vi.fn().mockRejectedValueOnce(rejection).mockResolvedValue(undefined);
+        setupReverse(ALL, { reverse });
+        const dialog = await openDialog();
+        fireEvent.change(within(dialog).getByLabelText('Motivo'), { target: { value: 'abc' } });
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Anular' }));
+        expect(await within(dialog).findByRole('alert')).toHaveTextContent('El motivo para revertir la prefactura debe tener entre 3 y 500 caracteres');
+        expect(screen.getByRole('alertdialog', { name: 'Anular prefactura' })).toBeInTheDocument();
+        await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Anular' })).toBeEnabled());
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Anular' }));
+        await waitFor(() => expect(reverse).toHaveBeenCalledTimes(2));
     });
 });

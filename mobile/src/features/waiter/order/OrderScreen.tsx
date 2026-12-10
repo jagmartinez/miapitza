@@ -11,6 +11,7 @@ import type { OfflineQueue, QueuedLine } from '../../../data/offlineQueue';
 import { OfflineIndicator } from '../../../data/OfflineIndicator';
 import { ownerKeyOf } from '../../../data/types';
 import { isOnline } from '../../../data/useOnline';
+import { cleanNote } from '../../../data/offlineQueue';
 import type { OrderRef, WaiterApi } from '../../../data/waiterApi';
 import type { PaymentApi } from '../payment/PaymentScreen';
 import type { OrderIntent } from '../tables/TablesScreen';
@@ -35,6 +36,11 @@ import {
     type ServerLine,
 } from './orderModel';
 import { useOrderDraft } from './useOrderDraft';
+import { printOut, type PrintOut } from '../../print/printOut';
+import { issueAndPrintBill, printFailureMessage } from '../../print/billPrint';
+import { BillConfirm } from '../tables/BillConfirm';
+import { ComandaSheet } from './ComandaSheet';
+import type { OrderTicketLine } from '@web/printing/escpos/templates';
 import { foreignTable, tableSeatCount, useSeatAccounts } from './seats';
 import './order.css';
 import './ticket.css';
@@ -46,6 +52,8 @@ export type OrderApi = Pick<
 > &
     // Cuentas por silla: without them the order screen simply has no seats.
     Partial<Pick<WaiterApi, 'resolvedSettings' | 'floorPlan' | 'setItemsSeat'>> &
+    // Imprimir cuenta from the order: without it the order screen only prints the order ticket.
+    Partial<Pick<WaiterApi, 'preinvoice'>> &
     PaymentApi;
 
 export interface OrderScreenProps {
@@ -76,11 +84,16 @@ export interface OrderScreenProps {
     onSplit?: () => void;
     onDiscount?: () => void;
     onMore?: () => void;
+    /** Branch shown on the printed order ticket. */
+    branchName?: string | null;
+    /** Bluetooth printing; the print actions only exist when this tablet has a printer configured. */
+    printer?: Partial<Pick<PrintOut, 'configured' | 'printComanda' | 'printInvoice'>>;
 }
 
 const LIVE_EVENTS = ['ORDER_UPDATE', 'ORDER_READY', 'KITCHEN_NOTIFICATION', 'TABLE_STATUS_CHANGED'] as const;
 const REFETCH_DEBOUNCE_MS = 300;
 const CLOCK_TICK_MS = 30_000;
+const PRINT_MESSAGE_MS = 5_000;
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Json = Record<string, any>;
@@ -133,7 +146,7 @@ function tableNumbersOf(plan: unknown): Map<number, string> {
 }
 
 export function OrderScreen(props: OrderScreenProps) {
-    const { session, api, drafts, realtime, queue, intent, onBack, onPay, onSplit, onDiscount, onMore } = props;
+    const { session, api, drafts, realtime, queue, intent, onBack, onPay, onSplit, onDiscount, onMore, printer = printOut } = props;
     const user = session.user;
     const branchId = user.branchId;
     const ownerKey = ownerKeyOf(session);
@@ -532,18 +545,23 @@ export function OrderScreen(props: OrderScreenProps) {
         // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once, when the order first shows
     }, [intent, order, draft.loaded, canPay]);
 
-    /** One server mutation at a time (deliver, edit an unsent server line): a double tap never repeats it. */
-    const run = async (action: () => Promise<string | void>, needsConnection: string) => {
-        if (busyRef.current) return;
+    /**
+     * One server mutation at a time (deliver, edit an unsent server line): a double tap never repeats it.
+     * Resolves true once the action itself succeeded (false when busy, offline or it failed).
+     */
+    const run = async (action: () => Promise<string | void>, needsConnection: string): Promise<boolean> => {
+        if (busyRef.current) return false;
         if (!isOnline()) {
             setNotice(needsConnection);
-            return;
+            return false;
         }
         busyRef.current = true;
         setBusy(true);
         setNotice(null);
+        let done = false;
         try {
             const message = await action();
+            done = true;
             await loadOrder();
             if (message) setNotice(message);
         } catch (cause) {
@@ -553,6 +571,7 @@ export function OrderScreen(props: OrderScreenProps) {
             busyRef.current = false;
             setBusy(false);
         }
+        return done;
     };
     const deliver = (ids: number[]) =>
         void run(async () => {
@@ -562,7 +581,19 @@ export function OrderScreen(props: OrderScreenProps) {
         }, 'Entregar requiere conexión.');
     const editConn = 'Editar el pedido requiere conexión.';
     const serverQuantity = (l: ServerLine, q: number) => void run(async () => void (await (q <= 0 ? api.removeItem(l.id) : api.updateItem(l.id, { quantity: q }))), editConn);
-    const serverNote = (l: ServerLine, note: string) => void run(async () => void (await api.updateItem(l.id, { notes: note.trim() })), editConn);
+    /** Resolves false when the note was not saved (busy, offline, error): the sheet then stays open with the text. */
+    const serverNote = (l: ServerLine, note: string) => run(async () => void (await api.updateItem(l.id, { notes: cleanNote(note) })), editConn);
+    /** Note of a line still in the offline queue: only while it was never sent (the queue refuses otherwise). */
+    const queuedNote = async (id: number, note: string): Promise<boolean> => {
+        if (!queue?.setQueuedNote) return false;
+        try {
+            if (!(await queue.setQueuedNote(id, note))) setNotice('Ese producto ya se está enviando: su nota ya no se puede cambiar.');
+            return true; // saved, or refused for good: nothing to keep open
+        } catch (cause) {
+            setNotice(getApiErrorMessage(cause));
+            return false;
+        }
+    };
     const serverRemove = (l: ServerLine) => void run(async () => void (await api.removeItem(l.id)), editConn);
     const serverSeat = (l: ServerLine, seat: number | null) => void run(async () => void (await api.setItemsSeat?.(orderId, [l.id], seat)), editConn);
     const seats = seatMode
@@ -581,6 +612,124 @@ export function OrderScreen(props: OrderScreenProps) {
         if ((await loadOrder()) === false) setNotice('Descuento aplicado, pero no se pudo actualizar el pedido. Revisa el total.');
     };
 
+    // ---- printing (only with a Bluetooth printer configured on this tablet) ----
+    const [hasPrinter, setHasPrinter] = useState(false);
+    useEffect(() => {
+        let live = true;
+        Promise.resolve(printer.configured?.()).then(
+            (ok) => live && setHasPrinter(!!ok),
+            () => undefined,
+        );
+        return () => {
+            live = false;
+        };
+    }, [printer]);
+    const [printing, setPrinting] = useState(false);
+    const printingRef = useRef(false);
+    const [printMessage, setPrintMessage] = useState<string | null>(null);
+    useEffect(() => {
+        if (!printMessage) return undefined;
+        const id = setTimeout(() => setPrintMessage(null), PRINT_MESSAGE_MS);
+        return () => clearTimeout(id);
+    }, [printMessage]);
+    const [confirmBill, setConfirmBill] = useState(false);
+    // Kept apart from `notice`: an order reload (any realtime event) clears the notice, and a failed print, possibly
+    // after the pre-invoice was issued, must stay readable until the next print.
+    const [printError, setPrintError] = useState<string | null>(null);
+    /** One print at a time; a failure says why in the alert line. */
+    const printWith = async (action: () => Promise<string>, what: string) => {
+        if (printingRef.current) return;
+        printingRef.current = true;
+        setPrinting(true);
+        setNotice(null);
+        setPrintMessage(null);
+        setPrintError(null);
+        try {
+            setPrintMessage(await action());
+        } catch (cause) {
+            setPrintError(printFailureMessage(cause, what));
+        } finally {
+            printingRef.current = false;
+            setPrinting(false);
+        }
+    };
+
+    /**
+     * "Imprimir comanda": what is saved on the order, without any money. Saved lines not sent to the kitchen yet print
+     * marked "(sin enviar)"; local drafts and lines still in the offline queue are not on the order yet: they never print.
+     * A sheet asks first for an optional print-only comment.
+     */
+    const [comandaOpen, setComandaOpen] = useState(false);
+    const openComanda = () => {
+        if (!printer.printComanda) return;
+        if (serverLines.length === 0) {
+            setNotice('No hay productos guardados en el pedido para imprimir.');
+            return;
+        }
+        setComandaOpen(true);
+    };
+    const printComanda = (comment: string) => {
+        setComandaOpen(false);
+        if (!printer.printComanda) return;
+        const left = draft.count + queuedLines.reduce((n, l) => n + l.quantity, 0);
+        const marked = sumQuantity(unsentOnServer);
+        const items: OrderTicketLine[] = serverLines.map((l) => {
+            const origin = foreignTable(l, seatTableId);
+            return {
+                quantity: l.quantity,
+                name: l.name,
+                modifiers: l.modifiers,
+                notes: l.notes?.trim() || null,
+                seat: l.seat ?? null,
+                // An unknown origin table only reads "Otra mesa" next to a seat (as on screen); a line without seat prints nothing.
+                originTableNumber: origin == null ? null : (tableNumbers.get(origin) ?? (l.seat != null ? 'Otra mesa' : null)),
+                unsent: l.state === 'new',
+            };
+        });
+        const data = {
+            branchName: props.branchName ?? null,
+            table: tableLabel,
+            orderNumber: isTemp(orderId) ? null : String(orderId),
+            date: new Date().toISOString(),
+            waiter: typeof order?.user?.name === 'string' ? order.user.name : user.name,
+            guests,
+            comment: comment.trim() || null,
+            items,
+        };
+        void printWith(async () => {
+            await printer.printComanda!(data);
+            const notes = [
+                marked > 0 ? `${plural(marked, 'producto marcado', 'productos marcados')} (sin enviar)` : null,
+                left > 0 ? `no incluye ${plural(left, 'producto nuevo', 'productos nuevos')} del ticket` : null,
+            ].filter(Boolean);
+            return notes.length ? `Comanda impresa: ${notes.join('; ')}.` : 'Comanda impresa.';
+        }, 'la comanda');
+    };
+
+    const canPrintBill = hasPrinter && !!api.preinvoice && !!printer.printInvoice && can(user, 'invoices.issue') && !order?.invoiceNumber;
+    const runPrintBill = () =>
+        void printWith(async () => {
+            try {
+                await issueAndPrintBill(api, printer, Number(orderId));
+            } finally {
+                // The pre-invoice may have been issued even when the paper failed: show the frozen order either way
+                // (awaited, so its refresh never clears the print error shown after it).
+                await loadOrder();
+                void props.invalidate?.().catch(() => undefined);
+            }
+            return 'Cuenta impresa.';
+        }, 'la cuenta');
+    /** "Imprimir cuenta": the same pre-invoice flow as the tables sheet; it freezes the order, so everything must be sent first. */
+    const printBill = () => {
+        if (!canPrintBill) return;
+        if (isTemp(orderId)) setNotice('Sincronizando pedido… imprimir la cuenta requiere conexión.');
+        else if (!isOnline()) setNotice('Imprimir la cuenta requiere conexión.');
+        else if (draft.count > 0 || unsentOnServer.length > 0 || queuedLines.length > 0) setNotice('Envía a cocina los productos nuevos antes de imprimir la cuenta.');
+        else if (serverLines.length === 0) setNotice('No hay productos para la cuenta.');
+        else if (order?.preInvoicedAt) runPrintBill();
+        else setConfirmBill(true);
+    };
+
     const actions = {
         canPay,
         canSplit: canPay && can(user, 'bills.split'), // Dividir ends in payments the waiter cannot take
@@ -590,6 +739,9 @@ export function OrderScreen(props: OrderScreenProps) {
         onSplit: onSplit ?? (() => openPayment('split')),
         onDiscount: onDiscount ?? openDiscount,
         onMore,
+        onPrintComanda: hasPrinter && printer.printComanda ? openComanda : undefined,
+        onPrintBill: canPrintBill ? printBill : undefined,
+        printing,
     };
     const productCount = sumQuantity(serverLines) + draft.count + queuedLines.reduce((n, l) => n + l.quantity, 0);
     const sentTotal = Number(order?.total) || 0;
@@ -636,9 +788,14 @@ export function OrderScreen(props: OrderScreenProps) {
                 </span>
             </header>
             {savedData && !notice && <p className="muted pos-notice">Sin conexión · datos guardados</p>}
-            {(menuError || notice) && (
+            {(printing || printMessage) && !notice && !menuError && !printError && (
+                <p className="muted pos-notice" role="status">
+                    {printing ? 'Imprimiendo…' : printMessage}
+                </p>
+            )}
+            {(menuError || notice || printError) && (
                 <p className="error pos-notice" role="alert">
-                    {menuError ?? notice}
+                    {menuError ?? notice ?? printError}
                 </p>
             )}
             <div className="pos-body">
@@ -666,6 +823,7 @@ export function OrderScreen(props: OrderScreenProps) {
                     onDraftNote={draft.setNote}
                     onServerQuantity={serverQuantity}
                     onServerNote={serverNote}
+                    onQueuedNote={queue?.setQueuedNote ? queuedNote : undefined}
                     onServerRemove={serverRemove}
                     onDeliver={deliver}
                     onSend={() => void draft.send()}
@@ -688,11 +846,15 @@ export function OrderScreen(props: OrderScreenProps) {
                     busy={busy}
                     sendCount={draft.sendCount}
                     sending={draft.sending}
-                    error={draft.error ?? notice}
+                    error={draft.error ?? notice ?? printError}
+                    status={printing ? 'Imprimiendo…' : printMessage}
                     actions={actions}
                     onDeliver={deliver}
                     onSend={() => void draft.send()}
                     onBack={() => setFull(false)}
+                    onDraftNote={canEdit ? draft.setNote : undefined}
+                    onServerNote={canEdit ? serverNote : undefined}
+                    onQueuedNote={canEdit && queue?.setQueuedNote ? queuedNote : undefined}
                     seats={seats}
                     seatTables={seatTables}
                 />
@@ -716,6 +878,16 @@ export function OrderScreen(props: OrderScreenProps) {
                 <Suspense fallback={<main className="pay" data-testid="payment-screen"><p className="muted pay-notice">Cargando cobro…</p></main>}>
                     <PaymentScreen api={api} user={user} orderId={orderId} plans={props.plans} loadCash={props.loadCash} onOpenCash={props.onOpenCash} ownerKey={ownerKey} initialMode={payment} onClose={paymentClosed} onFinished={paymentFinished} onSurvey={paymentSurvey} />
                 </Suspense>
+            )}
+            {comandaOpen && <ComandaSheet onCancel={() => setComandaOpen(false)} onPrint={printComanda} />}
+            {confirmBill && (
+                <BillConfirm
+                    onCancel={() => setConfirmBill(false)}
+                    onConfirm={() => {
+                        setConfirmBill(false);
+                        runPrintBill();
+                    }}
+                />
             )}
             {sheet && <ModifierSheet product={sheet.product} groups={sheet.groups} onConfirm={confirmSheet} onClose={() => setSheet(null)} />}
         </main>

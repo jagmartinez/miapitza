@@ -2,6 +2,8 @@ import { Prisma } from '@prisma/client';
 import { createHash } from 'crypto';
 import prisma from '../utils/prisma';
 import { assertCompatiblePhysicalGroups, keepGroupedTableOccupied } from './table-group.service';
+import { KitchenPrintService } from './kitchen-print.service';
+import { transactionWithLockRetry } from '../utils/transaction-retry';
 import {
     TABLE_OPERATIONAL_ORDER_STATUSES,
     tableOpenAccountWhere,
@@ -983,7 +985,9 @@ export class TableAccountService {
         const orderId = assertPositiveInteger(data.orderId, 'orderId');
         if (sourceTableId === destinationTableId) throw new Error('Seleccione una mesa destino diferente');
 
-        return prisma.$transaction(async (tx) => {
+        // Replayed on deadlocks: the KitchenPrintJob range lock of the full
+        // transfer can collide with a concurrent claim/void (MySQL 1213).
+        return transactionWithLockRetry(async (tx) => {
             const tables = await lockTables(tx, companyId, [sourceTableId, destinationTableId], async () => {
                 await lockOrders(tx, companyId, [orderId]);
                 await lockOpenAccountOrders(tx, companyId, [destinationTableId]);
@@ -1015,6 +1019,14 @@ export class TableAccountService {
                 });
                 await syncTableStatus(tx, companyId, sourceTableId);
                 await syncTableStatus(tx, companyId, destinationTableId);
+                // Sent lines moved with the order: tell the kitchen (Order lock held above).
+                await KitchenPrintService.recordFullTransfer(tx, {
+                    companyId,
+                    orderId: order.id,
+                    fromTable: String(sourceTable.number),
+                    toTable: String(destination.number),
+                    actorName: await KitchenPrintService.actorName(tx, actorId)
+                });
                 await tx.auditLog.create({
                     data: {
                         companyId, entityType: 'Order', entityId: order.id, action: 'TABLE_TRANSFER', userId: actorId,

@@ -573,7 +573,7 @@ export default function InvoiceHistory() {
                     <span>
                         {invoice.customerName || 'Cliente General'}
                         {invoice.payerName && invoice.payerName !== invoice.customerName && (
-                            <span className={styles.muted}> · {/^comensal/i.test(invoice.payerName) ? invoice.payerName : `Comensal ${invoice.payerName}`}</span>
+                            <span className={styles.muted}> · {/^comensal\b/i.test(invoice.payerName) ? invoice.payerName : `Comensal ${invoice.payerName}`}</span>
                         )}
                     </span>
                 )
@@ -902,7 +902,7 @@ export default function InvoiceHistory() {
                 size="compact"
                 onClose={closeSplitCancel}
                 title={`Anular factura ${splitCancelInvoice?.invoiceNumber || ''}`}
-                subtitle={`${/^comensal/i.test(splitCancelInvoice?.payerName || '') ? '' : 'Comensal '}${splitCancelInvoice?.payerName || ''}. Sólo se anula esta factura; las demás de la orden siguen vigentes.`}
+                subtitle={`${/^comensal\b/i.test(splitCancelInvoice?.payerName || '') ? '' : 'Comensal '}${splitCancelInvoice?.payerName || ''}. Sólo se anula esta factura; las demás de la orden siguen vigentes.`}
                 dirty={splitCancelReason.trim() !== '' && !splitCancelling}
                 footer={({ requestClose }) => (
                     <>

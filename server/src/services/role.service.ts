@@ -207,7 +207,15 @@ export class RoleService {
         name?: string;
         description?: string;
         permissionIds?: number[];
+        maxDiscountPercent?: number | null;
     }, userId?: number, _actingRoles: string[] = []) {
+        const maxDiscountPercent = data.maxDiscountPercent;
+        if (
+            maxDiscountPercent !== undefined && maxDiscountPercent !== null &&
+            (!Number.isInteger(maxDiscountPercent) || maxDiscountPercent < 0 || maxDiscountPercent > 100)
+        ) {
+            throw new RoleServiceError('El tope de descuento debe ser un entero entre 0 y 100', 400, 'ROLE_INVALID_DISCOUNT_CAP');
+        }
         const permissionIds = data.permissionIds === undefined
             ? undefined
             : normalizedPermissionIds(data.permissionIds);
@@ -233,7 +241,8 @@ export class RoleService {
                 'ROLE_SUPERADMIN_REQUIRED'
             );
         }
-        if (existing.name === ROLES.SUPERADMIN || requestedName === ROLES.SUPERADMIN || changesRoleIdentity) {
+        const changesDiscountCap = maxDiscountPercent !== undefined;
+        if (existing.name === ROLES.SUPERADMIN || requestedName === ROLES.SUPERADMIN || changesRoleIdentity || changesDiscountCap) {
             authority = await this.mutationAuthority(companyId, userId);
         }
         if (
@@ -253,6 +262,13 @@ export class RoleService {
                 'ROLE_SELF_PRIVILEGE_EDIT_FORBIDDEN'
             );
         }
+        if (changesDiscountCap && !authority?.isSuperAdmin && authority?.assignedRoleIds.has(id)) {
+            throw new RoleServiceError(
+                'No autorizado: no puede cambiar el tope de descuento de un rol asignado a su propio usuario',
+                403,
+                'ROLE_SELF_PRIVILEGE_EDIT_FORBIDDEN'
+            );
+        }
         if (permissionIds !== undefined) {
             await this.assertPermissionGrantAllowed(companyId, userId, permissionIds, id);
         }
@@ -262,6 +278,7 @@ export class RoleService {
             data: {
                 ...(requestedName !== undefined ? { name: requestedName } : {}),
                 ...(data.description !== undefined ? { description: data.description } : {}),
+                ...(maxDiscountPercent !== undefined ? { maxDiscountPercent } : {}),
                 permissions: permissionIds !== undefined ? {
                     set: permissionIds.map(id => ({ id }))
                 } : undefined
@@ -278,7 +295,7 @@ export class RoleService {
             AuditLogService.log({
                 companyId, userId, entityType: 'Role', entityId: id,
                 action: permissionIds ? 'PERMISSION_CHANGE' : 'UPDATE',
-                details: { name: data.name, permissionIds }
+                details: { name: data.name, permissionIds, ...(maxDiscountPercent !== undefined ? { maxDiscountPercent } : {}) }
             }).catch((error) => console.error('[RoleService] Failed to write UPDATE audit log:', error));
         }
 

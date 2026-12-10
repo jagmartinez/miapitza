@@ -6,6 +6,8 @@ import { ORDER_ALREADY_CANCELLED_MESSAGE, OrderService } from './order.service';
 import { resolveIntegrationUser } from './delivery.service';
 import { encrypt, decrypt, isEncrypted, isLegacyEncryptionCandidate } from '../utils/encryption';
 import { DynamicPricingService } from './dynamic-pricing.service';
+import { KitchenPrintService } from './kitchen-print.service';
+import { announceKitchenPrintJob } from './websocket.service';
 import { externalHttpTimeoutMs, fetchWithTimeout } from '../utils/external-http';
 
 const SECRET_FIELDS = ['clientSecret', 'webhookSecret', 'accessToken', 'refreshToken'] as const;
@@ -382,6 +384,12 @@ export class PedidosYaService {
                             sentAt: acceptedAt,
                         },
                     });
+                    await KitchenPrintService.createComandaJob(tx, {
+                        companyId,
+                        branchId,
+                        orderId: created.id,
+                        kitchenBatchId: kitchenBatch.id,
+                    });
                     await tx.orderItem.updateMany({
                         where: { orderId: created.id, sentAt: acceptedAt },
                         data: { kitchenBatchId: kitchenBatch.id },
@@ -418,6 +426,8 @@ export class PedidosYaService {
         }
 
         if (!order) return;
+        // Auto-accepted: its first batch COMANDA is committed, tell the kitchen tablet.
+        if (acceptedAt) announceKitchenPrintJob(companyId, branchId);
 
         AuditLogService.log({
             companyId, userId, entityType: 'Order', entityId: order.id,
@@ -439,7 +449,7 @@ export class PedidosYaService {
         const systemUser = await resolveIntegrationUser(companyId, 'PedidosYa (cancelación)', { allowFallback: false });
 
         try {
-            await OrderService.cancel(
+            const cancelled = await OrderService.cancel(
                 sync.orderId,
                 companyId,
                 systemUser.id,
@@ -455,6 +465,8 @@ export class PedidosYaService {
                     externalRefundReference: `PEDIDOSYA-CANCEL-${externalId}`
                 }
             );
+            // Committed: the cancellation may have created a CANCELACION notice.
+            announceKitchenPrintJob(companyId, cancelled.branchId);
         } catch (err) {
             if ((err as Error).message === ORDER_ALREADY_CANCELLED_MESSAGE) {
                 // Idempotent webhook replay: local and external state already agree.

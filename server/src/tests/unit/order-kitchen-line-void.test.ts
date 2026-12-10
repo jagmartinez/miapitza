@@ -5,12 +5,36 @@ import prisma from '../../utils/prisma';
 import { OrderService } from '../../services/order.service';
 import { InventoryConsumptionService } from '../../services/inventory-consumption.service';
 import { SaleWarehouseService } from '../../services/sale-warehouse.service';
+import { KitchenPrintService } from '../../services/kitchen-print.service';
 
 afterEach(() => {
     jest.restoreAllMocks();
 });
 
 type Row = Record<string, unknown>;
+
+/** Default sent line #10 (no seat, from the order's own table). */
+function lineItem(): Row {
+    return {
+        id: 10,
+        orderId: 41,
+        menuItemId: 3,
+        kitchenBatchId: 7,
+        quantity: 3,
+        price: 12.5,
+        subtotal: 37.5,
+        notes: null,
+        status: 'IN_PROGRESS',
+        sentAt: new Date('2026-11-18T12:00:00Z'),
+        startedAt: new Date('2026-11-18T12:01:00Z'),
+        finishedAt: null,
+        originOrderId: null,
+        originTableId: null,
+        voidedAt: null,
+        modifiers: [{ id: 1, modifierId: 9, name: 'Extra queso', price: 1 }],
+        menuItem: { id: 3, name: 'Hamburguesa', recipes: [] }
+    };
+}
 
 /**
  * Order #41: line #10 is 3 x 12.50 (sent, batch #7 IN_PREPARATION) and line
@@ -45,25 +69,7 @@ function voidTx(options: {
         payments: [],
         ...options.order
     };
-    const item = options.item === undefined ? {
-        id: 10,
-        orderId: 41,
-        menuItemId: 3,
-        kitchenBatchId: 7,
-        quantity: 3,
-        price: 12.5,
-        subtotal: 37.5,
-        notes: null,
-        status: 'IN_PROGRESS',
-        sentAt: new Date('2026-11-18T12:00:00Z'),
-        startedAt: new Date('2026-11-18T12:01:00Z'),
-        finishedAt: null,
-        originOrderId: null,
-        originTableId: null,
-        voidedAt: null,
-        modifiers: [{ id: 1, modifierId: 9, name: 'Extra queso', price: 1 }],
-        menuItem: { id: 3, name: 'Hamburguesa', recipes: [] }
-    } : options.item;
+    const item = options.item === undefined ? lineItem() : options.item;
     const orderItemFindFirst = jest.fn<(args: unknown) => Promise<unknown>>()
         .mockResolvedValueOnce(options.replay ?? null)
         .mockResolvedValueOnce(item);
@@ -108,7 +114,8 @@ function voidTx(options: {
             ))
         },
         user: {
-            findFirst: jest.fn(async () => ({ role: { name: options.discountAuthorRole ?? 'ADMIN' }, userRoles: [] }))
+            findFirst: jest.fn(async () => ({ role: { name: options.discountAuthorRole ?? 'ADMIN' }, userRoles: [] })),
+            findUnique: jest.fn(async (_args: unknown) => ({ name: 'Supervisora Ana' }))
         },
         auditLog: {
             create: jest.fn(async (_args: unknown) => ({})),
@@ -459,5 +466,152 @@ describe('OrderService.voidKitchenItem', () => {
         expect(migration).toContain('`voidedQuantity` INTEGER NOT NULL DEFAULT 0');
         expect(migration).toContain('OrderItem_orderId_voidIdempotencyKey_key');
         expect(migration).toContain("'orders.items.void'");
+    });
+
+    describe('kitchen ANULACION notice', () => {
+        it('locks the COMANDA jobs after the Table -> Order lock and records the voided line', async () => {
+            const tx = voidTx();
+            useTx(tx);
+            const lockOrder = jest.spyOn(OrderService, 'lockTableThenOrder');
+            const lockJobs = jest.spyOn(KitchenPrintService, 'lockOrderJobs').mockResolvedValue([]);
+            const recordVoid = jest.spyOn(KitchenPrintService, 'recordVoid').mockResolvedValue();
+
+            await OrderService.voidKitchenItem(41, 10, 1, 8, { ...baseInput, quantity: 2 });
+
+            expect(lockJobs).toHaveBeenCalledWith(tx as never, 41);
+            expect(lockJobs.mock.invocationCallOrder[0]).toBeGreaterThan(lockOrder.mock.invocationCallOrder[0]);
+            expect(recordVoid).toHaveBeenCalledTimes(1);
+            expect(recordVoid).toHaveBeenCalledWith(tx as never, {
+                companyId: 1,
+                orderId: 41,
+                kitchenBatchId: 7,
+                line: { name: 'Hamburguesa', modifiers: ['Extra queso'], notes: null, voidedQuantity: 2, remainingQuantity: 1, seat: null, originTableNumber: null },
+                actorName: 'Supervisora Ana',
+                reason: 'Cliente cambió de opinión',
+                seatOriginTableId: null
+            });
+            expect(tx.user.findUnique).toHaveBeenCalledWith({ where: { id: 8 }, select: { name: true } });
+            expect(recordVoid.mock.invocationCallOrder[0]).toBeGreaterThan(lockJobs.mock.invocationCallOrder[0]);
+        });
+
+        it('carries the seat of the voided line; a seat from another table passes that table to recordVoid', async () => {
+            const own = voidTx({ order: { tableId: 12 }, item: { ...lineItem(), seat: 2, originTableId: 12 } });
+            useTx(own);
+            jest.spyOn(KitchenPrintService, 'lockOrderJobs').mockResolvedValue([]);
+            const recordVoid = jest.spyOn(KitchenPrintService, 'recordVoid').mockResolvedValue();
+            await OrderService.voidKitchenItem(41, 10, 1, 8, { ...baseInput, quantity: 2 });
+            expect(recordVoid).toHaveBeenCalledWith(own as never, expect.objectContaining({
+                line: expect.objectContaining({ seat: 2, originTableNumber: null }),
+                seatOriginTableId: null
+            }));
+
+            recordVoid.mockClear();
+            const foreign = voidTx({ order: { tableId: 12 }, item: { ...lineItem(), seat: 1, originTableId: 9 } });
+            useTx(foreign);
+            await OrderService.voidKitchenItem(41, 10, 1, 8, { ...baseInput, quantity: 2 });
+            expect(recordVoid).toHaveBeenCalledWith(foreign as never, expect.objectContaining({
+                line: expect.objectContaining({ seat: 1 }),
+                seatOriginTableId: 9
+            }));
+        });
+
+        it('records the notice before the waste consumption takes its warehouse locks', async () => {
+            const tx = voidTx();
+            const consume = useTx(tx);
+            jest.spyOn(KitchenPrintService, 'lockOrderJobs').mockResolvedValue([]);
+            const recordVoid = jest.spyOn(KitchenPrintService, 'recordVoid').mockResolvedValue();
+
+            await OrderService.voidKitchenItem(41, 10, 1, 8, { ...baseInput, quantity: 2 });
+
+            expect(recordVoid).toHaveBeenCalledTimes(1);
+            expect(consume).toHaveBeenCalledTimes(1);
+            expect(recordVoid.mock.invocationCallOrder[0]).toBeLessThan(consume.mock.invocationCallOrder[0]);
+        });
+
+        it('a line without kitchenBatchId records no notice', async () => {
+            const tx = voidTx({
+                item: {
+                    id: 10, orderId: 41, menuItemId: 3, kitchenBatchId: null, quantity: 3, price: 12.5, subtotal: 37.5,
+                    notes: null, status: 'IN_PROGRESS', sentAt: new Date('2026-11-18T12:00:00Z'), startedAt: null, finishedAt: null,
+                    originOrderId: null, originTableId: null, voidedAt: null, modifiers: [],
+                    menuItem: { id: 3, name: 'Hamburguesa', recipes: [] }
+                }
+            });
+            useTx(tx);
+            jest.spyOn(KitchenPrintService, 'lockOrderJobs').mockResolvedValue([]);
+            const recordVoid = jest.spyOn(KitchenPrintService, 'recordVoid').mockResolvedValue();
+
+            await OrderService.voidKitchenItem(41, 10, 1, 8, { ...baseInput, quantity: 2 });
+
+            expect(recordVoid).not.toHaveBeenCalled();
+        });
+
+        it('a full void reports 0 remaining units and keeps the line notes', async () => {
+            const tx = voidTx({
+                item: {
+                    id: 10, orderId: 41, menuItemId: 3, kitchenBatchId: 7, quantity: 1, price: 20, subtotal: 20,
+                    notes: 'Sin cebolla', status: 'PENDING', sentAt: new Date(), startedAt: null, finishedAt: null,
+                    originOrderId: null, originTableId: null, voidedAt: null, modifiers: [],
+                    menuItem: { id: 3, name: 'Pizza', recipes: [] }
+                },
+                remainingSubtotals: [0]
+            });
+            useTx(tx);
+            jest.spyOn(KitchenPrintService, 'lockOrderJobs').mockResolvedValue([]);
+            const recordVoid = jest.spyOn(KitchenPrintService, 'recordVoid').mockResolvedValue();
+
+            await OrderService.voidKitchenItem(41, 10, 1, 8, baseInput);
+
+            expect(recordVoid).toHaveBeenCalledWith(tx as never, expect.objectContaining({
+                line: { name: 'Pizza', modifiers: [], notes: 'Sin cebolla', voidedQuantity: 1, remainingQuantity: 0, seat: null, originTableNumber: null }
+            }));
+        });
+
+        it('an idempotent replay records no second notice', async () => {
+            const tx = voidTx({ replay: { id: 99, orderId: 41, voidedFromItemId: 10, voidedQuantity: 2, voidReason: baseInput.reason, kitchenBatchId: 7 } });
+            useTx(tx);
+            const recordVoid = jest.spyOn(KitchenPrintService, 'recordVoid').mockResolvedValue();
+
+            const result = await OrderService.voidKitchenItem(41, 10, 1, 8, { ...baseInput, quantity: 2 });
+
+            expect(result.replayed).toBe(true);
+            expect(recordVoid).not.toHaveBeenCalled();
+        });
+
+        it('a failure recording the notice fails the whole void (no void without notice)', async () => {
+            const tx = voidTx();
+            useTx(tx);
+            jest.spyOn(KitchenPrintService, 'lockOrderJobs').mockResolvedValue([]);
+            jest.spyOn(KitchenPrintService, 'recordVoid').mockRejectedValue(new Error('notice insert failed'));
+
+            await expect(OrderService.voidKitchenItem(41, 10, 1, 8, { ...baseInput, quantity: 2 }))
+                .rejects.toThrow('notice insert failed');
+            expect(tx.auditLog.create).not.toHaveBeenCalled();
+        });
+
+        it('creates the ANULACION job through the tx when the line comanda already went out', async () => {
+            const tx = voidTx();
+            useTx(tx);
+            (tx as Record<string, unknown>).kitchenPrintJob = { create: jest.fn(async (_args: unknown) => ({ id: 600 })) };
+            (tx.$queryRaw as unknown as jest.Mock).mockImplementation((async (strings: TemplateStringsArray) => (
+                /FROM `KitchenPrintJob`/.test(strings.join('?'))
+                    ? [{ id: 500, companyId: 1, kitchenBatchId: 7, status: 'PRINTED', hasSnapshot: 1 }]
+                    : []
+            )) as never);
+
+            await OrderService.voidKitchenItem(41, 10, 1, 8, { ...baseInput, quantity: 2 });
+
+            const jobCreate = (tx as unknown as { kitchenPrintJob: { create: jest.Mock } }).kitchenPrintJob.create;
+            expect(jobCreate).toHaveBeenCalledWith({
+                data: expect.objectContaining({
+                    kind: 'ANULACION',
+                    payload: expect.objectContaining({
+                        actor: 'Supervisora Ana',
+                        reason: 'Cliente cambió de opinión',
+                        lines: [{ name: 'Hamburguesa', modifiers: ['Extra queso'], notes: null, voidedQuantity: 2, remainingQuantity: 1, seat: null, originTableNumber: null }]
+                    })
+                })
+            });
+        });
     });
 });

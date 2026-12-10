@@ -151,6 +151,7 @@ const SUPERVISOR_SELECT = {
     companyId: true,
     branchId: true,
     pinHash: true,
+    pinMustChange: true,
     company: { select: { active: true } },
     branch: { select: { status: true } },
     allowedBranches: { select: { branchId: true } },
@@ -181,6 +182,8 @@ function isEligibleSupervisor(
         : user.allowedBranches.some((entry) => entry.branchId === device.branchId);
     if (!inBranch) return false;
     if (!user.pinHash) return false;
+    // A temporary PIN assigned by an admin is known to that admin: never an approval credential.
+    if (user.pinMustChange) return false;
     return collectPermissionNames(supervisorRoles(user)).includes(DISCOUNT_AUTHORIZE_PERMISSION);
 }
 
@@ -242,6 +245,7 @@ export class DiscountAuthorizationService {
                 companyId: device.companyId,
                 status: 'ACTIVE',
                 pinHash: { not: null },
+                pinMustChange: false,
                 id: { not: requester.userId },
                 OR: [
                     { role: { permissions: { some: { name: DISCOUNT_AUTHORIZE_PERMISSION } } } },

@@ -14,6 +14,7 @@ import DotConnectorBanner from './DotConnectorBanner';
 import { AppShell, IconButton, Topbar } from '@/ui';
 import { NAV_GROUPS, activeNavId, visibleNav } from '../navigation/navConfig';
 import { getUserAccentColor, getUserRoleNames } from '../utils/authz';
+import PrintNoticeHost from './PrintNoticeHost';
 import './Layout.css';
 
 /** Permite a una página ocultar el riel de navegación mientras lo necesite (p. ej. Mesas en vista Plano). */
@@ -120,6 +121,7 @@ export default function Layout() {
                     <Outlet />
                 </ErrorBoundary>
                 <SyncStatus />
+                <PrintNoticeHost />
             </AppShell>
             </div>
             </ShellBareContext.Provider>

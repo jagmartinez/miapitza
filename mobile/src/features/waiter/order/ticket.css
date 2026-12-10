@@ -156,10 +156,13 @@
 }
 
 .sent-card-head {
+    align-self: stretch;
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 12px;
     min-height: 40px;
+    padding: 0 4px;
 }
 
 .sent-ver {
@@ -360,15 +363,12 @@
     padding-right: 16px;
 }
 
-.frow-sum {
-    font-variant-numeric: tabular-nums;
-}
 
 .frow {
     height: 100%;
     box-sizing: border-box;
     display: grid;
-    grid-template-columns: 32px minmax(0, 1fr) 150px 90px 110px;
+    grid-template-columns: 32px minmax(0, 1fr) 150px 90px 150px;
     align-items: center;
     gap: 10px;
     padding: 0 16px;
@@ -415,15 +415,25 @@
 .full-foot {
     display: flex;
     justify-content: flex-end;
+    align-items: center;
     gap: 10px;
     padding: 8px 16px;
     border-top: var(--hair) solid var(--line);
+}
+
+.full-foot .ticket-actions {
+    flex: 0 1 420px;
 }
 
 .full-foot .btn {
     min-height: 48px;
     padding: 0 22px;
     font-size: 14px;
+}
+
+.full-foot .ticket-actions .icon-action {
+    min-height: 52px;
+    padding: 0;
 }
 
 .ticket-unsent {
@@ -490,10 +500,10 @@
     flex: 1;
 }
 
-/* Cuentas por silla: one row of seat chips above the lines; scrolls sideways when the table is large. */
+/* Cuentas por silla: every seat chip is visible; they wrap onto more rows on a large table (never scroll sideways). */
 .seat-bar {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     gap: 8px;
     padding: 6px 14px 8px;
     border-bottom: var(--hair) solid var(--line);
@@ -502,33 +512,34 @@
 .seat-bar-label {
     flex: none;
     font-size: 12px;
+    line-height: 44px;
 }
 
 .seat-bar-chips {
+    flex: 1;
     display: flex;
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
     gap: 6px;
-    overflow-x: auto;
-    scrollbar-width: none;
     min-width: 0;
 }
 
 .seat-chip {
     flex: none;
-    min-width: 48px;
-    min-height: 40px;
+    min-width: 52px;
+    min-height: 44px;
     padding: 0 12px;
-    font-size: 14px;
+    font-size: 15px;
     color: var(--text);
     background: transparent;
     border: var(--hair) solid var(--line-strong);
-    border-radius: 20px;
+    border-radius: 22px;
 }
 
 .seat-chip[aria-checked='true'] {
     background: var(--text);
     border-color: var(--text);
     color: var(--on-text);
+    font-weight: 600;
 }
 
 .seat-sheet-grid {
@@ -564,4 +575,69 @@
 }
 .trow-edit-seat .row-link svg {
     display: none;
+}
+
+/* TextSheet (comanda comment, line note): a short multi-line text. */
+.sheet-textarea {
+    min-height: 88px;
+    box-sizing: border-box;
+    padding: 10px 12px;
+    font: inherit;
+    font-size: 16px;
+    color: var(--text);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    resize: none;
+}
+
+.sheet-count {
+    margin: 4px 0 12px;
+    font-size: 12px;
+    text-align: right;
+}
+
+/* Row line: the face and, on unsent lines, the note button at its right. */
+.trow-line {
+    flex: none;
+    display: flex;
+    align-items: center;
+    min-width: 0;
+}
+
+.trow-line .trow-face {
+    flex: 1;
+    width: auto;
+    min-width: 0;
+}
+
+.trow-note {
+    flex: none;
+    width: 44px;
+    height: 44px;
+    margin-right: 6px;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    color: var(--muted);
+    background: transparent;
+    border: 0;
+    border-radius: 8px;
+}
+
+.frow-action {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 4px;
+    min-width: 0;
+}
+
+.frow-action .trow-note {
+    margin-right: 0;
+}
+
+.trow-note[data-has-note='true'] {
+    color: var(--text);
 }

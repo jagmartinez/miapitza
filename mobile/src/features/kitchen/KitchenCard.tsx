@@ -14,9 +14,12 @@ interface Props {
     starting: boolean;
     onStart: () => void;
     onReady: () => void;
+    /** Present only when this tablet prints kitchen tickets: enables Reimprimir and the Sin imprimir mark. */
+    onReprint?: () => void;
+    reprinting?: boolean;
 }
 
-export function KitchenCard({ batch, config, now, canManage, starting, onStart, onReady }: Props) {
+export function KitchenCard({ batch, config, now, canManage, starting, onStart, onReady, onReprint, reprinting = false }: Props) {
     const minutes = getKdsWaitMinutes(batch, now);
     const timeClass = config && Number.isFinite(config.warningMinutes) && Number.isFinite(config.urgentMinutes) ? getKdsTimeClass(minutes, config) : 'time-normal';
     const pendingStart = batch.status === 'SENT_TO_KITCHEN';
@@ -82,6 +85,14 @@ export function KitchenCard({ batch, config, now, canManage, starting, onStart, 
                     <button type="button" className="kitchen-action" disabled={!canManage} onClick={onReady}>
                         Listo
                     </button>
+                )}
+                {onReprint && (
+                    <div className="kitchen-print-row">
+                        {batch.printJobId != null && batch.printedAt === null && <span className="kitchen-unprinted">Sin imprimir</span>}
+                        <button type="button" className="kitchen-reprint" disabled={reprinting} onClick={onReprint}>
+                            {reprinting ? 'Reimprimiendo…' : 'Reimprimir'}
+                        </button>
+                    </div>
                 )}
                 {!canManage && <span className="kitchen-noperm">Sin permiso para marcar</span>}
             </footer>

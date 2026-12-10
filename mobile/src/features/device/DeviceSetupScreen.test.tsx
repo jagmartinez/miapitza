@@ -149,6 +149,11 @@ describe('DeviceSetupScreen', () => {
         const result = await device.register({ branchId: 1, type: 'SERVICE_TABLET', name: 'x' });
         expect(result).toEqual({ deviceType: 'SERVICE_TABLET' });
         expect(await api.sessions.deviceToken()).toBe('dev-raw');
+        expect(await api.sessions.branchId()).toBe(1);
+        // A re-pair corrects the stored branch.
+        await device.adminLogin('a', 'b');
+        await device.register({ branchId: 2, type: 'SERVICE_TABLET', name: 'x' });
+        expect(await api.sessions.branchId()).toBe(2);
     });
 
     it('Personal needs no admin login and never calls the server', async () => {
@@ -367,6 +372,19 @@ describe('DeviceSetupScreen options failures and races', () => {
             });
         },
     );
+
+    it('the login error is cleared on retry and does not reappear on the details step', async () => {
+        let n = 0;
+        build(() => (n++ === 0 ? { status: 403 } : optionsRes([centro])));
+        await login();
+        expect(await screen.findByRole('alert')).toHaveTextContent('Este usuario no puede registrar dispositivos');
+        type('Usuario', 'admin');
+        type('Contraseña', 'secret-pass');
+        fireEvent.click(screen.getByRole('button', { name: 'Continuar' }));
+        await screen.findByLabelText(/Nombre del dispositivo/);
+        await ready();
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    });
 
     it('a late options result after Cancelar is ignored', async () => {
         let release!: () => void;

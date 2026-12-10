@@ -115,7 +115,7 @@ function updateTx(over: { item?: Row | null; order?: Row; subtotals?: number[]; 
         id: 10, orderId: 41, menuItemId: 3, quantity: 1, price: 12.5, subtotal: 12.5, notes: null,
         sentAt: null, voidedAt: null, order,
     } : over.item && { ...over.item, order };
-    return {
+    const tx = {
         $queryRaw: jest.fn(async () => []),
         orderItem: {
             findFirst: jest.fn(async (_a: unknown) => (item ? { orderId: 41 } : null)),
@@ -129,6 +129,9 @@ function updateTx(over: { item?: Row | null; order?: Row; subtotals?: number[]; 
         promotion: { findFirst: jest.fn(async () => null) },
         menuItem: { findFirst: jest.fn(async (_a: unknown) => over.menuItem === undefined ? { id: 3, name: 'Plato', type: 'DIRECT', _count: { recipes: 0 } } : over.menuItem) },
     };
+    // The scoped orderId lookup runs outside the transaction (before the Order lock).
+    jest.spyOn(prisma.orderItem, 'findFirst').mockImplementation(((a: unknown) => tx.orderItem.findFirst(a)) as never);
+    return tx;
 }
 
 describe('OrderService.updateItem', () => {
@@ -178,15 +181,11 @@ describe('OrderService.updateItem', () => {
         expect(tx.orderItem.update).not.toHaveBeenCalled();
     });
 
-    it('raising quantity rechecks the menu item is still sellable; lowering does not', async () => {
+    it('raising quantity rechecks the menu item is still active; lowering does not', async () => {
         const inactive = updateTx({ menuItem: null });
         useTx(inactive);
         await expect(OrderService.updateItem(10, 1, 3, { quantity: 2 })).rejects.toThrow(/inactivo|no encontrado/i);
         expect(inactive.orderItem.update).not.toHaveBeenCalled();
-
-        const noRecipe = updateTx({ menuItem: { id: 3, name: 'Lomo', type: 'PREPARED', _count: { recipes: 0 } } });
-        useTx(noRecipe);
-        await expect(OrderService.updateItem(10, 1, 3, { quantity: 2 })).rejects.toThrow(/receta/i);
 
         const lower = updateTx({ item: { id: 10, orderId: 41, menuItemId: 3, quantity: 3, price: 12.5, subtotal: 37.5, sentAt: null, voidedAt: null }, menuItem: null });
         useTx(lower);
@@ -340,6 +339,16 @@ describe('order WS events', () => {
             expect(call[2]).toBe(fullOrder);
             expect(call[3]).toEqual({ companyId: 1, branchId: 3 });
         }
+    });
+
+    it('removeItem: un ADMIN con sucursal propia es de toda la empresa; un MESERO queda en su sucursal', async () => {
+        jest.spyOn(WebSocketService, 'broadcastOrderUpdate').mockImplementation(() => undefined);
+        jest.spyOn(OrderService, 'getById').mockResolvedValue(fullOrder as never);
+        const remove = jest.spyOn(OrderService, 'removeItem').mockResolvedValue({ success: true, orderId: 41 } as never);
+        await OrderController.removeItem(reqFor({ params: { itemId: '10' }, user: { companyId: 1, branchId: 1, userId: 2, role: 'ADMIN', roles: ['ADMIN'] } }), mockRes(), jest.fn());
+        expect(remove).toHaveBeenLastCalledWith(10, 1, undefined, 2);
+        await OrderController.removeItem(reqFor({ params: { itemId: '10' } }), mockRes(), jest.fn());
+        expect(remove).toHaveBeenLastCalledWith(10, 1, 3, 8);
     });
 
     it('a failed mutation emits nothing and a failed emit does not fail the request', async () => {

@@ -27,6 +27,18 @@ export function isLenientSessionPath(path: string): boolean {
     return SESSION_PATH.test(normalizeAuthPath(path));
 }
 
+/**
+ * Credential-checking routes of an already signed-in session (replacing a
+ * temporary PIN on a tablet). Strict, but per session token: tablets share the
+ * restaurant NAT IP, so the per-IP login bucket would block staff onboarding.
+ * Guessing is also bounded by the per-user LoginAttempt lockout.
+ */
+const SESSION_CREDENTIAL_PATH = /^\/me\/pin$/;
+
+export function isSessionCredentialPath(path: string): boolean {
+    return SESSION_CREDENTIAL_PATH.test(normalizeAuthPath(path));
+}
+
 /** Per session token (sha256, never the token), falling back to the IP. */
 export function sessionRateLimitKey(req: Request): string {
     const token = extractAuthToken(req);

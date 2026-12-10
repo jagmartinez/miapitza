@@ -11,6 +11,7 @@ import { CreditNoteService } from '../services/credit-note.service';
 import { InvoiceCancellationService } from '../services/invoice-cancellation.service';
 import { buildPagination, parsePagination, sendPaged } from '../utils/pagination';
 import { readSearchQuery } from '../utils/sales-list-query';
+import { announceKitchenPrintJob } from '../services/websocket.service';
 
 const INVOICE_NOT_FOUND_ERRORS = new Set([
     'Order not found',
@@ -200,6 +201,8 @@ export class InvoiceController {
             const order = await OrderService.getById(id, companyId);
             assertBranchAccess(req.user!, order.branchId);
             const data = await InvoiceCancellationService.cancel(id, companyId, req.user!.userId, req.body);
+            // The fiscal cancellation cancels the order: it may have created a CANCELACION notice.
+            announceKitchenPrintJob(companyId, order.branchId);
             res.status(201).json({ success: true, data });
         } catch (error) {
             forwardCreditNoteError(error, next);

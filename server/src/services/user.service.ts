@@ -6,6 +6,7 @@ import { ROLES } from '../constants/roles';
 import { invalidatePermissionCache } from '../middlewares/auth';
 import { AuditLogService } from './audit-log.service';
 import { revokeDotGrantsForUser, type DotRevocationDetalle } from '../dot-connector/revocation';
+import { PinService } from './pin.service';
 
 type UserAccountTypeValue = 'INTERNAL' | 'EXTERNAL';
 
@@ -130,7 +131,7 @@ export class UserService {
         skip?: number;
         take?: number;
     }) {
-        return await prisma.user.findMany({
+        const rows = await prisma.user.findMany({
             where: page?.where ?? { companyId },
             ...(page?.orderBy ? { orderBy: page.orderBy } : {}),
             ...(page?.take !== undefined ? { skip: page.skip, take: page.take } : {}),
@@ -179,9 +180,18 @@ export class UserService {
                         id: true,
                         name: true
                     }
-                }
+                },
+                // Read only to derive `hasPin`; the hash itself never leaves this method.
+                pinHash: true,
+                pinMustChange: true,
+                pinUpdatedAt: true
             }
         });
+        return rows.map(({ pinHash, pinUpdatedAt, ...row }) => ({
+            ...row,
+            hasPin: Boolean(pinHash),
+            pinTemporaryExpired: PinService.temporaryPinExpired({ pinMustChange: row.pinMustChange, pinUpdatedAt }),
+        }));
     }
 
     /** Resolve owning company for a user id (platform-operator cross-tenant lookups). */

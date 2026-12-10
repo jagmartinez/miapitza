@@ -161,3 +161,9 @@
   color: var(--ui-text-muted);
   font-size: var(--ui-text-xs);
 }
+
+/* Impresión automática de comandas (impresora COCINA de este navegador) */
+.kitchen-printer-status { display: inline-flex; align-items: center; gap: var(--ui-space-1); font-size: var(--ui-text-sm); font-weight: 600; }
+.kitchen-printer-status.is-ok { color: var(--ui-success); }
+.kitchen-printer-status.is-error { color: var(--ui-danger); }
+.kds-ticket__unprinted { font-size: var(--ui-text-xs); font-weight: 600; color: var(--ui-danger); }

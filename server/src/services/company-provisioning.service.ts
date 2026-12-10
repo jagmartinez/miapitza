@@ -33,7 +33,7 @@ const TABLE_PERMISSIONS = [
 ];
 
 const KDS_PERMISSIONS = ['kds.view', 'kds.manage'];
-const DEVICE_PERMISSIONS = ['devices.manage'];
+const DEVICE_PERMISSIONS = ['devices.manage', 'printers.manage'];
 const SURVEY_PERMISSIONS = ['surveys.view'];
 const INVENTORY_COUNT_PERMISSIONS = ['inventory.count'];
 

@@ -1,15 +1,25 @@
 /**
  * Output adapter of the app: what leaves the tablet as paper or as a file.
  *
- *  - `print(text)`: ESC/POS to a thermal printer. SHIPPED AS A STUB: it always throws `PrinterUnavailable`. The real
- *    Bluetooth / network driver (ESC/POS bytes over RFCOMM or a raw TCP socket on 9100) is chosen at the device gate with
- *    the actual printer, and replaces `print` below without touching any caller.
+ *  - `print(text)`: ESC/POS to the paired Bluetooth thermal printer through the print service (see `setPrintService`).
+ *    Without a print service it throws `PrinterUnavailable`; without a configured printer, `PrinterError('not-configured')`.
  *  - `shareText(text)`: Android share sheet with the plain text (WhatsApp, mail, a print service...).
  *  - `sharePdf(blob, name)`: writes the file in the app cache and shares it.
  *
  * Callers use `printOrShare`, which falls back to the share sheet when there is no printer.
  * The Capacitor plugins are imported lazily, so they stay out of the initial bundle.
  */
+import { PrinterError } from '@web/printing/transport';
+import { invoiceTicket, orderTicket, textDocument, type OrderTicketData } from '@web/printing/escpos/templates';
+import type { PrintableInvoiceSnapshot } from '@web/utils/invoicePrint';
+import type { PrintService } from './printService';
+
+let printService: PrintService | null = null;
+/** Wires the Bluetooth print service (called once from createServices). */
+export function setPrintService(service: PrintService | null): void {
+    printService = service;
+}
+
 export class PrinterUnavailable extends Error {
     constructor(message = 'No hay impresora conectada.') {
         super(message);
@@ -17,8 +27,19 @@ export class PrinterUnavailable extends Error {
     }
 }
 
+export type InvoiceKind = 'cuenta' | 'factura';
+
 export interface PrintOut {
     print(text: string): Promise<void>;
+    /** Whether this tablet has a Bluetooth printer configured (false when unknown). */
+    configured(): Promise<boolean>;
+    /**
+     * Prints the cuenta (pre-invoice) or the factura of an order. `load` is only called once a printer is configured, so a tablet
+     * without printer does no work and fails with `PrinterError('not-configured')`.
+     */
+    printInvoice(load: () => Promise<PrintableInvoiceSnapshot>, kind: InvoiceKind): Promise<void>;
+    /** "Imprimir comanda": the order as the tablet shows it, without money. Issues nothing on the server. */
+    printComanda(order: OrderTicketData): Promise<void>;
     shareText(text: string): Promise<void>;
     sharePdf(blob: Blob, name: string): Promise<void>;
 }
@@ -53,8 +74,27 @@ async function clearOldPdfs(fs: unknown, directory: unknown, keep: string) {
 const safeName = (name: string) => name.replace(/[^\w.\-]+/g, '_') || 'documento.pdf';
 
 export const printOut: PrintOut = {
-    async print() {
-        throw new PrinterUnavailable();
+    async print(text) {
+        if (!printService) throw new PrinterUnavailable();
+        await printService.printBytes((cfg) => textDocument(text, cfg));
+    },
+    async configured() {
+        try {
+            return !!printService && !!(await printService.config());
+        } catch {
+            return false;
+        }
+    },
+    async printInvoice(load, kind) {
+        if (!printService) throw new PrinterUnavailable();
+        if (!(await printService.config())) throw new PrinterError('not-configured');
+        const snapshot = await load();
+        await printService.printBytes((cfg) => invoiceTicket(snapshot, kind, cfg));
+    },
+    async printComanda(order) {
+        if (!printService) throw new PrinterUnavailable();
+        if (!(await printService.config())) throw new PrinterError('not-configured');
+        await printService.printBytes((cfg) => orderTicket(order, cfg));
     },
     async shareText(text) {
         const { Share } = await import('@capacitor/share');
@@ -77,13 +117,13 @@ export const printOut: PrintOut = {
     },
 };
 
-/** Print; with no printer, offer the share sheet instead. Any other failure is the caller's to show. */
+/** Print; with no printer or any printer failure, offer the share sheet instead. Any other failure is the caller's to show. */
 export async function printOrShare(out: Pick<PrintOut, 'print' | 'shareText'>, text: string): Promise<'printed' | 'shared'> {
     try {
         await out.print(text);
         return 'printed';
     } catch (error) {
-        if (!(error instanceof PrinterUnavailable)) throw error;
+        if (!(error instanceof PrinterUnavailable) && !(error instanceof PrinterError)) throw error;
         await out.shareText(text);
         return 'shared';
     }

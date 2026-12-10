@@ -21,6 +21,18 @@ describe('Operational route permission contract', () => {
         expect(routes).not.toContain('requireRole(');
     });
 
+    it('guards the kitchen print-job API with kds.view and auto-print activation with printers.manage', () => {
+        const routes = readRoute('order.routes.ts');
+        const kds = "requirePermission('kds.view', 'SUPERADMIN', 'ADMIN', 'COCINA', 'CHEF')";
+
+        expect(routes).toContain(`router.get('/kitchen/print-jobs/pending', ${kds}`);
+        expect(routes).toContain(`router.post('/kitchen/print-jobs/:id/claim', ${kds}`);
+        expect(routes).toContain(`router.post('/kitchen/print-jobs/:id/printed', ${kds}`);
+        expect(routes).toContain(`router.post('/kitchen/print-jobs/:id/release', ${kds}`);
+        expect(routes).toContain(`router.post('/kitchen/batches/:batchId/reprint', ${kds}`);
+        expect(routes).toContain("router.post('/kitchen/print-settings/enable', requirePermission('printers.manage', 'SUPERADMIN', 'ADMIN')");
+    });
+
     it('separates mutating invoice issuance from immutable invoice reads', () => {
         const routes = readRoute('invoice.routes.ts');
 

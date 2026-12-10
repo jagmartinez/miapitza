@@ -148,6 +148,18 @@
     font-weight: 500;
 }
 .kitchen-action:disabled { background: var(--surface-3); color: var(--muted); }
+.kitchen-print-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.kitchen-unprinted { font-size: 13px; font-weight: 600; color: var(--danger, #b3261e); }
+.kitchen-reprint {
+    min-height: 44px;
+    margin-left: auto;
+    padding: 0 12px;
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+    font: inherit;
+    font-size: 14px;
+}
 .kitchen-noperm { font-size: 13px; color: var(--muted); text-align: center; }
 
 .kitchen-toasts {

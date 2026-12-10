@@ -21,6 +21,8 @@ export interface SyncItem {
     nextAttemptAt?: number | null;
     /** Network-level failures (no HTTP response); they back off but never count toward the 5 retries. */
     networkFailures?: number;
+    /** Set when the replay first takes the row (status 'processing'); never cleared: the request may have reached the server. */
+    attempted?: boolean;
     /** `${companyId}:${userId}`. Never a token. */
     ownerKey: string;
     /** The owner reviewed this item after it went stale (Reintentar): the 12 h rule no longer applies to it. */

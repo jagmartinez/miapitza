@@ -17,6 +17,13 @@ const mocks = vi.hoisted(() => ({
     warning: vi.fn(),
     error: vi.fn(),
     success: vi.fn(),
+    currency: {
+        settings: { exchange_rate_usd: 36.6243 } as Record<string, unknown>,
+        symbol: 'C$',
+        formatMoney: (n: unknown) => `C$ ${Number(n).toFixed(2)}`,
+        refresh: async () => undefined,
+        loading: false,
+    },
 }));
 
 vi.mock('../services/api', () => ({
@@ -35,6 +42,9 @@ vi.mock('../services/api', () => ({
 }));
 vi.mock('../hooks/useAuth', () => ({
     useAuth: () => ({ user: { id: 1, name: 'Ana', roles: mocks.roles } }),
+}));
+vi.mock('../hooks/useCurrency', () => ({
+    useCurrency: () => mocks.currency,
 }));
 vi.mock('../context/ToastContext', () => ({
     useAppToast: () => ({ error: mocks.error, warning: mocks.warning, success: mocks.success }),
@@ -190,6 +200,25 @@ describe('CashShift (migrado al design system)', () => {
         await userEvent.click(within(dlg).getByRole('button', { name: 'Validar arqueo' }));
         await waitFor(() => expect(mocks.previewClose).toHaveBeenCalledTimes(1));
         expect(mocks.previewClose.mock.calls[0][1]).toMatchObject({ endAmount: 2001.5 });
+    });
+
+    it('el tipo de cambio arranca en el ajuste y es editable antes de validar', async () => {
+        mocks.previewClose.mockResolvedValue({ data: { data: { difference: 0, tolerance: 50, expectedAmount: 5000 } } });
+        setup();
+        const dlg = await screen.findByRole('form', { name: 'Arqueo de caja' });
+        await userEvent.click(within(dlg).getByRole('button', { name: 'Dólares' }));
+        const rate = within(dlg).getByLabelText('1 USD equivale a (NIO)') as HTMLInputElement;
+        expect(rate.value).toBe('36.6243');
+        await userEvent.type(within(dlg).getByLabelText('Cantidad de billetes USD de 10'), '1');
+        await userEvent.click(within(dlg).getByRole('button', { name: 'Validar arqueo' }));
+        await waitFor(() => expect(mocks.previewClose).toHaveBeenCalledTimes(1));
+        expect(mocks.previewClose.mock.calls[0][1]).toMatchObject({ exchangeRate: 36.6243, endAmount: 366.24 });
+
+        await userEvent.clear(rate);
+        await userEvent.type(rate, '37');
+        await userEvent.click(within(dlg).getByRole('button', { name: 'Validar arqueo' }));
+        await waitFor(() => expect(mocks.previewClose).toHaveBeenCalledTimes(2));
+        expect(mocks.previewClose.mock.calls[1][1]).toMatchObject({ exchangeRate: 37, endAmount: 370 });
     });
 
     it('el botón Cerrar turno del encabezado funciona desde el tab Movimientos', async () => {

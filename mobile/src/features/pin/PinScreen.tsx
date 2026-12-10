@@ -14,13 +14,16 @@ const DIGITS = ['1', '2', '3', '4', '5', '6', '7', '8', '9'];
 
 interface Props {
     api: PinApi;
-    onLoggedIn: (session: Session) => void;
+    /** `tempPin` is the PIN just typed, only when the server asks to replace it (kept in memory, never stored). */
+    onLoggedIn: (session: Session, tempPin?: string) => void;
     /** The server rejected the device token itself: the device was revoked. */
     onRevoked: () => void;
     /** Queued offline work of every user on this tablet, by user id: shown under each avatar so its author logs in and reviews it. */
     /** Branch shown as the roster title; without it the title is the prompt itself. */
     branchName?: string;
     loadPending?: () => Promise<Record<number, { pending: number; failed: number }>>;
+    /** "Entrar como administrador": username/password login for company admins (the device stays paired). */
+    onAdmin?: () => void;
 }
 
 const pendingText = ({ pending, failed }: { pending: number; failed: number }): string | null => {
@@ -29,7 +32,7 @@ const pendingText = ({ pending, failed }: { pending: number; failed: number }): 
     return [waiting, broken].filter(Boolean).join(' · ') || null;
 };
 
-export function PinScreen({ api, onLoggedIn, onRevoked, loadPending, branchName: branchProp }: Props) {
+export function PinScreen({ api, onLoggedIn, onRevoked, loadPending, branchName: branchProp, onAdmin }: Props) {
     const [storedBranch, setStoredBranch] = useState<string | null>(null);
     const branchName = branchProp ?? storedBranch ?? undefined;
     const [pendingBy, setPendingBy] = useState<Record<number, { pending: number; failed: number }>>({});
@@ -114,7 +117,8 @@ export function PinScreen({ api, onLoggedIn, onRevoked, loadPending, branchName:
             const session = await api.login(selected.id, pin);
             setPin('');
             setFailures(0);
-            onLoggedIn(session);
+            if (session.pinMustChange) onLoggedIn(session, pin);
+            else onLoggedIn(session);
         } catch {
             // One generic message for every failure; never say which part was wrong.
             setError(true);
@@ -188,6 +192,11 @@ export function PinScreen({ api, onLoggedIn, onRevoked, loadPending, branchName:
                     <button type="button" className="btn btn-primary" disabled={!selected || busy || pin.length < MIN_DIGITS} onClick={() => void submit()}>
                         Entrar
                     </button>
+                    {onAdmin && (
+                        <button type="button" className="pin-admin" disabled={busy} onClick={onAdmin}>
+                            Entrar como administrador
+                        </button>
+                    )}
                 </section>
             </div>
         </div>

@@ -3,6 +3,9 @@ import { afterEach, describe, expect, it, jest } from '@jest/globals';
 import prisma from '../../utils/prisma';
 import { PedidosYaService } from '../../services/pedidosya.service';
 import { OrderService } from '../../services/order.service';
+import { AuditLogService } from '../../services/audit-log.service';
+import { KitchenPrintService } from '../../services/kitchen-print.service';
+import { WebSocketService } from '../../services/websocket.service';
 
 const originalTimeout = process.env.PEDIDOSYA_HTTP_TIMEOUT_MS;
 
@@ -96,6 +99,41 @@ describe('PedidosYa outbound operational contract', () => {
         }));
     });
 
+    function arrangeCancel() {
+        jest.spyOn(prisma.pedidosYaWebhookLog, 'create').mockResolvedValue({ id: 23 } as never);
+        jest.spyOn(prisma.pedidosYaWebhookLog, 'update').mockResolvedValue({} as never);
+        jest.spyOn(prisma.pedidosYaOrderSync, 'findFirst').mockResolvedValue({
+            id: 4, orderId: 9, externalId: 'PY-100'
+        } as never);
+        jest.spyOn(prisma.pedidosYaConfig, 'findMany').mockResolvedValue([{
+            id: 2, companyId: 1, branchId: null, active: true, defaultWarehouseId: 5
+        }] as never);
+        jest.spyOn(prisma.user, 'findFirst').mockResolvedValue({ id: 7 } as never);
+        jest.spyOn(prisma.pedidosYaOrderSync, 'update').mockResolvedValue({} as never);
+    }
+
+    it('announces KITCHEN_PRINT_JOB after a channel cancellation commits (possible CANCELACION)', async () => {
+        arrangeCancel();
+        const cancel = jest.spyOn(OrderService, 'cancel').mockResolvedValue({ id: 9, branchId: 3 } as never);
+        const event = jest.spyOn(WebSocketService, 'broadcastKitchenPrintJob').mockImplementation(() => undefined);
+
+        await expect(PedidosYaService.processWebhook(1, 'ORDER_CANCELLED', { id: 'PY-100' }))
+            .resolves.toEqual({ status: 'PROCESSED', logId: 23 });
+
+        expect(event).toHaveBeenCalledWith({ companyId: 1, branchId: 3, roles: ['COCINA', 'CHEF', 'ADMIN', 'SUPERADMIN'] });
+        expect(event.mock.invocationCallOrder[0]).toBeGreaterThan(cancel.mock.invocationCallOrder[0]);
+    });
+
+    it('an already-cancelled replay announces nothing', async () => {
+        arrangeCancel();
+        jest.spyOn(OrderService, 'cancel').mockRejectedValue(new Error('La orden ya está cancelada'));
+        const event = jest.spyOn(WebSocketService, 'broadcastKitchenPrintJob').mockImplementation(() => undefined);
+
+        await PedidosYaService.processWebhook(1, 'ORDER_CANCELLED', { id: 'PY-100' });
+
+        expect(event).not.toHaveBeenCalled();
+    });
+
     it('rejects an unmapped NEW_ORDER before opening the order transaction', async () => {
         jest.spyOn(prisma.pedidosYaWebhookLog, 'create').mockResolvedValue({ id: 22 } as never);
         const logUpdate = jest.spyOn(prisma.pedidosYaWebhookLog, 'update').mockResolvedValue({} as never);
@@ -121,5 +159,83 @@ describe('PedidosYa outbound operational contract', () => {
             where: { id: 22 },
             data: expect.objectContaining({ status: 'FAILED', errorMessage: expect.stringMatching(/sin mapeo/i) })
         }));
+    });
+});
+
+describe('PedidosYa auto-accepted NEW_ORDER kitchen print job', () => {
+    function arrange(autoAcceptOrders: boolean) {
+        jest.spyOn(prisma.pedidosYaWebhookLog, 'create').mockResolvedValue({ id: 30 } as never);
+        jest.spyOn(prisma.pedidosYaWebhookLog, 'update').mockResolvedValue({} as never);
+        jest.spyOn(prisma.pedidosYaOrderSync, 'findFirst').mockResolvedValue(null);
+        jest.spyOn(prisma.pedidosYaConfig, 'findMany').mockResolvedValue([{
+            id: 2, companyId: 1, branchId: 3, active: true, autoAcceptOrders
+        }] as never);
+        jest.spyOn(prisma.branch, 'findFirst').mockResolvedValue({ id: 3 } as never);
+        jest.spyOn(prisma.salesChannelConfig, 'findUnique').mockResolvedValue(null);
+        jest.spyOn(prisma.user, 'findFirst').mockResolvedValue({ id: 7 } as never);
+        jest.spyOn(AuditLogService, 'log').mockResolvedValue(undefined as never);
+        jest.spyOn(
+            PedidosYaService as unknown as { mapOrderItems: (...args: unknown[]) => Promise<unknown> },
+            'mapOrderItems'
+        ).mockResolvedValue({ mapped: [{ menuItemId: 5, quantity: 2, price: 10, notes: null }], unmapped: [] });
+        const tx = {
+            pedidosYaOrderSync: {
+                findUnique: jest.fn(async () => null),
+                create: jest.fn(async (_args: unknown) => ({ id: 1 }))
+            },
+            order: { create: jest.fn(async (_args: unknown) => ({ id: 41 })) },
+            kitchenBatch: { create: jest.fn(async (_args: unknown) => ({ id: 81 })) },
+            orderItem: { updateMany: jest.fn(async (_args: unknown) => ({ count: 1 })) },
+            kitchenPrintJob: { create: jest.fn(async (_args: unknown) => ({ id: 500 })) }
+        };
+        jest.spyOn(prisma, '$transaction')
+            .mockImplementation((async (callback: (db: typeof tx) => unknown) => callback(tx)) as never);
+        const createJob = jest.spyOn(KitchenPrintService, 'createComandaJob');
+        return { tx, createJob };
+    }
+
+    const payload = { id: 'PY-200', items: [{ id: 'ext-1', name: 'Pizza', quantity: 2, price: 10 }] };
+
+    it('creates the COMANDA job for the first batch inside the same transaction', async () => {
+        const { tx, createJob } = arrange(true);
+
+        await expect(PedidosYaService.processWebhook(1, 'NEW_ORDER', payload))
+            .resolves.toEqual({ status: 'PROCESSED', logId: 30 });
+
+        expect(createJob).toHaveBeenCalledTimes(1);
+        expect(createJob).toHaveBeenCalledWith(tx as never, { companyId: 1, branchId: 3, orderId: 41, kitchenBatchId: 81 });
+        expect(tx.kitchenPrintJob.create).toHaveBeenCalledWith({
+            data: expect.objectContaining({ kitchenBatchId: 81, kind: 'COMANDA', status: 'PENDING' })
+        });
+        expect(createJob.mock.invocationCallOrder[0]).toBeGreaterThan(tx.kitchenBatch.create.mock.invocationCallOrder[0]);
+    });
+
+    it('creates no job when the order waits for manual acceptance', async () => {
+        const { tx, createJob } = arrange(false);
+        const event = jest.spyOn(WebSocketService, 'broadcastKitchenPrintJob').mockImplementation(() => undefined);
+
+        await PedidosYaService.processWebhook(1, 'NEW_ORDER', payload);
+
+        expect(tx.kitchenBatch.create).not.toHaveBeenCalled();
+        expect(createJob).not.toHaveBeenCalled();
+        expect(event).not.toHaveBeenCalled();
+    });
+
+    it('announces KITCHEN_PRINT_JOB to the kitchen after the auto-accepted order commits', async () => {
+        const { tx } = arrange(true);
+        const event = jest.spyOn(WebSocketService, 'broadcastKitchenPrintJob').mockImplementation(() => undefined);
+
+        await PedidosYaService.processWebhook(1, 'NEW_ORDER', payload);
+
+        expect(event).toHaveBeenCalledWith({ companyId: 1, branchId: 3, roles: ['COCINA', 'CHEF', 'ADMIN', 'SUPERADMIN'] });
+        expect(event.mock.invocationCallOrder[0]).toBeGreaterThan(tx.pedidosYaOrderSync.create.mock.invocationCallOrder[0]);
+    });
+
+    it('a failing event never fails the processed webhook', async () => {
+        arrange(true);
+        jest.spyOn(WebSocketService, 'broadcastKitchenPrintJob').mockImplementation(() => { throw new Error('ws down'); });
+
+        await expect(PedidosYaService.processWebhook(1, 'NEW_ORDER', payload))
+            .resolves.toEqual({ status: 'PROCESSED', logId: 30 });
     });
 });

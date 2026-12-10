@@ -61,3 +61,30 @@ describe('kitchenApi', () => {
         expect(get).toHaveBeenLastCalledWith('/orders/kitchen/recent', { params: { limit: 10 } });
     });
 });
+
+describe('kitchenApi print jobs', () => {
+    it('maps pending/claim/confirm/reprint to the kitchen print routes', async () => {
+        const get = vi.fn(async () => ({ data: { success: true, data: [{ id: 1, createdAt: 'x' }] } }));
+        const post = vi
+            .fn()
+            .mockResolvedValueOnce({ data: { data: { claimed: false } } })
+            .mockResolvedValueOnce({ data: { data: { ok: true } } })
+            .mockResolvedValueOnce({ data: { data: { jobId: 9, payload: {}, token: null } } });
+        const api = createKitchenApi(httpWith(post, get));
+        await expect(api.pending(3)).resolves.toEqual([{ id: 1, createdAt: 'x' }]);
+        expect(get).toHaveBeenCalledWith('/orders/kitchen/print-jobs/pending', { params: { branchId: 3 } });
+        await expect(api.claim(5, 3)).resolves.toEqual({ claimed: false });
+        expect(post).toHaveBeenNthCalledWith(1, '/orders/kitchen/print-jobs/5/claim', { branchId: 3 });
+        await expect(api.confirm(5, 'tok')).resolves.toBe(true);
+        expect(post).toHaveBeenNthCalledWith(2, '/orders/kitchen/print-jobs/5/printed', { token: 'tok' });
+        await expect(api.reprintBatch(8, 3)).resolves.toMatchObject({ jobId: 9, token: null });
+        expect(post).toHaveBeenNthCalledWith(3, '/orders/kitchen/batches/8/reprint', { branchId: 3 });
+    });
+
+    it('release posts the claim token to the release route', async () => {
+        const post = vi.fn().mockResolvedValueOnce({ data: { data: { ok: true } } });
+        const api = createKitchenApi(httpWith(post, vi.fn()));
+        await expect(api.releaseClaim!(5, 'tok')).resolves.toBe(true);
+        expect(post).toHaveBeenCalledWith('/orders/kitchen/print-jobs/5/release', { token: 'tok' });
+    });
+});

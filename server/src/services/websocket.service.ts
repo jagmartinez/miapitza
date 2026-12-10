@@ -30,6 +30,23 @@ interface BroadcastCriteria {
     allowCrossTenant?: boolean;
 }
 
+/** Roles of the kitchen tablet session that runs the print cycle. */
+export const KITCHEN_PRINT_EVENT_ROLES = ['COCINA', 'CHEF', 'ADMIN', 'SUPERADMIN'];
+
+/**
+ * Tells the kitchen tablet, after commit, that a print job may exist. Best
+ * effort: the job is already persisted and the tablet also polls every 30 s,
+ * so a failed emit never fails the business operation.
+ */
+export function announceKitchenPrintJob(companyId: number, branchId: number | null | undefined): void {
+    if (!branchId) return;
+    try {
+        WebSocketService.broadcastKitchenPrintJob({ companyId, branchId, roles: [...KITCHEN_PRINT_EVENT_ROLES] });
+    } catch (error) {
+        console.error('[Kitchen print] KITCHEN_PRINT_JOB not emitted:', error);
+    }
+}
+
 export class WebSocketService {
     private static wss: WebSocketServer | null = null;
     private static clients: Map<string, WebSocketClient> = new Map();
@@ -498,6 +515,18 @@ export class WebSocketService {
                 ...notification,
                 timestamp: new Date()
             }
+        }, criteria);
+    }
+
+    /**
+     * A kitchen print job may have been created (COMANDA or notice): the
+     * kitchen tablet runs its print cycle and asks the API what is pending.
+     * Carries no job data; the API is the only source of truth.
+     */
+    static broadcastKitchenPrintJob(criteria: BroadcastCriteria): void {
+        this.broadcast({
+            type: 'KITCHEN_PRINT_JOB',
+            payload: { timestamp: new Date() }
         }, criteria);
     }
 

@@ -30,7 +30,8 @@ import { reconcileTableGroupForTable } from './table-group.service';
 import { tableOpenAccountWhere, tableOperationalOrderWhere } from './table-occupancy-policy';
 import { selectLatestKitchenBatch } from './kitchen-batch';
 import { KitchenError } from './kitchen-errors';
-import { isRetryableTransactionError, SETTLEMENT_TRANSACTION_OPTIONS, transactionWithP2034Retry } from '../utils/transaction-retry';
+import { KitchenPrintService } from './kitchen-print.service';
+import { isRetryableTransactionError, SETTLEMENT_TRANSACTION_OPTIONS, transactionWithLockRetry, transactionWithP2034Retry } from '../utils/transaction-retry';
 
 /** User-facing (Spanish) messages other flows compare against. */
 export const PROMOTION_NOT_ACTIVE_MESSAGE = 'El código de promoción no existe o no está activo';
@@ -109,18 +110,6 @@ export class SeatChangeError extends Error {
 }
 
 export class OrderService {
-    private static assertMenuItemSellable(menuItem: {
-        name: string;
-        type: string;
-        _count?: { recipes: number };
-    }): void {
-        if (menuItem.type === 'PREPARED' && Number(menuItem._count?.recipes ?? 0) === 0) {
-            throw new Error(
-                `El plato preparado "${menuItem.name}" no tiene receta de venta y está bloqueado hasta corregir su BOM`
-            );
-        }
-    }
-
     private static normalizeFiscalCustomer(data: FiscalCustomerInput) {
         const text = (value: unknown, max: number, field: string): string | null => {
             if (value === undefined || value === null) return null;
@@ -827,12 +816,18 @@ export class OrderService {
         }
         // Table -> Order lock order; replayed whole on deadlock/lock-wait.
         return await transactionWithP2034Retry(async (tx) => {
+            // Lock the table BEFORE any plain read: under REPEATABLE READ the first
+            // plain read fixes the snapshot, so reading first would let a payment
+            // that committed while we waited on this lock stay invisible (items
+            // merged into a PAID order, or a stale subtotal saved as the total).
+            if (data.tableId) {
+                await tx.$queryRaw`SELECT id FROM \`Table\` WHERE id = ${data.tableId} AND companyId = ${companyId} FOR UPDATE`;
+            }
             const branch = await tx.branch.findFirst({ where: { id: data.branchId, companyId, status: 'ACTIVE' }, select: { id: true } });
             if (!branch) throw new Error('Sucursal no encontrada o inactiva para esta empresa');
             // The order's table (if any) must belong to the same company AND the
             // same branch as the order, so branch-scoped reporting/billing stays consistent.
             if (data.tableId) {
-                await tx.$queryRaw`SELECT id FROM \`Table\` WHERE id = ${data.tableId} AND companyId = ${companyId} FOR UPDATE`;
                 const table = await tx.table.findFirst({
                     where: { id: data.tableId, companyId },
                     select: { id: true, branchId: true, status: true, activeTableGroupId: true }
@@ -893,7 +888,6 @@ export class OrderService {
                             if (!menuItem) {
                                 throw new Error('Elemento de menú no encontrado o inactivo');
                             }
-                            this.assertMenuItemSellable(menuItem);
 
                             // Validate + price the selected modifiers (same rule as addItem).
                             const modifiers = await this.resolveItemModifiers(tx, companyId, menuItem, item.modifierIds);
@@ -938,7 +932,10 @@ export class OrderService {
                                 total: newTotal,
                                 discount: repricedDiscount,
                                 tax: repricedTax,
-                                ...fiscalCustomer,
+                                // Merging only overwrites the fiscal fields this
+                                // request sent; omitted ones keep the stored data.
+                                ...Object.fromEntries(Object.entries(fiscalCustomer)
+                                    .filter(([key]) => data[key as keyof typeof fiscalCustomer] !== undefined)),
                                 ...(existingOrder.status === 'READY' && existingOrder.kitchenReleasedAt ? {
                                     status: 'OPEN' as const
                                 } : {})
@@ -1034,7 +1031,6 @@ export class OrderService {
                     if (!menuItem) {
                         throw new Error('Elemento de menú no encontrado o inactivo');
                     }
-                    this.assertMenuItemSellable(menuItem);
 
                     // Validate + price the selected modifiers (same rule as addItem).
                     const modifiers = await this.resolveItemModifiers(tx, companyId, menuItem, item.modifierIds);
@@ -1157,7 +1153,6 @@ export class OrderService {
             if (!menuItem) {
                 throw new Error('Elemento de menú no encontrado, inactivo o no disponible en la sucursal');
             }
-            this.assertMenuItemSellable(menuItem);
             const modifiers = await this.resolveItemModifiers(tx, companyId, menuItem, data.modifierIds);
 
             // Resolve the branch-effective price for the order's branch (falls
@@ -1218,14 +1213,19 @@ export class OrderService {
     }
 
     static async removeItem(itemId: number, companyId: number, branchId?: number, actorUserId?: number) {
-        return await prisma.$transaction(async (tx) => {
-            const target = await tx.orderItem.findFirst({
-                where: { id: itemId, order: { companyId, ...(branchId !== undefined ? { branchId } : {}) } },
-                select: { orderId: true }
-            });
-            if (!target) throw new Error('Línea de la orden no encontrada');
+        // Resolve the owning order OUTSIDE the transaction: under REPEATABLE READ
+        // the first plain read inside the tx fixes its snapshot, so reading the
+        // line before the Order lock would let a concurrent send-to-kitchen or
+        // payment stay invisible after the lock is granted.
+        const target = await prisma.orderItem.findFirst({
+            where: { id: itemId, order: { companyId, ...(branchId !== undefined ? { branchId } : {}) } },
+            select: { orderId: true }
+        });
+        if (!target) throw new Error('Línea de la orden no encontrada');
 
+        return await prisma.$transaction(async (tx) => {
             // Serialize item removal with payments, cancellation and pricing changes.
+            // First statement of the tx: every read below sees the latest commit.
             await tx.$queryRaw`SELECT id FROM \`Order\` WHERE id = ${target.orderId} AND companyId = ${companyId} FOR UPDATE`;
             const item = await tx.orderItem.findUnique({
                 where: { id: itemId },
@@ -1236,7 +1236,8 @@ export class OrderService {
                 }
             });
 
-            if (!item || item.order.companyId !== companyId) {
+            // A line moved to another account meanwhile is not covered by our lock.
+            if (!item || item.orderId !== target.orderId || item.order.companyId !== companyId) {
                 throw new Error('Línea de la orden no encontrada');
             }
             if (branchId !== undefined && item.order.branchId !== branchId) {
@@ -1402,13 +1403,16 @@ export class OrderService {
             throw new Error('Las notas no pueden superar 200 caracteres');
         }
 
-        return await prisma.$transaction(async (tx) => {
-            const target = await tx.orderItem.findFirst({
-                where: { id: itemId, order: { companyId, ...(branchId !== undefined ? { branchId } : {}) } },
-                select: { orderId: true }
-            });
-            if (!target) throw new Error('Línea de la orden no encontrada');
+        // Resolved outside the tx so the Order lock below is the tx's first
+        // statement (see removeItem): the sentAt/payment checks must not read a
+        // snapshot taken before a concurrent send-to-kitchen committed.
+        const target = await prisma.orderItem.findFirst({
+            where: { id: itemId, order: { companyId, ...(branchId !== undefined ? { branchId } : {}) } },
+            select: { orderId: true }
+        });
+        if (!target) throw new Error('Línea de la orden no encontrada');
 
+        return await prisma.$transaction(async (tx) => {
             // Serialize with payments, cancellation, pricing and kitchen sends.
             await tx.$queryRaw`SELECT id FROM \`Order\` WHERE id = ${target.orderId} AND companyId = ${companyId} FOR UPDATE`;
             const item = await tx.orderItem.findUnique({
@@ -1419,7 +1423,8 @@ export class OrderService {
                     }
                 }
             });
-            if (!item || item.order.companyId !== companyId) {
+            // A line moved to another account meanwhile is not covered by our lock.
+            if (!item || item.orderId !== target.orderId || item.order.companyId !== companyId) {
                 throw new Error('Línea de la orden no encontrada');
             }
             if (branchId !== undefined && item.order.branchId !== branchId) {
@@ -1458,7 +1463,6 @@ export class OrderService {
                 if (!menuItem) {
                     throw new Error('Elemento de menú no encontrado, inactivo o no disponible en la sucursal');
                 }
-                this.assertMenuItemSellable(menuItem);
             }
 
             const lineData: Prisma.OrderItemUpdateInput = {};
@@ -1693,6 +1697,10 @@ export class OrderService {
                 };
             }
 
+            // Table -> Order -> KitchenPrintJob: the order's COMANDA jobs are
+            // locked before any other lock this void takes (waste warehouses).
+            await KitchenPrintService.lockOrderJobs(tx, orderId);
+
             const order = await tx.order.findFirst({
                 where: { id: orderId, companyId },
                 include: { payments: { where: { status: 'ACTIVE' }, select: { id: true } } }
@@ -1768,6 +1776,34 @@ export class OrderService {
             const now = new Date();
             const unitPriceCents = Math.round(Number(item.price) * 100);
             const remainingQuantity = item.quantity - voidQuantity;
+            // Kitchen notice in the same transaction: a failure here rolls the
+            // void back, so a voided line is never left without its notice. It
+            // runs before consumeForOrder: the order's KitchenPrintJob rows are
+            // locked right after the Order (Table -> Order -> KitchenPrintJob)
+            // and before any warehouse lock the waste consumption takes.
+            if (item.kitchenBatchId) {
+                await KitchenPrintService.recordVoid(tx, {
+                    companyId,
+                    orderId,
+                    kitchenBatchId: item.kitchenBatchId,
+                    line: {
+                        name: item.menuItem.name,
+                        modifiers: item.modifiers.map((modifier) => modifier.name),
+                        notes: item.notes || null,
+                        voidedQuantity: voidQuantity,
+                        remainingQuantity,
+                        // Cuentas por silla: el aviso dice de qué silla es la línea, como la comanda.
+                        seat: item.seat ?? null,
+                        originTableNumber: null
+                    },
+                    actorName: await KitchenPrintService.actorName(tx, actorUserId),
+                    reason,
+                    // Read inside recordVoid only when a notice is actually written (a printer is in use).
+                    seatOriginTableId: item.seat != null && item.originTableId != null && item.originTableId !== order.tableId
+                        ? item.originTableId
+                        : null
+                });
+            }
             let voidLineId = item.id;
             if (remainingQuantity > 0) {
                 // Partial void: the voided units become their own row so the
@@ -2246,7 +2282,9 @@ export class OrderService {
     static async sendToKitchen(id: number, companyId: number) {
         const now = new Date();
 
-        const result = await prisma.$transaction(async (tx) => {
+        // The body writes only through tx and is idempotent (a replay after a
+        // deadlock finds the lines already sent or sends them once).
+        const result = await transactionWithLockRetry(async (tx) => {
             await tx.$queryRaw`SELECT id FROM \`Order\` WHERE id = ${id} AND companyId = ${companyId} FOR UPDATE`;
             // Re-check status INSIDE the transaction to prevent a TOCTOU race.
             const order = await tx.order.findFirst({
@@ -2301,6 +2339,12 @@ export class OrderService {
                     status: 'PENDING',
                     sentAt: now,
                 },
+            });
+            await KitchenPrintService.createComandaJob(tx, {
+                companyId,
+                branchId: order.branchId,
+                orderId: id,
+                kitchenBatchId: kitchenBatch.id,
             });
 
             // Every send owns an independent KDS lifecycle. Previous batches can
@@ -2929,7 +2973,7 @@ export class OrderService {
         ));
     }
 
-    /** Internal atomic cancellation used by fiscal credit notes. */
+    /** Cancellation inside the caller's transaction (also the fiscal invoice cancellation path). */
     static async cancelWithTransaction(
         tx: Prisma.TransactionClient,
         id: number,
@@ -2990,6 +3034,15 @@ export class OrderService {
             if (!fullyPaid && totalPaid > 0 && !options?.allowPaidReversal) {
                 throw new Error(`La orden tiene pagos existentes por ${totalPaid.toFixed(2)}. Reembolse o elimine los pagos antes de cancelar.`);
             }
+
+            // Kitchen print jobs (Table -> Order -> KitchenPrintJob), before the
+            // waste locks and before anything changes the order's batches.
+            await KitchenPrintService.recordCancel(tx, {
+                companyId,
+                orderId: id,
+                actorName: await KitchenPrintService.actorName(tx, cancelledById),
+                reason: cancelReason || null
+            });
 
             const reversalUserId = cancelledById ?? order.userId;
 
@@ -3589,10 +3642,27 @@ export class OrderService {
                 status: { in: ['PENDING', 'IN_PREPARATION', 'READY'] },
                 order: { status: { notIn: ['CANCELLED', 'DELIVERED'] } },
             },
-            include: kitchenBatchOrderInclude,
+            include: {
+                ...kitchenBatchOrderInclude,
+                // The batch COMANDA: the card shows "Sin imprimir" while printedAt is null.
+                kitchenPrintJobs: {
+                    where: { kind: 'COMANDA' },
+                    orderBy: { id: 'asc' },
+                    take: 1,
+                    select: { id: true, printedAt: true },
+                },
+            },
             orderBy: [{ sentAt: 'asc' }, { id: 'asc' }],
         });
-        return this.kitchenBatchPayloads(prisma, companyId, batches);
+        const payloads = await this.kitchenBatchPayloads(prisma, companyId, batches);
+        return payloads.map((payload, index) => {
+            const comanda = batches[index].kitchenPrintJobs?.[0] ?? null;
+            return {
+                ...payload,
+                printJobId: comanda?.id ?? null,
+                printedAt: comanda?.printedAt ? comanda.printedAt.toISOString() : null,
+            };
+        });
     }
 
     static async startKitchenPreparation(

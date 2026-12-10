@@ -17,6 +17,7 @@ datasource db {
 
 model Company {
   id                          Int           @id @default(autoincrement())
+  kitchenPrintJobs KitchenPrintJob[]
   name                        String
   ruc                         String?       @unique // Registro Único de Contribuyente (Nicaragua)
   logo                        String?
@@ -181,6 +182,7 @@ enum CostingMethod {
 
 model Branch {
   id                     Int          @id @default(autoincrement())
+  kitchenPrintJobs KitchenPrintJob[]
   companyId              Int
   name                   String
   code                   String
@@ -489,6 +491,8 @@ model User {
   twoFactorLastTimeStep  Int?
   /// bcrypt hash of the shared-tablet PIN. Never returned by any API.
   pinHash                String?         @db.VarChar(100)
+  /// Set when an admin assigns a temporary PIN; the user must replace it on first tablet sign-in.
+  pinMustChange          Boolean         @default(false)
   pinUpdatedAt           DateTime?
   roleId                 Int
   branchId               Int? // Primary branch
@@ -4166,6 +4170,7 @@ model ProductCostHistory {
 
 model Order {
   id                      Int                  @id @default(autoincrement())
+  kitchenPrintJobs KitchenPrintJob[]
   companyId               Int
   branchId                Int
   tableId                 Int?
@@ -4298,6 +4303,7 @@ enum KitchenBatchStatus {
 
 model KitchenBatch {
   id           Int                @id @default(autoincrement())
+  kitchenPrintJobs KitchenPrintJob[]
   companyId    Int
   branchId     Int
   orderId      Int
@@ -5818,4 +5824,41 @@ model DotNovedadesLector {
   company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
 
   @@index([companyId, leidoEn])
+}
+
+enum KitchenPrintJobKind {
+  COMANDA
+  ANULACION
+  CANCELACION
+  CAMBIO_MESA
+}
+
+enum KitchenPrintJobStatus {
+  PENDING
+  PRINTED
+  SKIPPED
+}
+
+model KitchenPrintJob {
+  id              Int                   @id @default(autoincrement())
+  companyId       Int
+  branchId        Int
+  orderId         Int
+  kitchenBatchId  Int?
+  kind            KitchenPrintJobKind
+  status          KitchenPrintJobStatus @default(PENDING)
+  payload         Json?
+  ticketSnapshot  Json?
+  printClaimToken String?               @db.VarChar(64)
+  printClaimedAt  DateTime?
+  printedAt       DateTime?
+  createdAt       DateTime              @default(now())
+
+  company      Company       @relation(fields: [companyId], references: [id])
+  branch       Branch        @relation(fields: [branchId], references: [id])
+  order        Order         @relation(fields: [orderId], references: [id])
+  kitchenBatch KitchenBatch? @relation(fields: [kitchenBatchId], references: [id])
+
+  @@index([branchId, status, createdAt])
+  @@index([orderId, kind])
 }

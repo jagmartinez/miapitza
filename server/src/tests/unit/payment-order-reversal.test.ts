@@ -163,6 +163,7 @@ describe('OrderService.cancel paid-like states', () => {
     function makeTx() {
         return {
             $queryRaw: jest.fn(async () => []),
+            user: { findUnique: jest.fn(async () => ({ name: 'Caja' })) },
             order: {
                 findFirst: jest.fn(async () => ({
                     id: 7,

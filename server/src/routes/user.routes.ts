@@ -17,6 +17,15 @@ router.get('/:id', validate(s.idParam), UserController.getById);
 router.put('/profile', UserController.updateMe);
 router.post('/', requireRole(...ADMINS), validate(s.createUser), UserController.create);
 router.put('/:id', requireRole(...ADMINS), validate(s.updateUser), UserController.update);
+// Temporary tablet PIN; the person replaces it on first sign-in on a tablet.
+router.put('/:id/pin',
+    requireRole(...ADMINS),
+    validate({
+        params: { id: { type: 'number', required: true, min: 1 } },
+        body: { pin: { type: 'string', required: true, max: 6 } },
+    }),
+    UserController.setTemporaryPin
+);
 router.delete('/:id', requireRole(...ADMINS), validate(s.idParam), UserController.delete);
 
 export default router;

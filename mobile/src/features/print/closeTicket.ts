@@ -1,33 +1,10 @@
 import type { ShiftReport } from '../../data/cashTypes';
 import { reportView } from '../cash/reportModel';
 
-/** 80 mm thermal paper, monospaced font: 48 columns. */
-export const TICKET_WIDTH = 48;
+import { TICKET_WIDTH, ticketText } from '@web/printing/escpos';
 
-/**
- * Character policy. The printer prints a Latin code page (CP850/858), so the ticket keeps printable ASCII plus the
- * Spanish letters ñ Ñ á é í ó ú Á É Í Ó Ú and the middle dot of the footer (all in CP850). Everything else is
- * transliterated: typographic quotes and dashes to their ASCII form, other accented letters to the base letter
- * (ü -> u, ç -> c), control characters (tab, newline) to a space; anything left (emoji, symbols) becomes "?".
- * It works by code point, so one emoji is one column. `String.length` of the result is the printed width.
- */
-const KEEP = new Set([...'ñÑáéíóúÁÉÍÓÚ·']);
-const MAP: Record<string, string> = { '“': '"', '”': '"', '„': '"', '‘': "'", '’': "'", '–': '-', '—': '-', '−': '-', '…': '.', '×': 'x', '€': 'E' };
-
-export function ticketText(input: string): string {
-    let out = '';
-    // Composed form first, so a decomposed "e + accent" survives as one allowed letter.
-    for (const ch of String(input ?? '').normalize('NFC')) {
-        if (KEEP.has(ch) || (ch >= ' ' && ch <= '~')) out += ch;
-        else if (MAP[ch]) out += MAP[ch];
-        else if (/\s/.test(ch) || ch < ' ' || ch === '\u007f') out += ' ';
-        else {
-            const base = ch.normalize('NFD').replace(/[̀-ͯ]/g, '');
-            out += base.length === 1 && base >= ' ' && base <= '~' ? base : '?';
-        }
-    }
-    return out;
-}
+// Kept here so existing importers of closeTicket don't break.
+export { TICKET_WIDTH, ticketText };
 
 /** Group thousands and always show two decimals; no locale involved, so the ticket is identical on every device. */
 const num = (value: number) => {

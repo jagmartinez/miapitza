@@ -27,6 +27,14 @@ declare global {
 
 // Express routes are case-insensitive and tolerate trailing slashes: match likewise.
 const PIN_SETUP_PATH = /^\/+api\/+auth\/+me\/+pin\/*$/i;
+const AUTH_ME_PATH = /^\/+api\/+auth\/+me\/*$/i;
+const AUTH_LOGOUT_PATH = /^\/+api\/+auth\/+logout\/*$/i;
+
+/** What a tablet session holding a temporary PIN may reach: inspect, logout, replace the PIN. */
+function allowedWhilePinMustChange(method: string, path: string): boolean {
+    if (AUTH_ME_PATH.test(path) || AUTH_LOGOUT_PATH.test(path)) return true;
+    return method.toUpperCase() === 'PUT' && PIN_SETUP_PATH.test(path);
+}
 
 export const auth = async (
     req: Request,
@@ -93,6 +101,7 @@ export const auth = async (
                 employee: { select: { id: true } },
                 mustChangePassword: true,
                 passwordChangedAt: true,
+                pinMustChange: true,
                 company: {
                     select: {
                         active: true,
@@ -181,21 +190,39 @@ export const auth = async (
                     >= expiryDays * 24 * 60 * 60 * 1000;
             }
         }
+        const requestPath = req.originalUrl.split('?')[0];
+        const isPinSetupPath = PIN_SETUP_PATH.test(requestPath);
+        const pinMustChange = user.pinMustChange === true;
+        // null = the session lookup failed; each gate below fails closed on it.
+        let deviceSession: boolean | null = false;
+        if (pinMustChange || (passwordChangeRequired && !isPinSetupPath)) {
+            deviceSession = await SessionService.deviceOf(token).then(
+                (device) => SessionService.isDeviceTag(device),
+                () => null,
+            );
+        }
         // Sessions opened from a registered tablet authenticate with device token
         // (+ PIN), not the password, so the password gate does not apply to them.
-        // Setting a PIN stays gated even there.
-        if (passwordChangeRequired && !PIN_SETUP_PATH.test(req.originalUrl.split('?')[0])) {
-            // Fail closed: if the lookup throws or finds nothing, the gate stays.
-            const sessionDevice = await SessionService.deviceOf(token).catch(() => null);
-            if (SessionService.isDeviceTag(sessionDevice)) {
-                passwordChangeRequired = false;
-            }
+        // Setting a PIN stays gated even there, except replacing a temporary PIN:
+        // that proves the temporary PIN, never the password.
+        if (passwordChangeRequired && deviceSession === true && (!isPinSetupPath || pinMustChange)) {
+            passwordChangeRequired = false;
         }
         if (passwordChangeRequired && !passwordChangeAllowedPaths.has(req.originalUrl.split('?')[0])) {
             return res.status(403).json({
                 success: false,
                 code: 'PASSWORD_CHANGE_REQUIRED',
                 message: 'Debe cambiar su contraseña antes de continuar'
+            });
+        }
+
+        // A temporary PIN assigned by an admin: the tablet session it opened may only
+        // replace it (or inspect/logout). Password sessions are not gated by this flag.
+        if (pinMustChange && deviceSession !== false && !allowedWhilePinMustChange(req.method, requestPath)) {
+            return res.status(403).json({
+                success: false,
+                code: 'PIN_CHANGE_REQUIRED',
+                message: 'Debe crear su PIN antes de continuar'
             });
         }
 

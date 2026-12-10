@@ -105,7 +105,8 @@ router.post('/:shiftId/preview-close', validate(s.closeShift), async (req: Reque
         const { endAmount, notes, bills, coins, usdBills, exchangeRate } = req.body;
 
         const result = await CashArqueoService.previewClose(shiftId, companyId, {
-            endAmount,
+            // Same cent rounding as closeShift, so preview and close classify alike.
+            endAmount: typeof endAmount === 'number' ? Math.round(endAmount * 100) / 100 : endAmount,
             notes,
             bills,
             coins,

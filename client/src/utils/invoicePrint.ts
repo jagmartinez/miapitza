@@ -172,7 +172,7 @@ const TICKET_STYLES = `
 `;
 
 /** "Comensal 2 de 3 — Ana" (splitIndex 1-based); null si no es factura de comensal. */
-function splitHeading(invoice: PrintableInvoiceSnapshot): string | null {
+export function splitHeading(invoice: PrintableInvoiceSnapshot): string | null {
     if (isAbsent(invoice.splitCount)) return null;
     const count = Number(invoice.splitCount);
     const index = Number(invoice.splitIndex);
@@ -186,7 +186,7 @@ function splitHeading(invoice: PrintableInvoiceSnapshot): string | null {
 }
 
 /** Líneas impresas: en SUMMARY una sola línea por el subtotal bruto; `items` conserva siempre el detalle real. */
-function visibleLines(invoice: PrintableInvoiceSnapshot): PrintableInvoiceSnapshot['items'] {
+export function visibleLines(invoice: PrintableInvoiceSnapshot): PrintableInvoiceSnapshot['items'] {
     if (invoice.displayMode !== 'SUMMARY') return invoice.items;
     const label = invoice.summaryLabel?.trim() || DEFAULT_SUMMARY_LABEL;
     return [{ name: label, quantity: 1, price: invoice.grossSubtotal, subtotal: invoice.grossSubtotal }];

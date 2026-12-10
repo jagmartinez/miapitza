@@ -49,7 +49,15 @@ export interface QueuedLine {
     seat: number | null;
     status: SyncItem['status'];
     lastError: string | null;
+    /** Its note can still change: waiting and never sent (an attempt may have reached the server with the old payload). */
+    noteEditable?: boolean;
 }
+
+/** A queued line whose payload may still change: pending and never attempted (not even by a run killed mid-request). */
+const noteEditable = (r: SyncItem) => r.operationType === 'ADD_ORDER_ITEM' && r.status === 'pending' && !r.attempted && !r.retryCount && !r.networkFailures;
+
+/** Item notes are one line: line breaks, tabs and repeated spaces become one space; trimmed, max 200. */
+export const cleanNote = (note: string) => note.replace(/\s+/g, ' ').trim().slice(0, 200);
 
 export interface QueueSnapshot {
     pending: number;
@@ -255,7 +263,11 @@ export function createOfflineQueue(deps: QueueDeps) {
 
             if (item.nextAttemptAt && item.nextAttemptAt > now()) continue;
 
-            await db.syncQueue.update(item.id!, { status: 'processing', lastError: null });
+            // 'attempted' is never cleared (kill recovery and Reintentar keep it): from here the payload may be on the server.
+            await db.syncQueue.update(item.id!, { status: 'processing', attempted: true, lastError: null });
+            // Payload as it is now: a line note may have changed (setQueuedNote) after the item was read above; once it
+            // is 'processing' it can no longer change.
+            const payload = (await db.syncQueue.get(item.id!))?.data ?? item.data;
             // Last check before sending, and the request is bound to THIS owner's token: a switch that
             // happened during the update above must not send this item under another user's session.
             const session = await sessions.load();
@@ -268,7 +280,7 @@ export function createOfflineQueue(deps: QueueDeps) {
                 res = await http.request({
                     url: item.url,
                     method: item.method,
-                    data: item.data,
+                    data: payload,
                     headers: {
                         Authorization: `Bearer ${session.token}`,
                         'X-Idempotency-Key': item.idempotencyKey || newIdempotencyKey(),
@@ -292,6 +304,15 @@ export function createOfflineQueue(deps: QueueDeps) {
                             appEvents.emit('session-expired');
                         }
                     }
+                    return ownerKey;
+                }
+                if (status === 403 && err?.response?.data?.code === 'PIN_CHANGE_REQUIRED') {
+                    // The session must replace a temporary PIN first. Not the item's fault: keep it
+                    // untouched (no retry burned) and pause the run. The explicit token bypasses the
+                    // http layer's event, so raise it here for the current session.
+                    await db.syncQueue.update(item.id!, { status: 'pending' });
+                    const cur = await sessions.load();
+                    if (cur?.token === session.token) appEvents.emit('pin-change-required');
                     return ownerKey;
                 }
                 const lastError = err?.response?.data?.message || err?.message || 'Unknown sync error';
@@ -538,8 +559,32 @@ export function createOfflineQueue(deps: QueueDeps) {
                         seat: typeof d.seat === 'number' ? d.seat : null,
                         status: r.status,
                         lastError: r.lastError ?? null,
+                        noteEditable: noteEditable(r),
                     };
                 });
+        },
+
+        /**
+         * Changes the note of a queued product line that was never sent. Atomic with the replay (same table, rw
+         * transaction): a row the replay already took, or tried, is left alone and false is returned.
+         */
+        async setQueuedNote(id: number, notes: string): Promise<boolean> {
+            const owner = await currentOwner();
+            if (!owner) return false;
+            const changed = await guarded('queue', 'note', () =>
+                db.transaction('rw', db.syncQueue, async () => {
+                    const row = await db.syncQueue.get(id);
+                    if (!row || row.ownerKey !== owner || !noteEditable(row)) return false;
+                    const data = { ...((row.data ?? {}) as Record<string, unknown>) };
+                    const note = cleanNote(notes);
+                    if (note) data.notes = note;
+                    else delete data.notes;
+                    await db.syncQueue.update(id, { data });
+                    return true;
+                }),
+            );
+            if (changed) for (const fn of [...listeners]) fn();
+            return changed;
         },
 
         async listFailed(): Promise<SyncItem[]> {

@@ -4,9 +4,13 @@ import { isAmbiguousMutationFailure } from '@web/utils/idempotency';
 import { can } from '../../../core/permissions';
 import type { LoginUser } from '../../../core/session';
 import { plural } from '../../../core/text';
-import { IconArrowRight, IconFileInvoice, IconLink } from '../../../ui/Icon';
+import { IconArrowRight, IconFileInvoice, IconHistory, IconLink, IconPrinter } from '../../../ui/Icon';
 import { money } from '../order/orderModel';
 import { Sheet } from './Sheet';
+import { BillConfirm } from './BillConfirm';
+import { printFailureMessage } from '../../print/billPrint';
+// The confirm dialogs below are styled by sheets.css (the cash screens' stylesheet is lazy and may be absent).
+import './sheets.css';
 import { elapsedMinutes, formatElapsed, type ActiveOrder, type PlanTable } from './tableState';
 
 export type SheetAction = 'view' | 'pay' | 'invoice' | 'transfer' | 'group';
@@ -34,9 +38,18 @@ export interface TableActionsSheetProps {
     onAction: (action: SheetAction) => void;
     /** Downloads and shares the invoice PDF of the order. Rejects when the download or the share fails. */
     onInvoicePdf?: (order: ActiveOrder) => Promise<void>;
+    /** Prints the cuenta (pre-invoice) on the Bluetooth printer. Only given when this tablet has a printer. */
+    onPrintBill?: (order: ActiveOrder) => Promise<void>;
+    /** Prints the fiscal invoice on the Bluetooth printer. When given, "Factura" prints and the PDF moves to "Compartir PDF". */
+    onPrintInvoice?: (order: ActiveOrder) => Promise<void>;
+    /** Reopens a pre-invoiced order. Rejects with the server's reason when it refuses. */
+    onReversePreinvoice?: (order: ActiveOrder, reason: string) => Promise<void>;
 }
 
-export function TableActionsSheet({ table, areaName, order, user, online, now, loadDetail, onClose, onAction, onInvoicePdf }: TableActionsSheetProps) {
+const MIN_REASON = 3;
+const MAX_REASON = 500;
+
+export function TableActionsSheet({ table, areaName, order, user, online, now, loadDetail, onClose, onAction, onInvoicePdf, onPrintBill, onPrintInvoice, onReversePreinvoice }: TableActionsSheetProps) {
     const [paid, setPaid] = useState<number | null>(null);
     const [invoiceBusy, setInvoiceBusy] = useState(false);
     const [invoiceError, setInvoiceError] = useState<string | null>(null);
@@ -71,6 +84,51 @@ export function TableActionsSheet({ table, areaName, order, user, online, now, l
     const canGroup = can(user, 'tables.group.manage');
     // The PDF route needs invoices.view (server invoice.routes); the tile is for whoever issues invoices, and only once the order has one.
     const canInvoice = !!onInvoicePdf && can(user, 'invoices.issue') && can(user, 'invoices.view') && !!order.invoiceNumber && !order.pendingSync;
+
+    const canBill = !!onPrintBill && can(user, 'invoices.issue') && !order.invoiceNumber && !order.pendingSync;
+
+    const canReverse = !!onReversePreinvoice && can(user, 'invoices.issue') && !!order.preInvoicedAt && !order.invoiceNumber && !order.pendingSync;
+    const [reverseOpen, setReverseOpen] = useState(false);
+    const [reason, setReason] = useState('');
+    const [reverseBusy, setReverseBusy] = useState(false);
+    const [reverseError, setReverseError] = useState<string | null>(null);
+    const reverseRef = useRef(false);
+    const reverseBill = async () => {
+        if (!onReversePreinvoice || reverseRef.current || reason.trim().length < MIN_REASON) return; // a double tap sends once
+        reverseRef.current = true;
+        setReverseBusy(true);
+        setReverseError(null);
+        try {
+            await onReversePreinvoice(order, reason.trim());
+            setReverseOpen(false);
+            onClose();
+        } catch (cause) {
+            setReverseError(getApiErrorMessage(cause, 'No se pudo anular la prefactura.'));
+        } finally {
+            reverseRef.current = false;
+            setReverseBusy(false);
+        }
+    };
+
+    const [printBusy, setPrintBusy] = useState(false);
+    const [printError, setPrintError] = useState<string | null>(null);
+    const printRef = useRef(false);
+    const [confirmBill, setConfirmBill] = useState(false);
+    /** One print at a time; a printer failure says why in Spanish and the tile is the retry. */
+    const printWith = async (action: ((order: ActiveOrder) => Promise<void>) | undefined, what: string) => {
+        if (!action || printRef.current) return;
+        printRef.current = true;
+        setPrintBusy(true);
+        setPrintError(null);
+        try {
+            await action(order);
+        } catch (cause) {
+            setPrintError(printFailureMessage(cause, what));
+        } finally {
+            printRef.current = false;
+            setPrintBusy(false);
+        }
+    };
 
     const openInvoice = async () => {
         if (!onInvoicePdf || invoiceRef.current) return; // a double tap shares once
@@ -122,7 +180,7 @@ export function TableActionsSheet({ table, areaName, order, user, online, now, l
                     )}
                 </div>
             )}
-            {(canTransfer || canGroup || canInvoice) && (
+            {(canTransfer || canGroup || canInvoice || canBill || canReverse) && (
                 <div className="actions-grid">
                     {canTransfer && (
                         <button type="button" className="btn-ghost action-tile" disabled={!online} onClick={() => onAction('transfer')}>
@@ -138,14 +196,82 @@ export function TableActionsSheet({ table, areaName, order, user, online, now, l
                             {!online && <small className="muted">requiere conexión</small>}
                         </button>
                     )}
-                    {canInvoice && (
-                        <button type="button" className="btn-ghost action-tile" disabled={!online || invoiceBusy} onClick={() => void openInvoice()}>
+                    {canBill && (
+                        <button type="button" className="btn-ghost action-tile" disabled={!online || printBusy} onClick={() => (order.preInvoicedAt ? void printWith(onPrintBill, 'la cuenta') : setConfirmBill(true))}>
+                            <IconPrinter size={20} stroke={1.5} aria-hidden />
+                            <span>{printBusy ? 'Imprimiendo…' : 'Imprimir cuenta'}</span>
+                            {!online && <small className="muted">requiere conexión</small>}
+                        </button>
+                    )}
+                    {canReverse && (
+                        <button
+                            type="button"
+                            className="btn-ghost action-tile"
+                            disabled={!online}
+                            onClick={() => {
+                                setReason('');
+                                setReverseError(null);
+                                setReverseOpen(true);
+                            }}
+                        >
+                            <IconHistory size={20} stroke={1.5} aria-hidden />
+                            <span>Anular prefactura</span>
+                            {!online && <small className="muted">requiere conexión</small>}
+                        </button>
+                    )}
+                    {canInvoice && onPrintInvoice && (
+                        <button type="button" className="btn-ghost action-tile" disabled={!online || printBusy || invoiceBusy} onClick={() => void printWith(onPrintInvoice, 'la factura')}>
                             <IconFileInvoice size={20} stroke={1.5} aria-hidden />
-                            <span>{invoiceBusy ? 'Abriendo…' : 'Factura'}</span>
+                            <span>{printBusy ? 'Imprimiendo…' : 'Factura'}</span>
+                            {!online && <small className="muted">requiere conexión</small>}
+                        </button>
+                    )}
+                    {canInvoice && (
+                        <button type="button" className="btn-ghost action-tile" disabled={!online || invoiceBusy || printBusy} onClick={() => void openInvoice()}>
+                            <IconFileInvoice size={20} stroke={1.5} aria-hidden />
+                            <span>{invoiceBusy ? 'Abriendo…' : onPrintInvoice ? 'Compartir PDF' : 'Factura'}</span>
                             {!online && <small className="muted">requiere conexión</small>}
                         </button>
                     )}
                 </div>
+            )}
+            {confirmBill && (
+                <BillConfirm
+                    onCancel={() => setConfirmBill(false)}
+                    onConfirm={() => {
+                        setConfirmBill(false);
+                        void printWith(onPrintBill, 'la cuenta');
+                    }}
+                />
+            )}
+            {reverseOpen && (
+                <div className="sheet-backdrop" onClick={(e) => e.stopPropagation()}>
+                    <div className="sheet sheet-confirm" role="alertdialog" aria-modal="true" aria-label="Anular prefactura">
+                        <h2 className="sheet-title">Anular prefactura</h2>
+                        <label className="field">
+                            <span>Motivo</span>
+                            <input type="text" value={reason} maxLength={MAX_REASON} autoFocus disabled={reverseBusy} onChange={(e) => setReason(e.target.value)} />
+                        </label>
+                        {reverseError && (
+                            <p className="error" role="alert">
+                                {reverseError}
+                            </p>
+                        )}
+                        <div className="sheet-confirm-actions">
+                            <button type="button" className="btn" disabled={reverseBusy} onClick={() => setReverseOpen(false)}>
+                                Cancelar
+                            </button>
+                            <button type="button" className="btn btn-primary" disabled={reverseBusy || reason.trim().length < MIN_REASON} onClick={() => void reverseBill()}>
+                                Anular
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+            {printError && (
+                <p className="error" role="alert">
+                    {printError}
+                </p>
             )}
             {invoiceError && (
                 <p className="error" role="alert">

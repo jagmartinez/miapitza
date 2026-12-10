@@ -135,7 +135,7 @@ export default function InvoiceDetailsModal({ target, onClose, onSaved }: Props)
     };
 
     const subtitle = target?.kind === 'SPLIT' && target.payerName
-        ? `Comensal ${target.payerName}. Los montos y el número no cambian.`
+        ? `${/^comensal\b/i.test(target.payerName) ? '' : 'Comensal '}${target.payerName}. Los montos y el número no cambian.`
         : 'Los montos y el número no cambian.';
 
     return (

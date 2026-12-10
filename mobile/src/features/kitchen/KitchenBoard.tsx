@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { IconHistory, IconVolume, IconVolumeOff } from '../../ui/Icon';
+import { IconHistory, IconPrinter, IconVolume, IconVolumeOff } from '../../ui/Icon';
 import { newIdempotencyKey } from '@web/utils/idempotency';
 import { kitchenAuthStatus } from '../../core/kitchenAuth';
 import { KitchenActionError, type KitchenApi } from './kitchenApi';
@@ -9,6 +9,7 @@ import { playKitchenChime } from './kitchenSound';
 import { batchKey, type KitchenBatch } from './kitchenTypes';
 import { ReadyToasts, type ActionFailure } from './ReadyToasts';
 import { mergeRecent, RecentSheet } from './RecentSheet';
+import type { KitchenPrinter } from './useKitchenPrinter';
 import { useKitchenQueue, type KitchenRealtime } from './useKitchenQueue';
 import { useKioskExit } from './useKioskExit';
 import { useReadyCommit } from './useReadyCommit';
@@ -61,8 +62,12 @@ const clock = (ms: number) => new Date(ms).toLocaleTimeString('es', { hour: '2-d
 
 interface Props {
     api: KitchenApi;
+    /** Automatic printing state; absent or status 'off' = this tablet does not print. */
+    printer?: KitchenPrinter;
     realtime: KitchenRealtime;
     canManage: boolean;
+    /** Opens the Impresora screen; absent = no button. */
+    onOpenPrinter?: () => void;
     /** Device branch shown after "Cocina"; absent with an older server. */
     branchName?: string | null;
     connection: KitchenConnection;
@@ -73,7 +78,7 @@ interface Props {
     sessionKey?: string | null;
 }
 
-export function KitchenBoard({ api, realtime, canManage, branchName, connection, undoMs, sessionReady = true, sessionKey = null }: Props) {
+export function KitchenBoard({ api, printer, realtime, canManage, onOpenPrinter, branchName, connection, undoMs, sessionReady = true, sessionKey = null }: Props) {
     const kiosk = useKioskExit();
     const queue = useKitchenQueue(api, realtime, { enabled: sessionReady });
     const commit = useReadyCommit(api, undoMs === undefined ? { sessionKey } : { undoMs, sessionKey });
@@ -84,6 +89,8 @@ export function KitchenBoard({ api, realtime, canManage, branchName, connection,
     const [startFailures, setStartFailures] = useState<ActionFailure[]>([]);
     const [serverRecent, setServerRecent] = useState<KitchenBatch[]>([]);
     const [showRecent, setShowRecent] = useState(false);
+    const [reprintError, setReprintError] = useState<string | undefined>();
+    const [reprinting, setReprinting] = useState<ReadonlySet<string>>(new Set());
     const soundRef = useRef(sound);
     soundRef.current = sound;
 
@@ -107,6 +114,35 @@ export function KitchenBoard({ api, realtime, canManage, branchName, connection,
     useEffect(() => {
         if (sessionReady) refreshRecent();
     }, [refreshRecent, committedCount, sessionReady]);
+
+    // A ticket printed automatically: refresh the queue so "Sin imprimir" disappears.
+    const printedCount = printer?.printedCount ?? 0;
+    const reloadQueue = queue.reload;
+    useEffect(() => {
+        if (printedCount > 0) void reloadQueue();
+    }, [printedCount, reloadQueue]);
+    const printing = printer !== undefined && printer.status !== 'off';
+    const reprintingRef = useRef(new Set<string>());
+    const reprint = printer?.reprint;
+    const reprintBatch = useCallback(
+        async (b: KitchenBatch) => {
+            const key = batchKey(b);
+            if (reprintingRef.current.has(key)) return; // double tap: one copy only
+            reprintingRef.current.add(key);
+            setReprinting(new Set(reprintingRef.current));
+            setReprintError(undefined);
+            try {
+                await reprint?.(b.kitchenBatchId);
+                await reloadQueue();
+            } catch (cause) {
+                setReprintError(cause instanceof Error && cause.message ? cause.message : 'No se pudo reimprimir');
+            } finally {
+                reprintingRef.current.delete(key);
+                setReprinting(new Set(reprintingRef.current));
+            }
+        },
+        [reprint, reloadQueue],
+    );
 
     const toggleSound = () => {
         const next = !sound;
@@ -187,6 +223,17 @@ export function KitchenBoard({ api, realtime, canManage, branchName, connection,
                 <button type="button" className="kitchen-link" aria-pressed={sound} aria-label={sound ? 'Sonido: sí' : 'Sonido: no'} onClick={toggleSound}>
                     {sound ? <IconVolume size={20} stroke={1.5} aria-hidden /> : <IconVolumeOff size={20} stroke={1.5} aria-hidden />}
                 </button>
+                {printing && (
+                    <span className={`kitchen-conn ${printer.status === 'ok' ? 'is-online' : 'is-offline'}`} role="status">
+                        <i aria-hidden="true" />
+                        {printer.status === 'ok' ? 'Impresora lista' : `Impresora: ${printer.lastError ?? 'error'}`}
+                    </span>
+                )}
+                {onOpenPrinter && (
+                    <button type="button" className="kitchen-link" aria-label="Impresora" onClick={onOpenPrinter}>
+                        <IconPrinter size={20} stroke={1.5} aria-hidden />
+                    </button>
+                )}
                 <button type="button" className="kitchen-link" onClick={() => {
                         refreshRecent();
                         setShowRecent(true);
@@ -201,6 +248,15 @@ export function KitchenBoard({ api, realtime, canManage, branchName, connection,
                     <span>{`No se pudo cargar la cola: ${queue.error ?? ''}`}</span>
                     <button type="button" className="kitchen-btn" onClick={() => void queue.reload()}>
                         Reintentar
+                    </button>
+                </div>
+            )}
+
+            {reprintError && (
+                <div className="kitchen-error" role="alert">
+                    <span>{`No se pudo reimprimir: ${reprintError}`}</span>
+                    <button type="button" className="kitchen-btn" onClick={() => setReprintError(undefined)}>
+                        Cerrar
                     </button>
                 </div>
             )}
@@ -220,6 +276,8 @@ export function KitchenBoard({ api, realtime, canManage, branchName, connection,
                             starting={starting.has(batchKey(b))}
                             onStart={() => void start(b)}
                             onReady={() => commit.markReady(b)}
+                            reprinting={reprinting.has(batchKey(b))}
+                            onReprint={printer && printer.status !== 'off' ? () => void reprintBatch(b) : undefined}
                         />
                     ))}
                 </div>

@@ -6,6 +6,7 @@ import printerSource from './TicketPrintModal.tsx?raw';
 import tablesSource from '../pages/Tables.tsx?raw';
 import kitchenSource from '../pages/Kitchen.tsx?raw';
 import cashShiftSource from '../pages/CashShift.tsx?raw';
+import paymentModalSource from './PaymentModal.tsx?raw';
 
 describe('Browser hardware fail-closed contracts', () => {
   it('releases camera tracks and never fabricates a capture after denial/failure', () => {
@@ -34,12 +35,41 @@ describe('Browser hardware fail-closed contracts', () => {
   });
 
   it('never fails silently when a secondary print popup is blocked', () => {
-    expect(tablesSource).toContain("const invoiceWindow = window.open('', '_blank')");
-    expect(tablesSource).toContain('if (!invoiceWindow)');
+    expect(tablesSource).toContain("window.open('', '_blank')");
+    expect(tablesSource).toContain('if (!useBluetooth && !invoiceWindow)');
     expect(tablesSource).toMatch(/showError\('No se pudo abrir la factura/);
     for (const source of [kitchenSource, cashShiftSource]) {
       expect(source).toContain("if (!printWindow)");
       expect(source).toMatch(/showError\('No se pudo abrir/);
     }
+  });
+
+  it('salón: con impresora SALÓN imprime ESC/POS y sin ella conserva la ventana HTML', () => {
+    for (const source of [tablesSource, paymentModalSource, cashShiftSource]) {
+      expect(source).toContain('salonPrinterReady()');
+      expect(source).toContain('printWithFallback');
+      expect(source).not.toContain('requestPort');
+      expect(source).not.toContain('.pair(');
+    }
+    // Sin impresora, el flujo anterior sigue intacto (ventana reservada en el gesto, mismo mensaje de error).
+    expect(tablesSource).toContain("const invoiceWindow = useBluetooth ? null : window.open('', '_blank')");
+    expect(tablesSource).toContain('if (!useBluetooth && !invoiceWindow)');
+    expect(tablesSource).toContain("invoiceTicket(invoice, isFiscalReprint ? 'factura' : 'cuenta'");
+    expect(tablesSource).toContain('renderPreInvoiceHtml(invoice)');
+    expect(paymentModalSource).toContain("invoiceTicket(invoice, 'factura'");
+    // Cuenta dividida: las facturas de comensal salen en un solo trabajo y su método anterior es la única ventana.
+    expect(paymentModalSource).toContain('renderInvoiceHtml(pending[0])');
+    expect(paymentModalSource).toContain('renderInvoicesHtml(pending)');
+    expect(paymentModalSource).toContain('const invoiceWindow = reserveInvoiceWindow(orderId)');
+    expect(cashShiftSource).toContain('cashReportTicket(');
+    expect(cashShiftSource).toContain('buildCashShiftReportHtml(');
+  });
+
+  it('salón: la factura del cobro se imprime una sola vez por factura y un fallo no bloquea el cobro', () => {
+    expect(tablesSource).toContain('void printWithFallback(');
+    expect(tablesSource).not.toContain('await printWithFallback(');
+    expect(paymentModalSource).toContain('autoPrintedInvoices');
+    expect(paymentModalSource).toContain('autoPrintedInvoices.has(');
+    expect(paymentModalSource).toContain('autoPrintedInvoices.add(');
   });
 });

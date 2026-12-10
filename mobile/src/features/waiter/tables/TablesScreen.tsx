@@ -15,14 +15,15 @@ import { FloorPlan } from './FloorPlan';
 import { OpenTableSheet } from './OpenTableSheet';
 import { ReadyBanner, type ReadyNotice } from './ReadyBanner';
 import { TableActionsSheet, type SheetAction } from './TableActionsSheet';
-import { IconCash, IconClipboardList, IconLock, IconUser, IconX } from '../../../ui/Icon';
+import { IconCash, IconClipboardList, IconLock, IconPrinter, IconUser, IconX } from '../../../ui/Icon';
 import { printOut, type PrintOut } from '../../print/printOut';
+import { issueAndPrintBill } from '../../print/billPrint';
 import { useTablePicking } from './useTablePicking';
 import { initialsOf, normalizeOrders, normalizePlan, ordersByTable, tableState, type ActiveOrder, type Plan, type PlanTable, type TableState } from './tableState';
 import './tables.css';
 import './sheets.css';
 
-export type TablesApi = Pick<WaiterApi, 'floorPlan' | 'activeOrders' | 'orderDetail' | 'createOrder' | 'transfer' | 'groupTables' | 'invoicePdf'>;
+export type TablesApi = Pick<WaiterApi, 'floorPlan' | 'activeOrders' | 'orderDetail' | 'createOrder' | 'transfer' | 'groupTables' | 'invoicePdf'> & Partial<Pick<WaiterApi, 'preinvoice' | 'invoiceData' | 'reversePreinvoice'>>;
 /** Where the order screen should land. */
 export type OrderIntent = 'view' | 'pay' | 'invoice';
 
@@ -39,21 +40,24 @@ export interface TablesScreenProps {
     onOpenCash?: () => void;
     /** Opens Inventario (blind count; button in the header, only with `inventory.count`). */
     onOpenInventory?: () => void;
+    onOpenPrinter?: () => void;
     /** "Pedido listo" notices of this session (kept by WaiterHome, so they survive a visit to another order). */
     ready?: ReadyNotice[];
     onDismissReady?: (orderId: number) => void;
     /** Where the invoice PDF goes (the share sheet by default). */
-    printer?: Pick<PrintOut, 'sharePdf'>;
+    printer?: Pick<PrintOut, 'sharePdf'> & Partial<Pick<PrintOut, 'configured' | 'printInvoice'>>;
 }
 
 const LIVE_EVENTS = ['ORDER_UPDATE', 'TABLE_STATUS_CHANGED', 'ORDER_READY', 'KITCHEN_NOTIFICATION'] as const;
 const REFETCH_DEBOUNCE_MS = 300;
 const CLOCK_TICK_MS = 30_000;
 const NO_AREA = -1;
+/** "General": the whole plan with every area, like the web map. */
+const ALL_AREAS = -2;
 
 const NO_NOTICES: ReadyNotice[] = [];
 
-export function TablesScreen({ session, api, realtime, queue, invalidate, onOpenOrder, onSwitchUser, onOpenCash, onOpenInventory, ready = NO_NOTICES, onDismissReady, printer = printOut }: TablesScreenProps) {
+export function TablesScreen({ session, api, realtime, queue, invalidate, onOpenOrder, onSwitchUser, onOpenCash, onOpenInventory, onOpenPrinter, ready = NO_NOTICES, onDismissReady, printer = printOut }: TablesScreenProps) {
     const branchId = session.user.branchId;
     const [plan, setPlan] = useState<Plan | null>(null);
     const [orders, setOrders] = useState<ActiveOrder[]>([]);
@@ -70,6 +74,36 @@ export function TablesScreen({ session, api, realtime, queue, invalidate, onOpen
 
     const alive = useRef(true);
     const seq = useRef(0);
+
+    // Printing buttons only exist when this tablet has a Bluetooth printer: without one the sheet is what it always was.
+    const [hasPrinter, setHasPrinter] = useState(false);
+    useEffect(() => {
+        let live = true;
+        void printer.configured?.().then(
+            (ok) => live && setHasPrinter(ok),
+            () => undefined,
+        );
+        return () => {
+            live = false;
+        };
+    }, [printer]);
+
+    /** Issues the pre-invoice (as the web does) and prints the cuenta. A print failure leaves the pre-invoice issued. */
+    const printBill = (order: ActiveOrder) => issueAndPrintBill(api, printer, Number(order.id));
+    const printInvoice = async (order: ActiveOrder) => {
+        const loadSnapshot = api.invoiceData;
+        if (!loadSnapshot || !printer.printInvoice) return;
+        await printer.printInvoice(() => loadSnapshot(Number(order.id)), 'factura');
+    };
+
+    const reversePreinvoice = api.reversePreinvoice;
+    const reverseBill = reversePreinvoice
+        ? async (order: ActiveOrder, reason: string) => {
+              await reversePreinvoice(Number(order.id), reason);
+              setToast('Prefactura anulada. Ya puedes agregar productos a la misma cuenta.');
+              void load(false); // the mutation already dropped the cache
+          }
+        : undefined;
 
     const load = useCallback(
         async (fresh: boolean): Promise<boolean> => {
@@ -172,6 +206,8 @@ export function TablesScreen({ session, api, realtime, queue, invalidate, onOpen
         const list = plan.areas.map((a) => ({ id: a.id, name: a.name, count: plan.tables.filter((t) => t.floorAreaId === a.id).length }));
         const orphans = plan.tables.filter((t) => t.floorAreaId == null).length;
         if (orphans > 0) list.push({ id: NO_AREA, name: 'Sin área', count: orphans });
+        // With more than one area, "General" comes first and is where the screen opens.
+        if (list.length > 1) list.unshift({ id: ALL_AREAS, name: 'General', count: plan.tables.length });
         return list;
     }, [plan]);
 
@@ -185,7 +221,8 @@ export function TablesScreen({ session, api, realtime, queue, invalidate, onOpen
     const dueCount = useMemo(() => {
         if (!plan || !currentTab) return 0;
         const areaOf = currentTab.id === NO_AREA ? null : currentTab.id;
-        return plan.tables.filter((t) => (t.floorAreaId ?? null) === areaOf && tableState(t, byTable.get(t.id)) === 'due').length;
+        const inTab = (t: PlanTable) => currentTab.id === ALL_AREAS || (t.floorAreaId ?? null) === areaOf;
+        return plan.tables.filter((t) => inTab(t) && tableState(t, byTable.get(t.id)) === 'due').length;
     }, [plan, byTable, currentTab]);
     // Nothing left to collect: the hidden chip must not keep hiding the free tables.
     useEffect(() => {
@@ -304,6 +341,11 @@ export function TablesScreen({ session, api, realtime, queue, invalidate, onOpen
                         <IconCash size={18} stroke={1.5} aria-hidden />
                     </button>
                 )}
+                {onOpenPrinter && (
+                    <button type="button" className="ib" aria-label="Impresora" onClick={onOpenPrinter}>
+                        <IconPrinter size={18} stroke={1.5} aria-hidden />
+                    </button>
+                )}
                 <button type="button" className="ib" aria-label="Cambiar usuario" onClick={onSwitchUser}>
                     <IconLock size={18} stroke={1.5} aria-hidden />
                 </button>
@@ -354,7 +396,7 @@ export function TablesScreen({ session, api, realtime, queue, invalidate, onOpen
                 {plan && currentTab && (
                     <FloorPlan
                         plan={plan}
-                        areaId={currentTab.id === NO_AREA ? null : currentTab.id}
+                        areaId={currentTab.id === ALL_AREAS ? 'all' : currentTab.id === NO_AREA ? null : currentTab.id}
                         orders={byTable}
                         now={now}
                         onlyUserId={mineOnly && !picking.mode ? session.user.id : null}
@@ -392,6 +434,9 @@ export function TablesScreen({ session, api, realtime, queue, invalidate, onOpen
                     onClose={() => setSheet(null)}
                     onAction={(action) => runAction(action, sheet.table, sheet.order)}
                     onInvoicePdf={async (order) => printer.sharePdf(await api.invoicePdf(Number(order.id)), `factura-${order.invoiceNumber}.pdf`)}
+                    onPrintBill={hasPrinter ? printBill : undefined}
+                    onPrintInvoice={hasPrinter ? printInvoice : undefined}
+                    onReversePreinvoice={reverseBill}
                 />
             )}
         </main>

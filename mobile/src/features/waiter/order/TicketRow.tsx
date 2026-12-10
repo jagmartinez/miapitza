@@ -27,10 +27,24 @@ export interface TicketRowProps {
     onRemove: () => void;
     /** Cuentas por silla: opens the seat picker for this line. */
     onSeat?: () => void;
+    /** A line not sent to the kitchen yet: its note can be added or edited right from the row. */
+    onNoteQuick?: () => void;
+    /** The line already has a note ("Editar nota" instead of "Agregar nota"). */
+    hasNote?: boolean;
+}
+
+/** Note button of an unsent line (row and full ticket): icon only, the action in its accessible name. */
+export function NoteButton({ hasNote, disabled, onClick }: { hasNote: boolean; disabled?: boolean; onClick: () => void }) {
+    const label = hasNote ? 'Editar nota' : 'Agregar nota';
+    return (
+        <button type="button" className="trow-note" aria-label={label} title={label} data-has-note={hasNote ? 'true' : undefined} disabled={disabled} onClick={onClick}>
+            <IconNote size={20} stroke={1.5} aria-hidden />
+        </button>
+    );
 }
 
 /** Uniform row: 26 dp quantity badge, name with a dim second line, price right-aligned in tabular figures. */
-export function TicketRow({ data, testId, expanded, highlighted, editable, busy, onToggle, onQuantity, onNote, onRemove, onSeat }: TicketRowProps) {
+export function TicketRow({ data, testId, expanded, highlighted, editable, busy, onToggle, onQuantity, onNote, onRemove, onSeat, onNoteQuick, hasNote = false }: TicketRowProps) {
     const face = (
         <>
             <span className="qty-badge">{data.quantity}</span>
@@ -43,13 +57,16 @@ export function TicketRow({ data, testId, expanded, highlighted, editable, busy,
     );
     return (
         <div className={`trow${expanded ? ' trow-open' : ''}`} data-testid={testId} data-highlighted={highlighted ? 'true' : undefined} data-expanded={expanded ? 'true' : undefined}>
-            {editable ? (
-                <button type="button" className="trow-face" aria-expanded={expanded} aria-label={`${data.name}${data.sub ? `, ${data.sub}` : ''}`} onClick={onToggle}>
-                    {face}
-                </button>
-            ) : (
-                <div className="trow-face">{face}</div>
-            )}
+            <div className="trow-line">
+                {editable ? (
+                    <button type="button" className="trow-face" aria-expanded={expanded} aria-label={`${data.name}${data.sub ? `, ${data.sub}` : ''}`} onClick={onToggle}>
+                        {face}
+                    </button>
+                ) : (
+                    <div className="trow-face">{face}</div>
+                )}
+                {onNoteQuick && <NoteButton hasNote={hasNote} disabled={busy} onClick={onNoteQuick} />}
+            </div>
             {editable && expanded && (
                 <div className={`trow-edit${onSeat ? ' trow-edit-seat' : ''}`}>
                     <div className="stepper stepper-big">

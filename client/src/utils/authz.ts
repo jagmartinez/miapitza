@@ -93,6 +93,10 @@ export const canCreatePayment = (user: User | null | undefined): boolean =>
 export const canReversePayment = (user: User | null | undefined): boolean =>
     hasPermission(user, 'payments.reverse', [ROLES.SUPERADMIN, ROLES.ADMIN]);
 
+/** Cambiar impresora, rol o página de códigos del dispositivo */
+export const canManagePrinters = (user: User | null | undefined): boolean =>
+    hasPermission(user, 'printers.manage', [ROLES.SUPERADMIN, ROLES.ADMIN]);
+
 /** POST /invoices/:id/cancel */
 export const canCancelInvoice = (user: User | null | undefined): boolean =>
     hasPermission(user, 'invoices.cancel', [ROLES.SUPERADMIN, ROLES.ADMIN]);

@@ -110,34 +110,62 @@
     flex: 1;
     min-height: 0;
     display: grid;
-    /* Mockup ratios: rail ~8%, ticket ~22% of the width. */
-    grid-template-columns: clamp(88px, 8vw, 112px) minmax(0, 1fr) clamp(280px, 22%, 360px);
+    /* Landscape tablet: rail ~8%, ticket ~38% of the width (at least 380px); the product grid takes what is left. */
+    grid-template-columns: clamp(88px, 8vw, 112px) minmax(0, 1fr) clamp(380px, 38%, 520px);
+}
+
+/* Portrait / narrow screens: the ticket keeps a usable width and the products keep at least one column. */
+@media (max-width: 899px) {
+    .pos-body {
+        grid-template-columns: 80px minmax(0, 1fr) minmax(280px, 44%);
+    }
 }
 
 .rail {
     display: flex;
     flex-direction: column;
-    gap: 2px;
-    padding: 8px 8px;
+    gap: 6px;
+    padding: 8px;
+    min-height: 0;
     overflow-y: auto;
     border-right: var(--hair) solid var(--line);
 }
 
+/* Every category the same: full rail width, left-aligned flex content (never centred), at least 52px tall. */
 .rail-btn {
-    min-height: 48px;
-    padding: 0 10px;
-    line-height: 1.2;
-    font-size: 14px;
+    flex: none;
+    width: 100%;
+    min-height: 52px;
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    padding: 4px 6px;
+    font-size: 13px;
+    line-height: 1.25;
     text-align: left;
     color: var(--muted);
-    background: transparent;
-    border: 0;
+    background: var(--surface);
+    border: var(--hair) solid var(--line);
     border-radius: var(--radius-m);
+}
+
+/* At most two even lines of whole words (a word breaks only if it cannot fit a line alone); then an ellipsis. */
+.rail-label {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+    overflow-wrap: break-word;
+    word-break: normal;
+    hyphens: none;
+    text-wrap: balance;
 }
 
 .rail-btn[aria-pressed='true'] {
     color: var(--text);
     background: var(--surface-2);
+    border-color: var(--line-strong);
     font-weight: 500;
 }
 
@@ -395,22 +423,43 @@
     font-variant-numeric: tabular-nums;
 }
 
-.ticket-send {
-    min-height: 52px;
-    font-size: 16px;
-    font-weight: 500;
-}
-
-.ticket-secondary {
+/* One row of icon-only actions (TicketActionBar): Enviar a cocina, Imprimir comanda, Cobrar, Dividir, ···.
+   Every button is at least 44px; the row fits the 380px aside with all five. */
+.ticket-actions {
     display: flex;
     gap: 6px;
 }
 
-.ticket-secondary .btn {
-    flex: 1;
-    min-height: 48px;
-    font-size: 14px;
-    font-weight: 400;
+.ticket-actions .icon-action {
+    position: relative;
+    flex: 1 1 0;
+    min-width: 44px;
+    min-height: 52px;
+    padding: 0;
+    display: grid;
+    place-items: center;
+}
+
+/* Enviar a cocina is the main action: a little wider than the others. */
+.ticket-actions .ticket-send {
+    flex-grow: 1.6;
+}
+
+.icon-action-badge {
+    position: absolute;
+    top: 4px;
+    right: 6px;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 4px;
+    box-sizing: border-box;
+    border-radius: 9px;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 18px;
+    text-align: center;
+    background: var(--bg);
+    color: var(--text);
 }
 
 .ticket-unsent-ghost {
@@ -422,32 +471,3 @@
     visibility: hidden;
 }
 
-.ticket-sendrow {
-    display: flex;
-    gap: 6px;
-}
-
-.ticket-sendrow .ticket-send {
-    flex: 1;
-}
-
-.ticket-sendrow .icon-btn {
-    flex: none;
-    width: 48px;
-    padding: 0;
-    display: grid;
-    place-items: center;
-}
-
-.ticket-secondary .icon-btn:only-child {
-    flex: 1;
-    width: auto;
-}
-
-.ticket-secondary .icon-btn {
-    flex: none;
-    width: 48px;
-    padding: 0;
-    display: grid;
-    place-items: center;
-}

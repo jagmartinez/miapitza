@@ -1,11 +1,12 @@
 import { Request, Response, NextFunction } from 'express';
 import { OrderService, SeatChangeError } from '../services/order.service';
-import { WebSocketService } from '../services/websocket.service';
+import { announceKitchenPrintJob, WebSocketService } from '../services/websocket.service';
 import { resolveBranchScope, assertBranchAccess, BranchScopeError } from '../utils/branch-scope';
 import { parseQueryDateFrom, parseQueryDateTo } from '../utils/date-range';
 import { SettingsScopeService } from '../services/settings-scope.service';
 import { KitchenNotificationService } from '../services/kitchen-notification.service';
 import { KitchenError } from '../services/kitchen-errors';
+import { KitchenPrintEmptyError, KitchenPrintService } from '../services/kitchen-print.service';
 import {
     DISCOUNT_AUTH_ERROR,
     DiscountAuthRejectedError,
@@ -31,7 +32,107 @@ function parseDiscountReason(value: unknown): string | undefined {
     return reason;
 }
 
+class KitchenPrintBranchRequired extends Error {
+    statusCode = 400;
+    constructor() {
+        super('Indique la sucursal');
+    }
+}
+
+/**
+ * Print-job routes always name their branch explicitly (a tablet prints for
+ * one branch); it must be inside the caller's branch scope.
+ */
+function kitchenPrintBranch(req: Request, raw: unknown): number {
+    const branchId = raw === undefined || raw === null || raw === '' ? NaN : Number(raw);
+    if (!Number.isInteger(branchId) || branchId <= 0) throw new KitchenPrintBranchRequired();
+    assertBranchAccess(req.user!, branchId);
+    return branchId;
+}
+
+function forwardKitchenPrintError(error: unknown, next: NextFunction, fallback: string) {
+    if (error instanceof BranchScopeError) return next(error);
+    if (error instanceof KitchenPrintBranchRequired) return next({ statusCode: 400, message: error.message });
+    if (error instanceof KitchenPrintEmptyError) return next({ statusCode: 409, message: error.message });
+    if (error instanceof Error && (error.message === 'Tanda de cocina no encontrada' || error.message === 'Sucursal no encontrada')) {
+        return next({ statusCode: 404, message: error.message });
+    }
+    // Prisma errors keep the errorHandler classification (P2034 -> 503 + Retry-After).
+    const bag = error as { statusCode?: unknown; name?: unknown };
+    if (typeof bag.statusCode === 'number' || (typeof bag.name === 'string' && bag.name.startsWith('PrismaClient'))) {
+        return next(error);
+    }
+    next({ statusCode: 400, message: error instanceof Error ? error.message : fallback });
+}
+
 export class OrderController {
+    /** GET /orders/kitchen/print-jobs/pending?branchId= */
+    static async getKitchenPrintJobsPending(req: Request, res: Response, next: NextFunction) {
+        try {
+            const branchId = kitchenPrintBranch(req, req.query.branchId);
+            const data = await KitchenPrintService.pending(req.user!.companyId, branchId);
+            res.json({ success: true, data });
+        } catch (error) {
+            forwardKitchenPrintError(error, next, 'Error al consultar trabajos de impresión');
+        }
+    }
+
+    /** POST /orders/kitchen/print-jobs/:id/claim { branchId } */
+    static async claimKitchenPrintJob(req: Request, res: Response, next: NextFunction) {
+        try {
+            const branchId = kitchenPrintBranch(req, req.body?.branchId);
+            const data = await KitchenPrintService.claim(req.user!.companyId, branchId, Number(req.params.id));
+            res.json({ success: true, data });
+        } catch (error) {
+            forwardKitchenPrintError(error, next, 'Error al reclamar el trabajo de impresión');
+        }
+    }
+
+    /** POST /orders/kitchen/print-jobs/:id/release { token } — gives a claim back after a failed print (idempotent). */
+    static async releaseKitchenPrintJob(req: Request, res: Response, next: NextFunction) {
+        try {
+            const token = typeof req.body?.token === 'string' ? req.body.token : '';
+            const ok = await KitchenPrintService.release(req.user!.companyId, Number(req.params.id), token);
+            res.json({ success: true, data: { ok } });
+        } catch (error) {
+            forwardKitchenPrintError(error, next, 'Error al liberar el trabajo de impresión');
+        }
+    }
+
+    /** POST /orders/kitchen/print-jobs/:id/printed { token } — the opaque claim token is the authority. */
+    static async confirmKitchenPrintJob(req: Request, res: Response, next: NextFunction) {
+        try {
+            const token = typeof req.body?.token === 'string' ? req.body.token : '';
+            const ok = await KitchenPrintService.confirm(req.user!.companyId, Number(req.params.id), token);
+            res.json({ success: true, data: { ok } });
+        } catch (error) {
+            forwardKitchenPrintError(error, next, 'Error al confirmar la impresión');
+        }
+    }
+
+    /** POST /orders/kitchen/batches/:batchId/reprint { branchId } */
+    static async reprintKitchenBatch(req: Request, res: Response, next: NextFunction) {
+        try {
+            const branchId = kitchenPrintBranch(req, req.body?.branchId);
+            const data = await KitchenPrintService.reprintBatch(req.user!.companyId, branchId, Number(req.params.batchId));
+            res.json({ success: true, data });
+        } catch (error) {
+            forwardKitchenPrintError(error, next, 'Error al reimprimir la comanda');
+        }
+    }
+
+    /** POST /orders/kitchen/print-settings/enable { branchId, reset? } - reset moves the start to now */
+    static async enableKitchenAutoPrint(req: Request, res: Response, next: NextFunction) {
+        try {
+            const branchId = kitchenPrintBranch(req, req.body?.branchId);
+            const reset = req.body?.reset === true;
+            const since = await KitchenPrintService.enableAutoPrint(req.user!.companyId, branchId, req.user!.userId, { reset });
+            res.json({ success: true, data: { since, reset } });
+        } catch (error) {
+            forwardKitchenPrintError(error, next, 'Error al activar la impresión de cocina');
+        }
+    }
+
     /** Load an order and assert the caller's branch may access it. */
     private static async assertOrderBranch(req: Request, orderId: number) {
         const order = await OrderService.getById(orderId, req.user!.companyId);
@@ -269,7 +370,8 @@ export class OrderController {
             const removed = await OrderService.removeItem(
                 itemId,
                 companyId,
-                req.user!.role === 'SUPERADMIN' ? undefined : req.user!.branchId,
+                // Same scope as updateItem: company-wide admins (ADMIN too) get no branch filter.
+                resolveBranchScope(req.user!),
                 req.user!.userId
             );
             await OrderController.emitOrderUpdate(removed.orderId, 'ITEMS_CHANGED', companyId);
@@ -278,6 +380,7 @@ export class OrderController {
                 message: 'Artículo eliminado exitosamente'
             });
         } catch (error) {
+            if (error instanceof BranchScopeError) return next(error);
             next({ statusCode: 400, message: error instanceof Error ? error.message : 'Error desconocido' });
         }
     }
@@ -391,6 +494,8 @@ export class OrderController {
                     companyId,
                     branchId: result.branchId
                 });
+                // The void may have created an ANULACION notice.
+                announceKitchenPrintJob(companyId, result.branchId);
             }
             res.json({
                 success: true,
@@ -588,6 +693,7 @@ export class OrderController {
                     branchId: order?.branchId || req.user?.branchId,
                     roles: ['COCINA', 'CHEF', 'ADMIN', 'SUPERADMIN']
                 });
+                announceKitchenPrintJob(companyId, order?.branchId);
                 // Waiters do not receive the kitchen-only event above.
                 await OrderController.emitOrderUpdate(id, 'SENT_TO_KITCHEN', companyId);
             }
@@ -860,24 +966,38 @@ export class OrderController {
                 req.user!.userId,
                 kitchenBatchId,
             );
-            // Deduplicated by dedupKey: a replay repairs a notification lost to a
-            // failed first attempt without re-pushing an existing one.
-            await KitchenNotificationService.notifyReady({
-                companyId,
-                orderId: id,
-                kitchenBatchId: result.kitchenBatchId,
-                complete: true,
-            });
-            if (result.changed) {
-                WebSocketService.broadcastOrderReady(id, result.order.table?.number, {
+            // The ready state is committed: notification and broadcasts are best
+            // effort and must not turn the cook's request into an error.
+            // A lost ready notification is repaired by reconcileReadyForUser when
+            // the waiter lists notifications (dedupKey avoids double pushes).
+            try {
+                await KitchenNotificationService.notifyReady({
+                    companyId,
+                    orderId: id,
+                    kitchenBatchId: result.kitchenBatchId,
+                    complete: true,
+                });
+            } catch (notifyError) {
+                console.error(`[OrderController] notifyReady failed for order ${id}:`, notifyError);
+            }
+            try {
+                if (result.changed) {
+                    WebSocketService.broadcastOrderReady(id, result.order.table?.number, {
+                        companyId,
+                        branchId: result.order.branchId,
+                    });
+                }
+            } catch (broadcastError) {
+                console.error(`[OrderController] ready broadcast failed for order ${id}:`, broadcastError);
+            }
+            try {
+                WebSocketService.broadcastOrderUpdate(id, 'KITCHEN_READY', result.order, {
                     companyId,
                     branchId: result.order.branchId,
                 });
+            } catch (broadcastError) {
+                console.error(`[OrderController] ready broadcast failed for order ${id}:`, broadcastError);
             }
-            WebSocketService.broadcastOrderUpdate(id, 'KITCHEN_READY', result.order, {
-                companyId,
-                branchId: result.order.branchId,
-            });
             res.json({ success: true, message: 'Tanda marcada como lista', data: result.order });
         } catch (error) {
             if (error instanceof BranchScopeError || error instanceof KitchenError) return next(error);
@@ -899,27 +1019,41 @@ export class OrderController {
                 req.user!.userId,
                 kitchenBatchId,
             );
+            // The release is committed: notification and broadcasts are best
+            // effort and must not turn the response into an error.
             if (result.changed) {
-                await KitchenNotificationService.notifyReleased(
-                    companyId,
-                    id,
-                    result.kitchenBatchId,
-                );
+                try {
+                    await KitchenNotificationService.notifyReleased(
+                        companyId,
+                        id,
+                        result.kitchenBatchId,
+                    );
+                } catch (notifyError) {
+                    console.error(`[OrderController] notifyReleased failed for order ${id}:`, notifyError);
+                }
             }
-            WebSocketService.broadcastOrderUpdate(id, 'KITCHEN_RELEASED', result.order, {
-                companyId,
-                branchId: result.branchId
-            });
-            if (result.autoDelivered) {
-                // Paid order handed over on release: let POS/Tables drop the
-                // READY card instead of offering a now-invalid "Entregar".
-                // The release already committed: a failed reload must not turn
-                // the response into an error, clients refetch on any update.
-                const delivered = await OrderService.getById(id, companyId).catch(() => undefined);
-                WebSocketService.broadcastOrderUpdate(id, 'COMPLETED', delivered, {
+            try {
+                WebSocketService.broadcastOrderUpdate(id, 'KITCHEN_RELEASED', result.order, {
                     companyId,
                     branchId: result.branchId
                 });
+            } catch (broadcastError) {
+                console.error(`[OrderController] release broadcast failed for order ${id}:`, broadcastError);
+            }
+            try {
+                if (result.autoDelivered) {
+                    // Paid order handed over on release: let POS/Tables drop the
+                    // READY card instead of offering a now-invalid "Entregar".
+                    // A failed reload must not turn the response into an error,
+                    // clients refetch on any update.
+                    const delivered = await OrderService.getById(id, companyId).catch(() => undefined);
+                    WebSocketService.broadcastOrderUpdate(id, 'COMPLETED', delivered, {
+                        companyId,
+                        branchId: result.branchId
+                    });
+                }
+            } catch (broadcastError) {
+                console.error(`[OrderController] release broadcast failed for order ${id}:`, broadcastError);
             }
             res.json({ success: true, message: result.changed ? 'Orden liberada del KDS' : 'La orden ya estaba liberada', data: result.order });
         } catch (error) {
@@ -959,6 +1093,8 @@ export class OrderController {
                 companyId,
                 branchId: order.branchId
             });
+            // The cancellation may have created a CANCELACION notice.
+            announceKitchenPrintJob(companyId, order.branchId);
 
             res.json({
                 success: true,

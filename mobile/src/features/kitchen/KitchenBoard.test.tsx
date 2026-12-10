@@ -229,4 +229,29 @@ describe('KitchenBoard', () => {
         expect(await screen.findByText('7 · Silla 1')).toBeInTheDocument();
         expect(screen.getAllByText('Otra mesa · Silla 1')).toHaveLength(2);
     });
+
+    it('Reimprimir is disabled while its reprint runs (one copy per tap) and a failure shows an alert', async () => {
+        let finish!: () => void;
+        const reprint = vi.fn()
+            .mockImplementationOnce(() => new Promise<void>((r) => { finish = r; }))
+            .mockRejectedValueOnce(new Error('La tanda no tiene líneas para imprimir'));
+        const api = { queue: vi.fn(async () => [mk(1)]), config: vi.fn(async () => ({ warningMinutes: 5, urgentMinutes: 10 })), recent: vi.fn(async () => []), start: vi.fn(), ready: vi.fn(), release: vi.fn() };
+        render(<KitchenBoard api={api as never} realtime={fakeRealtime()} canManage connection="online" printer={{ status: 'ok', printedCount: 0, reprint }} />);
+        const btn = await screen.findByRole('button', { name: 'Reimprimir' });
+        fireEvent.click(btn);
+        fireEvent.click(btn);
+        expect(reprint).toHaveBeenCalledTimes(1);
+        expect(await screen.findByRole('button', { name: 'Reimprimiendo…' })).toBeDisabled();
+        await act(async () => finish());
+        fireEvent.click(await screen.findByRole('button', { name: 'Reimprimir' }));
+        expect(await screen.findByRole('alert')).toHaveTextContent('No se pudo reimprimir: La tanda no tiene líneas para imprimir');
+    });
+
+    it('shows the printer indicator only when the tablet prints', async () => {
+        const api = { queue: vi.fn(async () => []), config: vi.fn(async () => ({ warningMinutes: 5, urgentMinutes: 10 })), recent: vi.fn(async () => []) };
+        const { rerender } = render(<KitchenBoard api={api as never} realtime={fakeRealtime()} canManage connection="online" printer={{ status: 'error', lastError: 'Impresora apagada o fuera de alcance', printedCount: 0, reprint: vi.fn() }} />);
+        expect(await screen.findByText('Impresora: Impresora apagada o fuera de alcance')).toBeInTheDocument();
+        rerender(<KitchenBoard api={api as never} realtime={fakeRealtime()} canManage connection="online" printer={{ status: 'off', printedCount: 0, reprint: vi.fn() }} />);
+        expect(screen.queryByText(/^Impresora/)).toBeNull();
+    });
 });

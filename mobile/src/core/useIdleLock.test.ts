@@ -40,4 +40,18 @@ describe('useIdleLock', () => {
         vi.advanceTimersByTime(5000);
         expect(onLock).not.toHaveBeenCalled();
     });
+
+    it('locks on return from the background when the timers were frozen past the limit', () => {
+        const onLock = vi.fn();
+        renderHook(() => useIdleLock(onLock, 1000));
+        // Timers frozen while hidden: the clock moves, the countdown does not.
+        vi.setSystemTime(Date.now() + 500);
+        document.dispatchEvent(new Event('visibilitychange'));
+        expect(onLock).not.toHaveBeenCalled();
+        vi.setSystemTime(Date.now() + 600);
+        document.dispatchEvent(new Event('visibilitychange'));
+        expect(onLock).toHaveBeenCalledTimes(1);
+        vi.advanceTimersByTime(5000); // the cancelled countdown does not lock a second time
+        expect(onLock).toHaveBeenCalledTimes(1);
+    });
 });

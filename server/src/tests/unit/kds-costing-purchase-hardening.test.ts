@@ -36,6 +36,7 @@ describe('PedidosYa auto-accepted orders', () => {
             },
             order: { create: jest.fn(async () => ({ id: 50 })) },
             kitchenBatch: { create: jest.fn(async (_args: unknown) => ({ id: 70 })) },
+            kitchenPrintJob: { create: jest.fn(async (_args: unknown) => ({ id: 1 })) },
             orderItem: { updateMany: jest.fn(async (_args: unknown) => ({ count: 1 })) },
         };
         jest.spyOn(prisma, '$transaction').mockImplementation(

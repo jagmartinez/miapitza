@@ -31,6 +31,8 @@ import {
 import { getApiErrorMessage } from '../utils/apiError';
 import { usePagedQuery } from '../hooks/usePagedQuery';
 import { fetchUsersPage } from '../services/adminPaged';
+import { TabletPinSection } from '../components/users/TabletPinSection';
+import { rolesAllowTabletPin } from '../components/users/tabletPin';
 
 /**
  * Color por defecto que muestra el selector nativo cuando el usuario aún no tiene color.
@@ -93,6 +95,12 @@ export default function Users() {
     const [activeTab, setActiveTab] = useState<'perfil' | 'acceso'>('perfil');
     const [saving, setSaving] = useState(false);
 
+    // Role names currently ticked in the form: the tablet PIN section follows them.
+    const selectedRoleNames = (formData.roleIds.length > 0 ? formData.roleIds : [formData.roleId])
+        .map((id) => availableRoles.find((r) => r.id.toString() === id)?.name)
+        .filter((name): name is string => Boolean(name));
+    const showTabletPin = !!editingUser && editingUser.id !== currentUser?.id && rolesAllowTabletPin(selectedRoleNames);
+
     const roleOptions = [
         { value: 'all', label: 'Todos los roles' },
         ...availableRoles.map(r => ({ value: r.name, label: r.name }))
@@ -145,6 +153,13 @@ export default function Users() {
     useEffect(() => {
         void loadData(undefined, true);
     }, [loadData]);
+
+    // The server checks the saved roles: a PIN cannot be assigned while role changes are pending.
+    const savedRoleIds = editingUser
+        ? (editingUser.userRoles ? editingUser.userRoles.map(ur => ur.role.id.toString()) : [editingUser.role.id.toString()])
+        : [];
+    const rolesUnsaved = !!editingUser
+        && [...new Set(formData.roleIds)].sort().join(',') !== [...new Set(savedRoleIds)].sort().join(',');
 
     const handleOpenSidebar = (user?: User) => {
         if (user) {
@@ -654,6 +669,18 @@ export default function Users() {
                                     </Field>
                                 </FormGrid>
                             </FormSection>
+
+                            {showTabletPin && editingUser && (
+                                <TabletPinSection
+                                    step={4}
+                                    userId={editingUser.id}
+                                    hasPin={editingUser.hasPin}
+                                    pinMustChange={editingUser.pinMustChange}
+                                    pinTemporaryExpired={editingUser.pinTemporaryExpired}
+                                    rolesUnsaved={rolesUnsaved}
+                                    onAssigned={() => usersList.reload()}
+                                />
+                            )}
                         </>
                     )}
                 </form>

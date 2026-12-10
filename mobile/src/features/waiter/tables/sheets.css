@@ -194,3 +194,10 @@
 .action-tile svg {
     color: var(--muted-2);
 }
+
+/* Confirm dialogs of the table sheet (Imprimir cuenta, Anular prefactura): Cancelar | action. */
+.sheet-confirm-actions {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 8px;
+}

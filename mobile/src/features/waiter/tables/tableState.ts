@@ -18,6 +18,12 @@ export interface PlanTable {
 export interface PlanArea {
     id: number;
     name: string;
+    /** Area box on the same canvas as the tables (drawn in the "General" view). */
+    mapX?: number;
+    mapY?: number;
+    mapWidth?: number;
+    mapHeight?: number;
+    color?: string | null;
 }
 export interface Plan {
     canvasWidth: number;
@@ -35,6 +41,8 @@ export interface ActiveOrder {
     status?: string;
     /** Set once the fiscal invoice exists (the invoice PDF is fetched by the order id). */
     invoiceNumber?: string | null;
+    /** Set once the pre-invoice (cuenta) was issued: the order is frozen from then on. */
+    preInvoicedAt?: string | null;
     total?: number | string;
     guests?: number | null;
     createdAt?: string;

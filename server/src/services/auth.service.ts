@@ -5,7 +5,7 @@ import prisma from '../utils/prisma';
 import { SessionService } from './session.service';
 import { WebSocketService } from './websocket.service';
 import { TwoFactorService } from './twoFactor.service';
-import { ROLES, PIN_ROLES } from '../constants/roles';
+import { ROLES, PIN_ROLES, PIN_COMPANION_ROLES } from '../constants/roles';
 import {
     assertStrongPassword,
     BCRYPT_ROUNDS
@@ -13,8 +13,8 @@ import {
 import { collectPermissionNames } from '../utils/permission-names';
 import { AuditLogService } from './audit-log.service';
 import { loginAttemptService } from './login-attempt.service';
-import { OperationalDeviceService, deviceSessionTag, isKitchenDeviceUser } from './operational-device.service';
-import { PinService } from './pin.service';
+import { OperationalDeviceService, deviceLockKey, deviceSessionTag, isKitchenDeviceUser } from './operational-device.service';
+import { PinService, TEMPORARY_PIN_TTL_MS } from './pin.service';
 import { revokeDotGrantsForUser } from '../dot-connector/revocation';
 import type { AuditAction } from './audit-log.service';
 
@@ -118,8 +118,7 @@ const USER_LOCK_THRESHOLD = 5;
 const PIN_SESSION_IDLE_MINUTES = 15;
 const KITCHEN_SESSION_IDLE_MINUTES = 24 * 60;
 const PIN_ROLES_LIST: string[] = [...PIN_ROLES];
-
-const deviceLockKey = (deviceId: number) => `device:${deviceId}`;
+const PIN_ALLOWED_ROLES_LIST: string[] = [...PIN_ROLES, ...PIN_COMPANION_ROLES];
 
 async function deviceIsPinLocked(deviceId: number): Promise<boolean> {
     const since = new Date(Date.now() - DEVICE_PIN_WINDOW_MS);
@@ -435,7 +434,7 @@ export class AuthService {
         pin: string;
         ip?: string;
         userAgent?: string;
-    }): Promise<LoginResult> {
+    }): Promise<LoginResult & { pinMustChange: boolean }> {
         const device = await OperationalDeviceService.resolveActive(input.deviceToken);
         if (!device || device.type !== 'SERVICE_TABLET') throw new Error(GENERIC_AUTH_ERROR);
 
@@ -468,7 +467,9 @@ export class AuthService {
         const eligible = isUserEligibleContext(user, device)
             && hasBranchAccess(user, device.branchId)
             && PinService.rolesAllowPin(roleNamesOf(user))
-            && !!user.pinHash;
+            && !!user.pinHash
+            // An unused temporary PIN expires: whoever learns it later cannot claim the account.
+            && !PinService.temporaryPinExpired(user);
         // Always run one bcrypt comparison so timing does not reveal eligibility.
         const pinMatches = await bcrypt.compare(
             String(input.pin),
@@ -488,7 +489,7 @@ export class AuthService {
             throw lockError;
         }
 
-        return AuthService.issueSession(user, {
+        const session = await AuthService.issueSession(user, {
             ip: input.ip,
             userAgent: input.userAgent,
             idleTimeoutMinutes: PIN_SESSION_IDLE_MINUTES,
@@ -498,6 +499,9 @@ export class AuthService {
             // inside the transaction that creates the session.
             guard: (tx) => assertDeviceStillActive(tx, device.id),
         });
+        // A PIN assigned by an admin is temporary: the tablet must ask for a new one
+        // (the auth middleware blocks everything else for this session meanwhile).
+        return { ...session, pinMustChange: user.pinMustChange === true };
     }
 
     /** Fixed kitchen tablet: the device token alone opens the branch kitchen account. */
@@ -567,11 +571,32 @@ export class AuthService {
                 companyId: device.companyId,
                 status: 'ACTIVE',
                 pinHash: { not: null },
-                role: { name: { in: PIN_ROLES_LIST } },
-                userRoles: { none: { role: { name: { notIn: PIN_ROLES_LIST } } } },
-                OR: [
-                    { branchId: device.branchId },
-                    { branchId: null, allowedBranches: { some: { branchId: device.branchId } } },
+                // Same rule as PinService.rolesAllowPin: only PIN roles or EMPLEADO, and at least one PIN role.
+                role: { name: { in: PIN_ALLOWED_ROLES_LIST } },
+                userRoles: { none: { role: { name: { notIn: PIN_ALLOWED_ROLES_LIST } } } },
+                AND: [
+                    {
+                        OR: [
+                            { role: { name: { in: PIN_ROLES_LIST } } },
+                            { userRoles: { some: { role: { name: { in: PIN_ROLES_LIST } } } } },
+                        ],
+                    },
+                    {
+                        OR: [
+                            { branchId: device.branchId },
+                            { branchId: null, allowedBranches: { some: { branchId: device.branchId } } },
+                        ],
+                    },
+                    // An expired temporary PIN cannot sign in, so the person is not offered.
+                    {
+                        NOT: {
+                            pinMustChange: true,
+                            OR: [
+                                { pinUpdatedAt: null },
+                                { pinUpdatedAt: { lt: new Date(Date.now() - TEMPORARY_PIN_TTL_MS) } },
+                            ],
+                        },
+                    },
                 ],
             },
             select: { id: true, name: true, color: true },

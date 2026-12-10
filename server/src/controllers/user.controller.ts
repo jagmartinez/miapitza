@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { UserService } from '../services/user.service';
+import { PinService, PinError } from '../services/pin.service';
 import { PreferencesValidationError, UserPreferencesService } from '../services/user-preferences.service';
 import { getErrorMessage } from '../utils/error';
 import { buildPagination, parsePagination, sendPaged } from '../utils/pagination';
@@ -105,6 +106,25 @@ export class UserController {
         } catch (error: unknown) {
             if (error instanceof TenantScopeError) return next(error);
             next({ statusCode: 400, message: getErrorMessage(error) });
+        }
+    }
+
+    /** PUT /users/:id/pin -- an admin assigns a temporary tablet PIN. The PIN is never logged nor returned. */
+    static async setTemporaryPin(req: Request, res: Response, next: NextFunction) {
+        try {
+            const id = parseInt(req.params.id, 10);
+            const companyId = await UserController.resolveUserCompany(req, id);
+            await PinService.setTemporaryPin({
+                targetUserId: id,
+                companyId,
+                actorUserId: req.user!.userId,
+                pin: req.body?.pin,
+            });
+            res.json({ success: true, message: 'PIN temporal asignado' });
+        } catch (error: unknown) {
+            if (error instanceof TenantScopeError) return next(error);
+            if (error instanceof PinError) return next({ statusCode: error.statusCode, message: error.message });
+            next(error);
         }
     }
 

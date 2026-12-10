@@ -52,6 +52,12 @@ export interface User {
   address?: string;
   phone?: string;
   createdAt?: string;
+  /** Users list only: the account has a tablet PIN (never the PIN or its hash). */
+  hasPin?: boolean;
+  /** Users list only: the PIN was assigned by an admin and must be replaced on the tablet. */
+  pinMustChange?: boolean;
+  /** Pending temporary PIN assigned more than 48 h ago: it no longer opens a tablet. */
+  pinTemporaryExpired?: boolean;
 }
 
 export interface LoginResponse {
@@ -203,6 +209,8 @@ export interface ModifierGroupWithModifiers {
 export interface MenuItem {
   id: number;
   name: string;
+  /** DIRECT = reventa sin preparación; PREPARED = lleva receta. */
+  type?: 'PREPARED' | 'DIRECT';
   description?: string;
   price: number;
   defaultPrice?: number;
@@ -315,6 +323,9 @@ export interface Order {
   kitchenBatchSequence?: number;
   kitchenBatchStatus?: 'PENDING' | 'IN_PREPARATION' | 'READY' | 'RELEASED';
   kitchenBatchSentAt?: string;
+  /** Comanda de la tanda: null en `printedAt` = aún sin imprimir (solo en la cola activa). */
+  printJobId?: number | null;
+  printedAt?: string | null;
   cancelledById?: number;
   cancelledBy?: { id: number; name: string };
   cancelReason?: string;

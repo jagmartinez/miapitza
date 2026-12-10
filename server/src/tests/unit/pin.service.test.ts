@@ -18,6 +18,20 @@ describe('PinService.validateFormat', () => {
     });
 });
 
+describe('PinService.rolesAllowPin', () => {
+    it.each([
+        [['MESERO'], true],
+        [['EMPLEADO', 'MESERO'], true],
+        [['CAJERO', 'EMPLEADO'], true],
+        [['EMPLEADO'], false],
+        [['EMPLEADO', 'MESERO', 'ADMIN'], false],
+        [['MESERO', 'COCINA'], false],
+        [[], false],
+    ])('%j -> %s', (roles, expected) => {
+        expect(PinService.rolesAllowPin(roles as string[])).toBe(expected);
+    });
+});
+
 describe('PinService.setPin', () => {
     const PASSWORD = 'Correct-Horse-9';
     const passwordHash = bcrypt.hashSync(PASSWORD, 4);

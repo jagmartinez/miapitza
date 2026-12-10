@@ -180,7 +180,8 @@ export default function Menu() {
   const [onlyMissingRecipe, setOnlyMissingRecipe] = useState(false);
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [branches, setBranches] = useState<Branch[]>([]);
-  const [selectedBranch, setSelectedBranch] = useState<string>('all');
+  /** Con sucursal activa, el filtro arranca en esa sucursal (sus platos + los globales); se puede cambiar. */
+  const [selectedBranch, setSelectedBranch] = useState<string>(() => (user?.branchId ? String(user.branchId) : 'all'));
   const [brands, setBrands] = useState<MenuBrand[]>([]);
   const [selectedBrand, setSelectedBrand] = useState<string>('all');
   // Inactive dishes (e.g. imported without price) must stay reachable so they
@@ -211,6 +212,8 @@ export default function Menu() {
   });
 
   const [recipe, setRecipe] = useState<EditableMenuRecipe[]>([]);
+  /** El plato abierto no tenía receta al cargarlo (p. ej. Italian Food Hall): se puede editar sin agregarle una. */
+  const [editingWithoutRecipe, setEditingWithoutRecipe] = useState(false);
   const [recipeUnitsByProduct, setRecipeUnitsByProduct] = useState<Record<number, ProductAllowedUnit[]>>({});
   const [selectedProductId, setSelectedProductId] = useState<string>('');
   const [selectedIngredientUnit, setSelectedIngredientUnit] = useState<string>('');
@@ -457,6 +460,7 @@ export default function Menu() {
       // Never leave data from the previously-opened item in the editor while
       // this item's imported recipe is being loaded.
       setRecipe([]);
+      setEditingWithoutRecipe(false);
       setRecipeUnitsByProduct({});
       setImages([]);
       setOriginalImages([]);
@@ -526,6 +530,7 @@ export default function Menu() {
         const loadedImages = loadedImageRecords.map((img) => img.imageUrl);
 
         setRecipe(loadedRecipes);
+        setEditingWithoutRecipe(loadedRecipes.length === 0);
         setRecipeUnitsByProduct(Object.fromEntries(productUnitsMap));
         setImages(loadedImages);
         setOriginalImages(loadedImageRecords);
@@ -545,6 +550,7 @@ export default function Menu() {
       setEditingItem(null);
       setFormData({ name: '', description: '', price: '', categoryId: '', branchId: '', brandId: '', active: true });
       setRecipe([]);
+      setEditingWithoutRecipe(false);
       setRecipeUnitsByProduct({});
       setImages([]);
       setOriginalImages([]);
@@ -760,7 +766,9 @@ export default function Menu() {
       showWarning('Ingresa un precio válido');
       return;
     }
-    const recipeValidationError = validateMenuRecipes(recipe, { requireAtLeastOne: true });
+    // Un plato que ya existía sin receta se guarda sin exigirla (solo datos del plato).
+    const saveWithoutRecipe = Boolean(editingItem) && editingWithoutRecipe && recipe.length === 0;
+    const recipeValidationError = validateMenuRecipes(recipe, { requireAtLeastOne: !saveWithoutRecipe });
     if (recipeValidationError) {
       showWarning(recipeValidationError);
       setActiveTab('recipe');
@@ -783,11 +791,17 @@ export default function Menu() {
       let menuItemId: number;
       if (editingItem) {
         menuItemId = editingItem.id;
-        await menuAPI.replaceRecipes(menuItemId, recipe.map((ingredient) => ({
-          productId: ingredient.productId,
-          quantity: Number(ingredient.quantity),
-          unit: ingredient.unit.trim(),
-        })), menuData);
+        if (saveWithoutRecipe) {
+          // El servidor solo acepta allowWithoutRecipe de un admin de toda la empresa.
+          // Conserva el tipo (DIRECT/PREPARED): este formulario no lo edita.
+          await menuAPI.update(menuItemId, { ...menuData, type: editingItem.type ?? menuData.type, allowWithoutRecipe: true });
+        } else {
+          await menuAPI.replaceRecipes(menuItemId, recipe.map((ingredient) => ({
+            productId: ingredient.productId,
+            quantity: Number(ingredient.quantity),
+            unit: ingredient.unit.trim(),
+          })), menuData);
+        }
 
         const retainedImageUrls = new Set(images);
         const originalImageUrls = new Set(originalImages.map((image) => image.imageUrl));
@@ -808,7 +822,7 @@ export default function Menu() {
 
       setIsSidebarOpen(false);
       await loadData();
-      showSuccess(editingItem ? 'Plato y receta actualizados' : 'Plato y receta creados');
+      showSuccess(editingItem ? (saveWithoutRecipe ? 'Plato actualizado (sin receta)' : 'Plato y receta actualizados') : 'Plato y receta creados');
     } catch (error: unknown) {
       console.error('Error saving menu item:', error);
       const message = errMsg(error, 'Error al guardar el plato y su receta');

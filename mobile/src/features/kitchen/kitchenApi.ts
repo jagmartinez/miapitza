@@ -1,4 +1,5 @@
 import type { AxiosInstance } from 'axios';
+import type { KitchenPrintApi } from '@web/printing/kitchenCycle';
 import type { KitchenBatch, KitchenConfig } from './kitchenTypes';
 
 export type KitchenActionErrorKind = 'network' | 'already-done' | 'rejected' | 'auth';
@@ -32,7 +33,14 @@ function toActionError(cause: unknown, action: Action): KitchenActionError {
     return new KitchenActionError('rejected', message, code);
 }
 
-export function createKitchenApi(http: AxiosInstance) {
+export function createKitchenApi(http: AxiosInstance): KitchenPrintApi & {
+    config(): Promise<KitchenConfig>;
+    queue(): Promise<KitchenBatch[]>;
+    recent(limit?: number): Promise<KitchenBatch[]>;
+    start(b: BatchRef, key: string): Promise<void>;
+    ready(b: BatchRef, key: string): Promise<void>;
+    release(b: BatchRef, key: string): Promise<void>;
+} {
     async function act(action: Action, b: BatchRef, key: string): Promise<void> {
         try {
             await http.post(
@@ -57,6 +65,26 @@ export function createKitchenApi(http: AxiosInstance) {
         async recent(limit = 10): Promise<KitchenBatch[]> {
             const res = await http.get('/orders/kitchen/recent', { params: { limit } });
             return res.data?.data ?? [];
+        },
+        async pending(branchId) {
+            const res = await http.get('/orders/kitchen/print-jobs/pending', { params: { branchId } });
+            return res.data?.data ?? [];
+        },
+        async claim(jobId, branchId) {
+            const res = await http.post(`/orders/kitchen/print-jobs/${jobId}/claim`, { branchId });
+            return res.data?.data ?? { claimed: false };
+        },
+        async confirm(jobId, token) {
+            const res = await http.post(`/orders/kitchen/print-jobs/${jobId}/printed`, { token });
+            return res.data?.data?.ok === true;
+        },
+        async releaseClaim(jobId, token) {
+            const res = await http.post(`/orders/kitchen/print-jobs/${jobId}/release`, { token });
+            return res.data?.data?.ok === true;
+        },
+        async reprintBatch(batchId, branchId) {
+            const res = await http.post(`/orders/kitchen/batches/${batchId}/reprint`, { branchId });
+            return res.data.data;
         },
         start: (b: BatchRef, key: string) => act('start', b, key),
         ready: (b: BatchRef, key: string) => act('ready', b, key),

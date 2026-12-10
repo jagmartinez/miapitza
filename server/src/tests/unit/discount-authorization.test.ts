@@ -438,6 +438,7 @@ describe('DiscountAuthorizationService.verifySupervisor', () => {
         ['supervisor of another company', () => infra({ sup: supervisor({ companyId: 9 }) }), {}],
         ['inactive supervisor', () => infra({ sup: supervisor({ status: 'INACTIVE' }) }), {}],
         ['supervisor without a PIN', () => infra({ sup: supervisor({ pinHash: null }) }), {}],
+        ['supervisor still holding an admin-assigned temporary PIN', () => infra({ sup: supervisor({ pinMustChange: true }) }), {}],
         ['supervisor whose own limit is lower', () => infra({
             sup: supervisor({ role: { name: 'CAJERO', maxDiscountPercent: 20, permissions: [{ name: 'orders.discount.authorize' }] } }),
         }), {}],
@@ -647,7 +648,7 @@ describe('DiscountAuthorizationService.listSupervisors', () => {
             { id: 51, name: 'Mario', initials: 'M', color: null },
         ]);
         const where = (find.mock.calls[0][0] as { where: Record<string, unknown> }).where;
-        expect(where).toMatchObject({ companyId: 5, status: 'ACTIVE', pinHash: { not: null }, id: { not: 21 } });
+        expect(where).toMatchObject({ companyId: 5, status: 'ACTIVE', pinHash: { not: null }, pinMustChange: false, id: { not: 21 } });
         expect(JSON.stringify(find.mock.calls[0][0])).toContain('orders.discount.authorize');
         expect(JSON.stringify(list)).not.toMatch(/pin/i);
     });
@@ -1004,7 +1005,7 @@ describe('removing or shrinking unsent lines re-caps the manual discount', () =>
                 payments: [], discount: o.discount, discountCode: null, tipAmount: 0,
             },
         };
-        return {
+        const tx = {
             $queryRaw: jest.fn(async () => []),
             orderItem: {
                 findFirst: jest.fn(async (_a: unknown) => ({ orderId: 41 })),
@@ -1038,6 +1039,9 @@ describe('removing or shrinking unsent lines re-caps the manual discount', () =>
                 create: jest.fn(async (_args: unknown) => ({})),
             },
         };
+        // The scoped orderId lookup runs outside the transaction (before the Order lock).
+        jest.spyOn(prisma.orderItem, 'findFirst').mockImplementation(((a: unknown) => tx.orderItem.findFirst(a)) as never);
+        return tx;
     }
     const orderUpdate = (tx: ReturnType<typeof lineTx>) =>
         (tx.order.update.mock.calls[0][0] as { data: Record<string, number> }).data;

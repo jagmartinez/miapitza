@@ -1,4 +1,6 @@
-import { printOrShare, printOut, PrinterUnavailable } from './printOut';
+import { invoiceTicket, orderTicket } from '@web/printing/escpos/templates';
+import { PrinterError } from '@web/printing/transport';
+import { printOrShare, printOut, PrinterUnavailable, setPrintService } from './printOut';
 
 const share = vi.fn();
 const writeFile = vi.fn();
@@ -53,5 +55,51 @@ describe('printOut', () => {
         readdir.mockRejectedValue(new Error('nope'));
         await printOut.sharePdf(new Blob(['%PDF']), 'factura-2.pdf');
         expect(share).toHaveBeenCalledTimes(2);
+    });
+});
+
+describe('printOut.printInvoice', () => {
+    const cfg = { codePage: 'CP850', codePageIndex: 2 };
+    const snap = { orderId: 7, items: [{ name: 'Pizza', quantity: 1, price: 10, subtotal: 10 }], grossSubtotal: 10, discount: 0, subtotal: 10, tax: 0, tipAmount: 0, total: 10, branchName: 'Centro', companyName: 'Mia', companyRuc: '1', date: '2026-12-08T18:42:00Z', invoiceNumber: 'PRE-1', currencySymbol: 'C$' } as never;
+    afterEach(() => setPrintService(null));
+
+    it('prints the cuenta with invoiceTicket and the configured code page', async () => {
+        const printBytes = vi.fn().mockResolvedValue(undefined);
+        setPrintService({ config: async () => cfg, printBytes, printTest: vi.fn() } as never);
+        await printOut.printInvoice(async () => snap, 'cuenta');
+        const build = printBytes.mock.calls[0][0] as (c: unknown) => Uint8Array;
+        expect(Array.from(build(cfg))).toEqual(Array.from(invoiceTicket(snap, 'cuenta', cfg as never)));
+    });
+
+    it('without configuration it fails not-configured before loading anything', async () => {
+        const load = vi.fn();
+        setPrintService({ config: async () => null, printBytes: vi.fn(), printTest: vi.fn() } as never);
+        await expect(printOut.printInvoice(load, 'factura')).rejects.toMatchObject({ kind: 'not-configured' });
+        await expect(printOut.printInvoice(load, 'factura')).rejects.toBeInstanceOf(PrinterError);
+        expect(load).not.toHaveBeenCalled();
+        await expect(printOut.configured()).resolves.toBe(false);
+    });
+});
+
+describe('printOut.printComanda', () => {
+    const cfg = { codePage: 'CP850', codePageIndex: 2 };
+    const order = { table: 'Mesa 5', date: '2026-12-08T18:42:00Z', items: [{ quantity: 1, name: 'Pizza', modifiers: [], notes: null }] };
+    afterEach(() => setPrintService(null));
+
+    it('prints the order ticket with the configured code page', async () => {
+        const printBytes = vi.fn().mockResolvedValue(undefined);
+        setPrintService({ config: async () => cfg, printBytes, printTest: vi.fn() } as never);
+        await printOut.printComanda(order);
+        const build = printBytes.mock.calls[0][0] as (c: unknown) => Uint8Array;
+        expect(Array.from(build(cfg))).toEqual(Array.from(orderTicket(order, cfg as never)));
+    });
+
+    it('fails not-configured without a printer and unavailable without a print service', async () => {
+        const printBytes = vi.fn();
+        setPrintService({ config: async () => null, printBytes, printTest: vi.fn() } as never);
+        await expect(printOut.printComanda(order)).rejects.toMatchObject({ kind: 'not-configured' });
+        expect(printBytes).not.toHaveBeenCalled();
+        setPrintService(null);
+        await expect(printOut.printComanda(order)).rejects.toBeInstanceOf(PrinterUnavailable);
     });
 });

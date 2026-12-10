@@ -140,6 +140,32 @@ describe('AuthService.pinLogin', () => {
         expect(sessionCreate).not.toHaveBeenCalled();
     });
 
+    it('accepts staff whose primary role is EMPLEADO and who also hold MESERO', async () => {
+        withDeviceAndUser(waiter({
+            role: { id: 9, name: 'EMPLEADO', permissions: [] },
+            userRoles: [{ role: { id: 3, name: 'MESERO', permissions: [{ name: 'orders.create' }] } }],
+        }));
+        mockInfra();
+        await expect(AuthService.pinLogin(input())).resolves.toHaveProperty('token');
+    });
+
+    it('rejects EMPLEADO alone and EMPLEADO + MESERO carrying ADMIN', async () => {
+        const find = withDeviceAndUser(waiter({ role: { id: 9, name: 'EMPLEADO', permissions: [] } }));
+        const { sessionCreate } = mockInfra();
+        jest.spyOn(loginAttemptService, 'recordFailure').mockResolvedValue(undefined);
+        await expect(AuthService.pinLogin(input())).rejects.toThrow(GENERIC);
+
+        find.mockResolvedValue(waiter({
+            role: { id: 9, name: 'EMPLEADO', permissions: [] },
+            userRoles: [
+                { role: { id: 3, name: 'MESERO', permissions: [] } },
+                { role: { id: 1, name: 'ADMIN', permissions: [] } },
+            ],
+        }) as never);
+        await expect(AuthService.pinLogin(input())).rejects.toThrow(GENERIC);
+        expect(sessionCreate).not.toHaveBeenCalled();
+    });
+
     it('rejects users without a pinHash and wrong PINs, recording each failure', async () => {
         const find = withDeviceAndUser(waiter({ pinHash: null }));
         mockInfra();
@@ -240,8 +266,22 @@ describe('AuthService.deviceRoster', () => {
         const args = find.mock.calls[0][0] as { where: Record<string, unknown>; select: Record<string, boolean> };
         expect(args.select).toEqual({ id: true, name: true, color: true });
         expect(args.where).toMatchObject({ companyId: 5, status: 'ACTIVE', pinHash: { not: null } });
+        // Expired temporary PINs (older than 48 h, or undated) are not offered.
+        const expired = (args.where.AND as Array<Record<string, unknown>>)[2] as {
+            NOT: { pinMustChange: boolean; OR: Array<{ pinUpdatedAt: null | { lt: Date } }> };
+        };
+        expect(expired.NOT.pinMustChange).toBe(true);
+        expect(expired.NOT.OR[0]).toEqual({ pinUpdatedAt: null });
+        const cutoff = (expired.NOT.OR[1].pinUpdatedAt as { lt: Date }).lt.getTime();
+        expect(Math.abs(Date.now() - 48 * 3600e3 - cutoff)).toBeLessThan(60_000);
         expect(JSON.stringify(args.where)).toContain('MESERO');
         expect(JSON.stringify(args.where)).not.toContain('ADMIN');
+        // EMPLEADO may accompany a PIN role, but a PIN role is still required.
+        expect(JSON.stringify(args.where)).toContain('EMPLEADO');
+        expect(args.where).toMatchObject({
+            AND: [{ OR: [{ role: { name: { in: expect.not.arrayContaining(['EMPLEADO']) } } },
+                { userRoles: { some: { role: { name: { in: expect.not.arrayContaining(['EMPLEADO']) } } } } }] }, expect.anything(), expect.anything()],
+        });
     });
 
     it('rejects kitchen and unknown devices', async () => {

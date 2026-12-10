@@ -13,8 +13,9 @@ import { useBackBlock } from '../survey/useBackBlock';
 import { createSurveyApi } from '../survey/surveyApi';
 import { TablesScreen, type OrderIntent } from './tables/TablesScreen';
 import { useReadyInbox } from './readyInbox';
+import { PrinterScreen } from '../print/PrinterScreen';
 
-type Route = { name: 'tables' } | { name: 'inventory' } | { name: 'cash' } | { name: 'cashCount'; shiftId: number; mode: 'partial' | 'close' } | { name: 'cashReport'; shiftId: number } | { name: 'survey'; orderId: number; waiterName: string } | { name: 'order'; orderId: OrderRef; intent?: OrderIntent; tableId?: number; tableNumber?: string };
+type Route = { name: 'tables' } | { name: 'printer' } | { name: 'inventory' } | { name: 'cash' } | { name: 'cashCount'; shiftId: number; mode: 'partial' | 'close' } | { name: 'cashReport'; shiftId: number } | { name: 'survey'; orderId: number; waiterName: string } | { name: 'order'; orderId: OrderRef; intent?: OrderIntent; tableId?: number; tableNumber?: string };
 
 // The order screen is the biggest waiter chunk: it loads when the first order opens.
 const OrderScreen = lazy(() => import('./order/OrderScreen').then((m) => ({ default: m.OrderScreen })));
@@ -29,7 +30,7 @@ const loadingFallback = <main className="screen"><p className="muted">Cargandoâ€
 
 const STALE_URLS = ['/orders/active', '/tables/plan'];
 
-export function WaiterHome({ session, services, onSwitchUser, branchName }: { session: Session; services: Pick<Services, 'http' | 'sessions' | 'realtime'>; onSwitchUser: () => void; branchName?: string | null }) {
+export function WaiterHome({ session, services, onSwitchUser, branchName }: { session: Session; services: Pick<Services, 'http' | 'sessions' | 'realtime' | 'printService' | 'deviceApi'>; onSwitchUser: () => void; branchName?: string | null }) {
     const [data, setData] = useState<WaiterData | null>(null);
     const [failed, setFailed] = useState(false);
     const [route, setRoute] = useState<Route>({ name: 'tables' });
@@ -95,6 +96,10 @@ export function WaiterHome({ session, services, onSwitchUser, branchName }: { se
         );
     }
 
+    if (route.name === 'printer') {
+        return <PrinterScreen services={services} user={session.user} onBack={() => setRoute({ name: 'tables' })} />;
+    }
+
     if (route.name === 'cash') {
         return (
             <Suspense fallback={loadingFallback}>
@@ -145,6 +150,7 @@ export function WaiterHome({ session, services, onSwitchUser, branchName }: { se
                     tableNumber={route.tableNumber}
                     intent={route.intent}
                     readyCount={inbox.notices.filter((n) => n.orderId !== openedId).length}
+                    branchName={branchName}
                     invalidate={invalidate}
                     loadCash={loadCash}
                     onOpenCash={() => setRoute({ name: 'cash' })}
@@ -168,6 +174,7 @@ export function WaiterHome({ session, services, onSwitchUser, branchName }: { se
             onSwitchUser={onSwitchUser}
             onOpenCash={() => setRoute({ name: 'cash' })}
             onOpenInventory={() => setRoute({ name: 'inventory' })}
+            onOpenPrinter={() => setRoute({ name: 'printer' })}
         />
     );
 }

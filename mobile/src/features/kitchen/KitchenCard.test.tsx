@@ -146,4 +146,21 @@ describe('KitchenCard', () => {
         expect(screen.getByText('Anulado')).toBeInTheDocument();
         expect(screen.getByText('1 × Pizza').closest('li')).not.toHaveClass('is-void');
     });
+
+    it('shows Sin imprimir only when printedAt is null, and Reimprimir calls onReprint', () => {
+        const onReprint = vi.fn();
+        const { rerender } = render(<KitchenCard batch={mk({ printJobId: 4, printedAt: null })} {...base} onReprint={onReprint} />);
+        expect(screen.getByText('Sin imprimir')).toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: 'Reimprimir' }));
+        expect(onReprint).toHaveBeenCalledTimes(1);
+        rerender(<KitchenCard batch={mk({ printJobId: 4, printedAt: '2026-11-21T10:01:00.000Z' })} {...base} onReprint={onReprint} />);
+        expect(screen.queryByText('Sin imprimir')).toBeNull();
+        expect(screen.getByRole('button', { name: 'Reimprimir' })).toBeInTheDocument();
+    });
+
+    it('without a printer (no onReprint) shows neither Sin imprimir nor Reimprimir', () => {
+        render(<KitchenCard batch={mk({ printedAt: null })} {...base} />);
+        expect(screen.queryByText('Sin imprimir')).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Reimprimir' })).toBeNull();
+    });
 });

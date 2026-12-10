@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spike impresión BT (DESECHABLE)</title>
+<style>
+  body { font-family: sans-serif; margin: 16px; }
+  button { font-size: 18px; padding: 12px 16px; margin: 6px 6px 6px 0; }
+  select { font-size: 16px; padding: 6px; }
+  label { font-size: 16px; }
+  pre { background: #f3f3f3; padding: 10px; white-space: pre-wrap; min-height: 160px; font-size: 14px; }
+</style>
+</head>
+<body>
+<h2>Spike impresión Bluetooth (DESECHABLE)</h2>
+<p>Página de prueba para la PR-350BT por Web Serial. No se integra en la app.</p>
+
+<button id="btnPair">Emparejar</button>
+<button id="btnPorts">Ver puertos guardados</button>
+<br>
+<button id="btnTest">Probar CP850/1252/858</button>
+<br>
+<label>Codificación de la comanda:
+  <select id="sel">
+    <option value="2">CP850 (2)</option>
+    <option value="16">WPC1252 (16)</option>
+    <option value="19">CP858 (19)</option>
+  </select>
+</label>
+<br>
+<button id="btnOrder">Comanda de ejemplo</button>
+
+<pre id="log"></pre>
+
+<script>
+const ESC = 0x1B, GS = 0x1D, LF = 0x0A;
+
+// Tablas mínimas: solo los caracteres que necesitamos. ASCII pasa directo;
+// lo que no esté en la tabla se imprime como '?'.
+const ENC = {
+  2:  { name: 'CP850', map: { 'á': 0xA0, 'é': 0x82, 'í': 0xA1, 'ó': 0xA2, 'ú': 0xA3, 'ñ': 0xA4, 'Ñ': 0xA5, '¿': 0xA8, '¡': 0xAD } },
+  16: { name: 'WPC1252', map: { 'á': 0xE1, 'é': 0xE9, 'í': 0xED, 'ó': 0xF3, 'ú': 0xFA, 'ñ': 0xF1, 'Ñ': 0xD1, '¿': 0xBF, '¡': 0xA1, '€': 0x80 } },
+  19: { name: 'CP858', map: { 'á': 0xA0, 'é': 0x82, 'í': 0xA1, 'ó': 0xA2, 'ú': 0xA3, 'ñ': 0xA4, 'Ñ': 0xA5, '¿': 0xA8, '¡': 0xAD, '€': 0xD5 } }
+};
+
+function encode(text, idx) {
+  const map = ENC[idx].map;
+  const out = [];
+  for (const ch of text) {
+    const c = ch.codePointAt(0);
+    if (c < 128) out.push(c);
+    else if (map[ch] !== undefined) out.push(map[ch]);
+    else out.push(0x3F);
+  }
+  return out;
+}
+
+function init()        { return [ESC, 0x40]; }                 // ESC @
+function selectPage(n) { return [ESC, 0x74, n]; }              // ESC t n
+function line(text, n) { return [...encode(text, n), LF]; }
+function dbl(on)       { return [GS, 0x21, on ? 0x11 : 0x00]; } // GS ! (doble alto y ancho)
+function cut()         { return [GS, 0x56, 0x42, 0x00]; }     // GS V 66 0
+
+function testJob() {
+  const out = [];
+  for (const idx of [2, 16, 19]) {
+    out.push(...init(), ...selectPage(idx));
+    out.push(...line('á é í ó ú ñ Ñ ¿ ¡ €', idx));
+    out.push(...line('Pagina ' + idx + ' ' + ENC[idx].name, idx));
+    out.push(LF, LF, LF, ...cut());
+  }
+  return out;
+}
+
+function orderJob(idx) {
+  return [
+    ...init(), ...selectPage(idx),
+    ...line('MESA 5', idx),
+    ...dbl(true), ...line('1x Pizza Napolitana', idx), ...line('2x Café ñandú', idx), ...dbl(false),
+    ...line('Sin cebolla: ¿sí? ¡ok!', idx),
+    ...line('Total: 25.00 €', idx),
+    LF, LF, LF, ...cut()
+  ];
+}
+
+const logEl = document.getElementById('log');
+function log(msg) {
+  logEl.textContent += '[' + new Date().toLocaleTimeString() + '] ' + msg + '\n';
+}
+
+let port = null;
+
+async function getPort() {
+  if (port) return port;
+  const ports = await navigator.serial.getPorts();
+  if (ports.length) { port = ports[0]; return port; }
+  throw new Error('No hay puerto. Pulsa "Emparejar" primero.');
+}
+
+async function listPorts() {
+  if (!navigator.serial) { log('Web Serial no disponible (usa Chrome con contexto seguro).'); return; }
+  const ports = await navigator.serial.getPorts();
+  log('getPorts(): ' + ports.length + ' puerto(s)');
+  ports.forEach((p, i) => log('  [' + i + '] ' + JSON.stringify(p.getInfo())));
+}
+
+async function send(bytes, label) {
+  const t0 = performance.now();
+  try {
+    if (!navigator.serial) throw new Error('Web Serial no disponible (usa Chrome con contexto seguro).');
+    const p = await getPort();
+    log(label + ': abriendo puerto a 9600...');
+    await p.open({ baudRate: 9600 });
+    const w = p.writable.getWriter();
+    try {
+      for (let i = 0; i < bytes.length; i += 512) {
+        await w.write(new Uint8Array(bytes.slice(i, i + 512)));
+      }
+    } finally {
+      w.releaseLock();
+    }
+    log(label + ': OK, ' + bytes.length + ' bytes en ' + Math.round(performance.now() - t0) + ' ms');
+  } catch (e) {
+    log(label + ': ERROR ' + e.name + ': ' + e.message + ' (tras ' + Math.round(performance.now() - t0) + ' ms)');
+  } finally {
+    if (port) { try { await port.close(); } catch (_) {} }
+  }
+}
+
+document.getElementById('btnPair').onclick = async () => {
+  try {
+    port = await navigator.serial.requestPort();
+    log('Emparejado: ' + JSON.stringify(port.getInfo()));
+  } catch (e) {
+    log('Emparejar: ' + e.name + ': ' + e.message);
+  }
+};
+
+document.getElementById('btnPorts').onclick = () => listPorts().catch(e => log('getPorts: ' + e.message));
+
+document.getElementById('btnTest').onclick = () => send(testJob(), 'Prueba CP850/1252/858');
+
+document.getElementById('btnOrder').onclick = () => {
+  const idx = parseInt(document.getElementById('sel').value, 10);
+  send(orderJob(idx), 'Comanda (' + ENC[idx].name + ')');
+};
+
+if (navigator.serial) {
+  listPorts().catch(e => log('getPorts: ' + e.message));
+} else {
+  log('Web Serial no disponible (usa Chrome con contexto seguro).');
+}
+</script>
+</body>
+</html>

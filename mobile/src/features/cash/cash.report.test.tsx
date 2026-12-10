@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { PrintOut } from '../print/printOut';
 import { PrinterUnavailable } from '../print/printOut';
+import { PrinterError } from '@web/printing/transport';
 import { reportOf } from '../print/reportFixture';
 import { CloseReportScreen } from './CloseReportScreen';
 import { ShiftHistoryScreen } from './ShiftHistoryScreen';
@@ -83,6 +84,21 @@ describe('CloseReportScreen', () => {
         expect(text.trimEnd().split('\n').pop()).toMatch(/^Impreso \d\d\/\d\d\/\d{4} \d\d:\d\d · Carla Cajera$/);
         expect(await screen.findByRole('status')).toHaveTextContent('No hay impresora');
         await waitFor(() => expect(screen.getByRole('button', { name: 'Imprimir ticket' })).toBeEnabled());
+    });
+
+    it('Imprimir ticket prints over Bluetooth and, if the printer fails, opens the share sheet saying why', async () => {
+        const ok = printer({ print: vi.fn().mockResolvedValue(undefined) as never });
+        setup({ printer: ok });
+        fireEvent.click(await screen.findByRole('button', { name: 'Imprimir ticket' }));
+        await waitFor(() => expect(ok.print).toHaveBeenCalledTimes(1));
+        expect(ok.print.mock.calls[0][0]).toContain('CIERRE DE CAJA');
+        expect(ok.shareText).not.toHaveBeenCalled();
+        cleanup();
+        const bad = printer({ print: vi.fn().mockRejectedValue(new PrinterError('unavailable')) as never });
+        setup({ printer: bad });
+        fireEvent.click(await screen.findByRole('button', { name: 'Imprimir ticket' }));
+        await waitFor(() => expect(bad.shareText).toHaveBeenCalledTimes(1));
+        expect(await screen.findByRole('status')).toHaveTextContent('Impresora apagada o fuera de alcance');
     });
 
     it('Enviar shares the ticket text and a print failure shows a message', async () => {

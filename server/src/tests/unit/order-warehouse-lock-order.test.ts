@@ -31,7 +31,7 @@ function recordingTx(order: Row) {
             update: jest.fn(async (args: { data: Row }) => ({ ...order, ...args.data }))
         },
         orderItem: { updateMany: jest.fn(async (_args: unknown) => ({ count: 1 })) },
-        user: { findFirst: jest.fn(async () => ({ id: 8 })) },
+        user: { findFirst: jest.fn(async () => ({ id: 8 })), findUnique: jest.fn(async () => ({ name: 'Admin' })) },
         warehouse: { findFirst: jest.fn(async () => ({ id: 2 })) },
         auditLog: { create: jest.fn(async () => ({})) }
     };
