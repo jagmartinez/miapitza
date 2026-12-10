@@ -81,7 +81,7 @@ function crearNovedades(cfg: DotConfig): ReadToolDef<typeof shapeNovedades> {
         inputSchema: shapeNovedades,
         gate: { tipo: 'autenticado', requiereEmpresa: true },
         async run(args, t) {
-            const inicio = Date.now();
+            const inicio = t.inicioMs ?? Date.now();
             const { companyId, userId } = t.ctx;
             const now = await dbNow();
 
@@ -134,7 +134,7 @@ function crearNovedades(cfg: DotConfig): ReadToolDef<typeof shapeNovedades> {
             }
             let resumen = filas.length === 0
                 ? 'Sin novedades.'
-                : `${filas.length} novedades: ${[...conteo.entries()].map(([titulo, n]) => `${n} ${titulo}`).join(', ')}${hayMas ? ', hay más; confirma estas y vuelve a llamar' : ''}.`;
+                : `${filas.length} ${filas.length === 1 ? 'novedad' : 'novedades'}: ${[...conteo.entries()].map(([titulo, n]) => `${n} ${titulo}`).join(', ')}${hayMas ? ', hay más; confirma estas y vuelve a llamar' : ''}.`;
             if (estado) resumen += ' Incluye el estado actual del restaurante.';
 
             return {

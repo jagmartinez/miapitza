@@ -33,6 +33,25 @@ const flush = async () => {
     for (let i = 0; i < 80; i += 1) await Promise.resolve();
 };
 
+describe('logDotAlerts', () => {
+    it('si el latido CANAL_CAIDO falla, las alertas de seguridad (REVOCACION y RECHAZO) se registran igual', async () => {
+        const { logDotAlerts } = require('../../../dot-connector/maintenance') as typeof import('../../../dot-connector/maintenance');
+        const logs: string[] = [];
+        jest.spyOn(console, 'log').mockImplementation((...a: unknown[]) => { logs.push(a.map(String).join(' ')); });
+        const when = new Date('2026-12-10T12:00:00Z');
+        jest.spyOn(prisma.oAuthGrant, 'findMany').mockImplementation((async (args: any) => {
+            if (args?.where?.revokedAt?.gt) return [{ familyId: 'fam-1', companyId: 3, revokedReason: 'SEGURIDAD', revokedAt: when }];
+            throw new Error('latido caído'); // empresasConConexion
+        }) as never);
+        jest.spyOn(prisma.dotRejectedAttempt, 'findMany').mockResolvedValue([{ kind: 'CLIENTE', value: 'x', createdAt: when }] as never);
+        const n = await logDotAlerts(new Date(when.getTime() - 60_000), new Date(when.getTime() + 60_000));
+        expect(n).toBe(2);
+        const eventos = logs.filter(l => l.includes('"event":"dot_alerta"')).map(l => JSON.parse(l).tipo);
+        expect(eventos).toEqual(['REVOCACION', 'RECHAZO']);
+        expect(logs.some(l => l.includes('dot_mantenimiento_error') && l.includes('canal_caido'))).toBe(true);
+    });
+});
+
 describe('startDotMaintenance', () => {
     let stop: (() => void) | null = null;
     beforeEach(() => {

@@ -352,6 +352,15 @@ describe('novedades: aislamiento por empresa y entrega por usuario', () => {
         expect(idsDe(await llamar(u1, 'novedades'))).toContain(tarde);
     });
 
+    it('confirmar_novedades como primera llamada no cuenta como lectura: la primera lectura real trae estadoActual', async () => {
+        const A = await seedMundo(A_MARK, 1);
+        const u1 = await conectar(A, A.admins[0]);
+        await llamar(u1, 'confirmar_novedades', { ids: [A.nov.rh] });
+        expect(await prisma.dotNovedadesLector.findUnique({ where: { userId: A.admins[0] } })).toBeNull();
+        const r = await llamar(u1, 'novedades');
+        expect(r.structuredContent!.estadoActual).toBeDefined();
+    });
+
     it('cada llamada deja AuditLog DOT_TOOL_READ con la tool', async () => {
         const A = await seedMundo(A_MARK, 1);
         const u1 = await conectar(A, A.admins[0]);

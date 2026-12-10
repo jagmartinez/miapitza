@@ -103,8 +103,13 @@ export async function logDotAlerts(since: Date, until: Date): Promise<number> {
         listGrantsRevokedBetween(since, until),
         listRejectionsBetween(since, until),
     ]);
-    // Antes de registrar nada: si el latido falla, el ciclo reintenta la misma ventana sin repetir líneas.
-    const canalCaido = await logCanalCaido(until);
+    // Su fallo nunca debe impedir las alertas de seguridad: se registra y sigue (el latido se reintenta en el próximo ciclo).
+    let canalCaido = 0;
+    try {
+        canalCaido = await logCanalCaido(until);
+    } catch (error) {
+        logDot('dot_mantenimiento_error', { fase: 'canal_caido', error: error instanceof Error ? error : String(error) });
+    }
     for (const g of revocadas) {
         logDot('dot_alerta', { tipo: 'REVOCACION', companyId: g.companyId, familyId: g.familyId, motivo: g.revokedReason, en: g.revokedAt });
     }

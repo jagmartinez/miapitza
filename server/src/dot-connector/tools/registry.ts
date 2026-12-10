@@ -25,6 +25,8 @@ export interface ToolCtx {
     tz: string;
     moneda: string;
     datosA: string;
+    /** `Date.now()` al empezar el presupuesto de la tool (antes de resolver moneda y hora). */
+    inicioMs?: number;
 }
 
 export interface ReadToolDef<S extends ZodRawShape> {
@@ -198,9 +200,10 @@ async function runTool(
             return errorResult(`No tienes permiso para esta consulta (${denied})`);
         }
         const outcome = await withBudget(async () => {
+            const inicioMs = Date.now();
             const moneda = await monedaDe(ctx.companyId);
             const datosA = horaLocal(new Date(), ctx.timezone);
-            const t: ToolCtx = { ctx, familyId, clientId, tz: ctx.timezone, moneda, datosA };
+            const t: ToolCtx = { ctx, familyId, clientId, tz: ctx.timezone, moneda, datosA, inicioMs };
             const out = decision
                 ? await (def as DecisionToolDef<any>).run(args, t, decision.deps)
                 : await (def as ReadToolDef<any>).run(args, t);

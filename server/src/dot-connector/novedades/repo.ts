@@ -193,6 +193,10 @@ export async function confirmarEntregas(
 
 // ---------------------------------------------------------------- Lector
 
+/**
+ * `leidoEn` solo lo marcan las lecturas de `novedades`. Confirmar no crea el lector (sería una lectura falsa que
+ * suprime el estado actual de la primera lectura y el latido): solo anota `confirmadoEn` si el lector ya existe.
+ */
 export async function tocarLector(
     userId: number,
     companyId: number,
@@ -200,18 +204,21 @@ export async function tocarLector(
     campo: 'leidoEn' | 'confirmadoEn',
     db: Db = prisma,
 ): Promise<void> {
-    const actualizar = () =>
-        db.dotNovedadesLector.update({ where: { userId }, data: { companyId, [campo]: now } });
+    if (campo === 'confirmadoEn') {
+        await db.dotNovedadesLector.updateMany({ where: { userId }, data: { companyId, confirmadoEn: now } });
+        return;
+    }
     try {
         await db.dotNovedadesLector.upsert({
             where: { userId },
-            create: { userId, companyId, leidoEn: now, confirmadoEn: campo === 'confirmadoEn' ? now : null },
-            update: { companyId, [campo]: now },
+            create: { userId, companyId, leidoEn: now },
+            update: { companyId, leidoEn: now },
         });
     } catch (e) {
         // MySQL no tiene upsert nativo: dos primeras lecturas simultáneas chocan en la clave única.
-        if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') await actualizar();
-        else throw e;
+        if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') {
+            await db.dotNovedadesLector.update({ where: { userId }, data: { companyId, leidoEn: now } });
+        } else throw e;
     }
 }
 

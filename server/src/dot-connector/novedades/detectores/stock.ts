@@ -35,7 +35,7 @@ const item = (b: Bajo) => ({ productoId: b.productId, existencia: b.currentStock
  * así que dos réplicas se serializan sin interbloqueo y la segunda ya no gana nada.
  */
 async function bloquear(tx: Prisma.TransactionClient, companyId: number, claves: string[]): Promise<void> {
-    await tx.$queryRaw`SELECT id FROM \`DotDetectorEstado\` WHERE companyId = ${companyId} AND clave IN (${Prisma.join(claves)}) ORDER BY id FOR UPDATE`;
+    await tx.$queryRaw`SELECT id FROM \`DotDetectorEstado\` WHERE companyId = ${companyId} AND clave IN (${Prisma.join(claves)}) ORDER BY clave FOR UPDATE`;
 }
 
 const hash16 = (partes: string[]): string => createHash('sha256').update([...partes].sort().join(',')).digest('hex').slice(0, 16);

@@ -215,6 +215,21 @@ describe('tools novedades y confirmar_novedades', () => {
         expect(tocar()).not.toHaveBeenCalled();
     });
 
+    it('el presupuesto se mide desde el inicio de la tool: una moneda lenta (7,7 s) deja sin registrar la entrega', async () => {
+        jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+        pendientes().mockResolvedValue({ filas: [fila()], hayMas: false });
+        w.resolve.mockImplementation(() => new Promise(resolve => setTimeout(() => resolve({
+            currency_symbol: { key: 'currency_symbol', value: 'C$', source: 'company', companyValue: 'C$' },
+        } as never), 7700)));
+        const conn = await conectar();
+        const p = conn.call('novedades');
+        await jest.advanceTimersByTimeAsync(7800);
+        const r = await p;
+        expect(r.isError).toBeFalsy();
+        expect(registrar()).not.toHaveBeenCalled();
+        expect(tocar()).not.toHaveBeenCalled();
+    });
+
     it('urgentes primero aunque sean más recientes', async () => {
         const vieja = fila({ visibleDesde: new Date(T.getTime() - 5 * HOUR) });
         const urgente = fila({ urgente: true, tipo: 'caja_descuadrada', datos: { turnoId: 60, diferencia: -80, tolerancia: 50, forzado: false }, visibleDesde: T });
@@ -263,7 +278,7 @@ describe('tools novedades y confirmar_novedades', () => {
         pendientes().mockResolvedValue({ filas: [fila()], hayMas: true });
         const r = await leer({ limite: 1 });
         expect(datos(r).hayMas).toBe(true);
-        expect(r.content[0].text).toBe('1 novedades: 1 Cliente inconforme, hay más; confirma estas y vuelve a llamar.');
+        expect(r.content[0].text).toBe('1 novedad: 1 Cliente inconforme, hay más; confirma estas y vuelve a llamar.');
         expect(pendientes().mock.calls[0][3]).toBe(1);
     });
 
