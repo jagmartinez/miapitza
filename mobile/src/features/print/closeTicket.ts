@@ -1,19 +1,14 @@
 import type { ShiftReport } from '../../data/cashTypes';
 import { reportView } from '../cash/reportModel';
 
-import { TICKET_WIDTH, ticketText } from '@web/printing/escpos';
+import { formatAmount, labelValue, TICKET_WIDTH, ticketText } from '@web/printing/escpos';
 import { CASH_DENOMINATIONS } from '@web/utils/cashDenominations';
 
 // Kept here so existing importers of closeTicket don't break.
 export { TICKET_WIDTH, ticketText };
 
-/** Group thousands and always show two decimals; no locale involved, so the ticket is identical on every device. */
-const num = (value: number) => {
-    const v = Number.isFinite(value) ? value : 0; // a malformed amount prints 0.00, never NaN
-    const sign = v < 0 ? '-' : '';
-    const [whole, dec] = Math.abs(v).toFixed(2).split('.');
-    return `${sign}${whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',')}.${dec}`;
-};
+/** Thousands separator and two decimals, shared with the web ticket (a malformed amount prints 0.00). */
+const num = formatAmount;
 /** Exchange rate: at least 2 decimals, up to the 4 the keypad allows (so US$ x TC multiplies out on paper). */
 const rate4 = (v: number) => {
     if (!Number.isFinite(v)) return '0.00';
@@ -22,7 +17,9 @@ const rate4 = (v: number) => {
 };
 const nio = (v: number) => `C$ ${num(v)}`;
 const usd = (v: number) => `US$ ${num(v)}`;
-const whole = (v: number) => (Number.isInteger(v) ? num(v).slice(0, -3) : Number.isFinite(v) ? String(v) : '0');
+const whole = (v: number) => (Number.isInteger(v) ? String(v) : Number.isFinite(v) ? String(v) : '0');
+/** Denomination as the web ticket prints it: 1000, 0.50. */
+const den = (v: number) => (Number.isInteger(v) ? String(v) : num(v));
 
 const pad2 = (n: number) => String(n).padStart(2, '0');
 const stamp = (value: Date | string | null | undefined): string => {
@@ -101,29 +98,28 @@ export function closeTicket(report: ShiftReport, opts: TicketOptions = {}): stri
     if (v.tips != null) add(row('  Propinas', nio(v.tips)));
 
     if (v.totals) {
-        add(RULE, 'TOTALES', row('  Órdenes cobradas', String(v.totals.ordersPaid)), row('  Facturas', String(v.totals.invoices)), row('  Ticket promedio', nio(v.totals.averageTicket)), row('  Anulaciones', `${v.totals.voidCount} (${nio(v.totals.voidAmount)})`));
+        add(RULE, 'TOTALES', row('  Órdenes cobradas', String(v.totals.ordersPaid)), row('  Facturas', String(v.totals.invoices)), row('  Ticket promedio', nio(v.totals.averageTicket)), ...labelValue('  Anulaciones', `${v.totals.voidCount} (${nio(v.totals.voidAmount)})`, TICKET_WIDTH));
     }
-    if (v.waiters) {
+    if (v.waiters && v.waiters.length > 0) {
         add(RULE, 'POR MESERO');
         for (const w of v.waiters) {
             const total = nio(w.total);
-            const name = wrap(w.name || 'Sin usuario', '', TICKET_WIDTH - total.length - 1);
-            add(row(name[0] ?? '', total), ...name.slice(1), row('  Efectivo', nio(w.cash)), row('  Tarjeta', nio(w.card)), row('  Transferencia', nio(w.transfer)));
+            add(...labelValue(ticketText(w.name || 'Sin usuario'), total, TICKET_WIDTH), row('  Efectivo', nio(w.cash)), row('  Tarjeta', nio(w.card)), row('  Transferencia', nio(w.transfer)));
         }
-        if (v.cashOther !== 0) add(row('Otros movimientos de efectivo', nio(v.cashOther)));
+        if (v.cashOther !== 0) add(...labelValue('Otros movimientos de efectivo', nio(v.cashOther), TICKET_WIDTH));
     }
     // Name on the left (wraps); quantity and amount flush right.
     const salesRows = (title: string, rows: { name: string; quantity: number; amount: number }[]) => {
         add(RULE, title);
         for (const r of rows) {
-            const right = `${whole(r.quantity)}  ${nio(r.amount)}`;
-            const name = wrap(r.name, '', TICKET_WIDTH - right.length - 1);
-            add(row(name[0] ?? '', right), ...name.slice(1));
+            add(...labelValue(ticketText(r.name), `${whole(r.quantity)}  ${nio(r.amount)}`, TICKET_WIDTH));
         }
     };
-    if (v.categories) salesRows('POR CATEGORÍA', v.categories);
-    if (v.products) salesRows('POR PRODUCTO', v.products);
-    if (v.categories || v.products) add('Montos antes de descuento e IVA');
+    const cats = v.categories ?? [];
+    const prods = v.products ?? [];
+    if (cats.length) salesRows('POR CATEGORÍA', cats);
+    if (prods.length) salesRows('POR PRODUCTO', prods);
+    if (cats.length || prods.length) add('Montos antes de descuento e IVA');
 
     add(RULE, 'EFECTIVO C$', row('  Fondo inicial', nio(v.startAmount)), row('  Ventas en efectivo', nio(v.cashSales)), row('  Entradas', nio(v.moneyIn)), row('  Salidas', `-${nio(v.moneyOut)}`));
     if (v.refunds > 0) add(row('  Devoluciones', `-${nio(v.refunds)}`));
@@ -136,11 +132,11 @@ export function closeTicket(report: ShiftReport, opts: TicketOptions = {}): stri
         const countOf = (rows: { denomination: number; count: number }[], d: number) => rows.filter((r) => r.denomination === d).reduce((t, r) => t + r.count, 0);
         add('Córdobas');
         for (const [dens, rows] of [[CASH_DENOMINATIONS.bills, v.bills], [CASH_DENOMINATIONS.coins, v.coins]] as const) {
-            dens.forEach((d) => add(row(`  ${countOf(rows, d)} x ${whole(d)}`, num(d * countOf(rows, d)))));
+            dens.forEach((d) => add(row(`  ${countOf(rows, d)} x C$ ${den(d)}`, nio(d * countOf(rows, d)))));
         }
         add(row('  Subtotal C$', nio(v.nioCounted)));
         add('Dólares');
-        CASH_DENOMINATIONS.usdBills.forEach((d) => add(row(`  ${countOf(v.usdBills, d)} x US$ ${whole(d)}`, usd(d * countOf(v.usdBills, d)))));
+        CASH_DENOMINATIONS.usdBills.forEach((d) => add(row(`  ${countOf(v.usdBills, d)} x US$ ${den(d)}`, usd(d * countOf(v.usdBills, d)))));
         add(row('  Total US$', usd(v.usd)), row(`  Equivale en C$${v.rate != null ? ` (TC ${rate4(v.rate)})` : ''}`, nio(v.usdInNio)));
     }
     add(row('CONTADO', v.counted != null ? nio(v.counted) : '-'));

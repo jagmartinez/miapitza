@@ -72,7 +72,7 @@ describe('closeTicket', () => {
         const LONG = 'Pizza Especial De La Casa Con Extra Queso Y Muchos Ingredientes Importados';
         const rich = () => ({
             ...reportOf(),
-            totals: { ordersPaid: 14, invoices: 6, averageTicket: 142.86, voids: { count: 2, amount: 150 } },
+            totals: { ordersPaid: 9, invoices: 6, averageTicket: 142.86, voids: { count: 2, amount: 150 } },
             byWaiter: [
                 { userId: 1, name: 'Maria Fernanda Del Socorro Gutierrez Altamirano Lopez', cash: 900000.5, card: 600, transfer: 200, total: 900800.5 },
                 { userId: 2, name: 'Juan', cash: 100, card: 0, transfer: 0, total: 100 },
@@ -88,7 +88,8 @@ describe('closeTicket', () => {
             const at = (s: string) => text.indexOf(s.replace('CATEGORIA', 'CATEGORÍA'));
             order.forEach((s) => expect(at(s)).toBeGreaterThan(-1));
             for (let i = 1; i < order.length; i++) expect(at(order[i])).toBeGreaterThan(at(order[i - 1]));
-            expect(text).toMatch(/Órdenes cobradas +14/);
+            expect(text.match(/Órdenes cobradas/g)).toHaveLength(1);
+            expect(text).toMatch(/Órdenes cobradas +9\b/);
             expect(text).toMatch(/Facturas +6/);
             expect(text).toMatch(/Ticket promedio +C\$ 142\.86/);
             expect(text).toMatch(/Anulaciones +2 \(C\$ 150\.00\)/);
@@ -105,11 +106,15 @@ describe('closeTicket', () => {
             const text = closeTicket(reportOf(), opts);
             const rows = text.split('\n').filter((l) => /^ +\d+ x /.test(l));
             expect(rows).toHaveLength(18);
-            expect(text).toMatch(/ {2}0 x 200 +0.00/);
-            expect(text).toMatch(/ {2}2 x 100 +200\.00/);
+            expect(text).toMatch(/ {2}0 x C\$ 200 +C\$ 0\.00/);
+            expect(text).toMatch(/ {2}2 x C\$ 100 +C\$ 200\.00/);
             expect(text).toMatch(/ {2}3 x US\$ 1 +US\$ 3\.00/);
-            expect(text.indexOf('x 1000')).toBeLessThan(text.indexOf('x 0.25'));
-            expect(text.indexOf('x 0.25')).toBeLessThan(text.indexOf('x US$ 100'));
+            const a = text.indexOf('x C$ 1000 ');
+            const b = text.indexOf('x C$ 0.25 ');
+            const c = text.indexOf('x US$ 100 ');
+            expect(a).toBeGreaterThan(-1);
+            expect(b).toBeGreaterThan(a);
+            expect(c).toBeGreaterThan(b);
         });
 
         it('prints no denomination rows without a breakdown', () => {
@@ -121,8 +126,31 @@ describe('closeTicket', () => {
         it('skips the sections on an old API but still says Órdenes cobradas', () => {
             const text = closeTicket(reportOf(), opts);
             for (const s of ['POR MESERO', 'POR PRODUCTO', 'Montos antes', 'Ticket promedio']) expect(text).not.toContain(s);
+            expect(text.match(/Órdenes cobradas/g)).toHaveLength(1);
             expect(text).toMatch(/Órdenes cobradas +14/);
             expect(text).not.toContain('Cobros');
         });
+    });
+
+    it('prints no bare headers when the arrays are empty', () => {
+        const text = closeTicket({ ...reportOf(), byWaiter: [], byCategory: [], byProduct: [], cashOther: 0 }, opts);
+        for (const s of ['POR MESERO', 'POR CATEGORÍA', 'POR PRODUCTO', 'Montos antes']) expect(text).not.toContain(s);
+    });
+
+    it('never cuts long labels: the full text survives across the wrapped lines', () => {
+        const name = 'Pizza Especial De La Casa Con Extra Queso Y Muchos Ingredientes Importados';
+        const report = {
+            ...reportOf(),
+            byWaiter: [{ userId: 1, name: 'Maria Fernanda Del Socorro Gutierrez Altamirano Lopez', cash: 1, card: 0, transfer: 0, total: 900800.5 }],
+            cashOther: 34,
+            byCategory: [{ name, quantity: 999, amount: 123456.78 }],
+            byProduct: [{ name, quantity: 999, amount: 123456.78 }],
+        };
+        const text = closeTicket(report, opts);
+        const flat = text.replace(/\s+/g, ' ');
+        expect(flat).toContain('Maria Fernanda Del Socorro Gutierrez Altamirano Lopez');
+        expect(flat).toContain('Otros movimientos de efectivo C$ 34.00');
+        expect(flat.split(name).length - 1).toBe(2);
+        expect(text.split('\n').every((l) => l.length <= TICKET_WIDTH)).toBe(true);
     });
 });

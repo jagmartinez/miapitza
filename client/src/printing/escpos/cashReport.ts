@@ -2,7 +2,7 @@ import { buildCashShiftReportHtml, getMovementAuditLabel, getMovementPaymentOrig
 import type { CashMovement } from '../../types';
 import { EscPosBuilder, type EscPosConfig } from './builder';
 import { CASH_DENOMINATIONS } from '../../utils/cashDenominations';
-import { formatAmount, padLine, ticketText, wrap } from './text';
+import { formatAmount, labelValue, ticketText, wrap } from './text';
 
 interface SalesLine { name: string; quantity: number; amount: number }
 interface WaiterLine { userId?: number | null; name: string; cash: number; card: number; transfer: number; total: number }
@@ -102,42 +102,35 @@ export function cashReportTicket(data: CashShiftReportInput, cfg: EscPosConfig):
         b.line(t('Órdenes cobradas'), String(num(totals.ordersPaid)));
         b.line('Facturas', String(num(totals.invoices)));
         b.line('Ticket promedio', m(totals.averageTicket));
-        b.line('Anulaciones', `${num(totals.voids?.count)} (${m(totals.voids?.amount)})`);
+        labelValue('Anulaciones', `${num(totals.voids?.count)} (${m(totals.voids?.amount)})`, W).forEach((l) => b.text(l));
         b.rule('-');
     }
-    if (Array.isArray(byWaiter)) {
+    if (Array.isArray(byWaiter) && byWaiter.length > 0) {
         b.bold(true).text('POR MESERO').bold(false);
         for (const w of byWaiter) {
             const total = m(w.total);
-            const name = wrap(t(w.name || 'Sin usuario'), Math.max(1, W - total.length - 1));
-            b.bold(true).line(name[0] ?? '', total);
-            for (const l of name.slice(1)) b.text(l);
+            b.bold(true);
+            labelValue(t(w.name || 'Sin usuario'), total, W).forEach((l) => b.text(l));
             b.bold(false);
             b.line('  Efectivo', m(w.cash));
             b.line('  Tarjeta', m(w.card));
             b.line('  Transferencia', m(w.transfer));
         }
-        if (num(cashOther) !== 0) b.line('Otros movimientos de efectivo', m(cashOther));
+        if (num(cashOther) !== 0) labelValue('Otros movimientos de efectivo', m(cashOther), W).forEach((l) => b.text(l));
         b.rule('-');
     }
     // Name on the left (wraps); quantity and amount flush right.
     const salesRows = (title: string, rows: SalesLine[]) => {
         b.bold(true).text(t(title)).bold(false);
         for (const r of rows) {
-            const right = `${num(r.quantity)}  ${m(r.amount)}`;
-            const name = wrap(t(r.name), Math.max(1, W - right.length - 1));
-            if (right.length > W - 8) {
-                name.forEach((l) => b.text(l));
-                b.text(padLine('', right, W));
-            } else {
-                b.line(name[0] ?? '', right);
-                name.slice(1).forEach((l) => b.text(l));
-            }
+            labelValue(t(r.name), `${num(r.quantity)}  ${m(r.amount)}`, W).forEach((l) => b.text(l));
         }
     };
-    if (Array.isArray(byCategory)) salesRows('POR CATEGORÍA', byCategory);
-    if (Array.isArray(byProduct)) salesRows('POR PRODUCTO', byProduct);
-    if (Array.isArray(byCategory) || Array.isArray(byProduct)) {
+    const cats = Array.isArray(byCategory) ? byCategory : [];
+    const prods = Array.isArray(byProduct) ? byProduct : [];
+    if (cats.length) salesRows('POR CATEGORÍA', cats);
+    if (prods.length) salesRows('POR PRODUCTO', prods);
+    if (cats.length || prods.length) {
         wrapped('Montos antes de descuento e IVA');
         b.rule('-');
     }

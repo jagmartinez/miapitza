@@ -163,4 +163,29 @@ describe('cashReportTicket: resumen de ventas y billetaje completo', () => {
         expect(all).not.toMatch(/^TOTALES$/m);
         for (const l of ['POR MESERO', 'POR PRODUCTO', 'Montos antes']) expect(all).not.toContain(l);
     });
+
+    it('no corta etiquetas largas a 32, 42 ni 48 columnas', () => {
+        for (const width of [32, 42, 48]) {
+            const c = { ...cfg, columns: width } as EscPosConfig;
+            const { lines } = text(cashReportTicket(withSales, c));
+            const flat = lines.join('\n').replace(/\s+/g, ' ');
+            expect(flat).toContain('Maria Fernanda Del Socorro Gutierrez Altamirano');
+            expect(flat).toContain('Otros movimientos de efectivo C$ 34.00');
+            expect(flat).toContain(LONG);
+            expect(Math.max(...lines.map((l) => l.length))).toBeLessThanOrEqual(width);
+        }
+    });
+
+    it('no imprime encabezados vacios con arreglos vacios', () => {
+        const empty = { ...withSales, byWaiter: [], byCategory: [], byProduct: [], cashOther: 0 } as unknown as CashShiftReportInput;
+        const { all } = text(cashReportTicket(empty, cfg));
+        for (const l of ['POR MESERO', 'POR PRODUCTO', 'Montos antes']) expect(all).not.toContain(l);
+    });
+
+    it('las filas de billetaje llevan C$ y el orden correcto', () => {
+        const { all } = text(cashReportTicket(withSales, cfg));
+        expect(all.indexOf('x C$ 1000 ')).toBeGreaterThan(-1);
+        expect(all.indexOf('x C$ 0.25 ')).toBeGreaterThan(all.indexOf('x C$ 1000 '));
+        expect(all.indexOf('x US$ 100 ')).toBeGreaterThan(all.indexOf('x C$ 0.25 '));
+    });
 });

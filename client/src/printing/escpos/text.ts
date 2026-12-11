@@ -49,6 +49,15 @@ export function padLine(left: string, right: string, width = TICKET_WIDTH): stri
     return l + ' '.repeat(Math.max(0, width - l.length - r.length)) + r;
 }
 
+/** Label and flush-right value without ever cutting the label: a long label wraps and the value sits on its last line. */
+export function labelValue(label: string, value: string, width = TICKET_WIDTH): string[] {
+    const lines = wrap(label, Math.max(1, width - value.length - 1));
+    if (lines.length === 1 && label.length + 1 + value.length <= width) return [padLine(label, value, width)];
+    const all = wrap(label, width);
+    const last = all.pop() ?? '';
+    return last.length + 1 + value.length <= width ? [...all, padLine(last, value, width)] : [...all, last, padLine('', value, width)];
+}
+
 /** Word wrap to the width (no trailing spaces); a word longer than a line is cut into pieces. */
 export function wrap(text: string, width = TICKET_WIDTH): string[] {
     const lines: string[] = [];
