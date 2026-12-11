@@ -230,7 +230,8 @@
     list-style: none;
     margin: 0;
     padding: 0;
-    max-height: 132px;
+    /* three and a half rows: a cut row says there is more below */
+    max-height: 196px;
     overflow-y: auto;
 }
 
@@ -238,8 +239,13 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
-    min-height: 48px;
+    gap: 12px;
+    min-height: 56px;
+    padding: 6px 0;
+}
+
+.ready-card-row + .ready-card-row {
+    border-top: 1px solid var(--line);
 }
 
 .ready-card-name {
@@ -247,22 +253,26 @@
     font-weight: 500;
 }
 
-/* The one white pill in the ticket besides "Enviar a cocina". */
+/* Outlined in the ready colour: each row's own action, separated from its neighbours. */
 .ready-deliver {
     flex: none;
     display: inline-flex;
     align-items: center;
     justify-content: center;
     gap: 6px;
-    min-width: 92px;
-    min-height: 48px;
-    padding: 0 14px;
-    font-size: 13px;
-    font-weight: 500;
-    color: var(--on-text);
-    background: var(--text);
-    border: 0;
+    min-width: 112px;
+    min-height: 44px;
+    padding: 0 16px;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--ready);
+    background: transparent;
+    border: 1.5px solid var(--ready);
     border-radius: var(--radius-m);
+}
+
+.ready-deliver:active:not(:disabled) {
+    background: var(--ready-bg);
 }
 
 .ready-deliver:disabled {
