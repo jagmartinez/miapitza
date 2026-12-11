@@ -85,8 +85,13 @@ function writer(cfg: EscPosConfig) {
 }
 
 function lineDetails(w: ReturnType<typeof writer>, modifiers: string[], notes: string | null) {
-    for (const m of modifiers) w.lines(w.bullet('  + ', w.t(m)));
-    if (notes) w.lines(w.bullet('  * ', w.t(notes)));
+    // Indented under the product: extras first, then the product's note in bold so the cook reads it as its comment.
+    for (const m of modifiers) w.lines(w.bullet('    + ', w.t(m)));
+    if (notes) {
+        w.b.bold(true);
+        w.lines(w.bullet('    Nota: ', w.t(notes)));
+        w.b.bold(false);
+    }
 }
 
 export function comanda(t: KitchenTicket, cfg: EscPosConfig, opts: TemplateOpts = {}): Uint8Array {

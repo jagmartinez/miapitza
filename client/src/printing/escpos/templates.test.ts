@@ -84,9 +84,9 @@ describe('comanda', () => {
         expect(t).toContain('MESA 5');
         expect(t).toContain('#000123');
         expect(t).toMatch(/^PIZZA MARGARITA \.+ 2$/m);
-        expect(t).toContain('  + Sin cebolla');
-        expect(t).toContain('  + Extra queso');
-        expect(t).toContain('  * Bien cocida');
+        expect(t).toContain('    + Sin cebolla');
+        expect(t).toContain('    + Extra queso');
+        expect(t).toContain('    Nota: Bien cocida');
         expect(t).toContain('De mesa 3');
         expect(t).toContain('18:42');
         expect(t).toContain('08/12/2026 18:42');
@@ -149,8 +149,8 @@ describe('aviso', () => {
         const t = decode(b);
         expect(t).toContain('*** ANULACIÓN ***');
         expect(t).toContain('Anulado: 1  Queda: 2');
-        expect(t).toContain('  + Sin cebolla');
-        expect(t).toContain('  * Bien cocida');
+        expect(t).toContain('    + Sin cebolla');
+        expect(t).toContain('    Nota: Bien cocida');
         expect(t).toContain('Cliente se arrepintió');
         expect(t).toContain('19:05');
         expect(t).toContain('Luis');
@@ -345,7 +345,7 @@ describe('orderTicket (Imprimir comanda, sin dinero)', () => {
     it('lleva encabezado, líneas, modificadores y notas, y ningún importe', () => {
         const b = orderTicket(order, cfg, UTC);
         const t = decode(b);
-        for (const s of ['Sucursal Centro', 'COMANDA', 'Mesa 5', 'Orden #77', '08/12/2026 18:42', 'Mesero: Ana López', 'Personas: 3', '  + Sin cebolla', '  * Bien cocida', 'Ensalada de la casa']) expect(t).toContain(s);
+        for (const s of ['Sucursal Centro', 'COMANDA', 'Mesa 5', 'Orden #77', '08/12/2026 18:42', 'Mesero: Ana López', 'Personas: 3', '    + Sin cebolla', '    Nota: Bien cocida', 'Ensalada de la casa']) expect(t).toContain(s);
         expect(t).toMatch(/^Pizza Margarita \.+ 2$/m);
         expect(rows(b).find((x) => x.text.startsWith('Pizza Margarita'))!.text).toHaveLength(48);
         for (const s of ['C$', 'Total', 'TOTAL', 'IVA', 'Subtotal', 'PRE-CUENTA', 'FACTURA', 'NOTA:']) expect(t).not.toContain(s);
@@ -364,7 +364,7 @@ describe('orderTicket (Imprimir comanda, sin dinero)', () => {
         expect(r[note].double).toBe(false);
         const item = r.find((x) => x.text.startsWith('Pizza Margarita'))!;
         expect(item.tall).toBe(true);
-        expect(r.find((x) => x.text.startsWith('  + Sin cebolla'))!.tall).toBe(false);
+        expect(r.find((x) => x.text.startsWith('    + Sin cebolla'))!.tall).toBe(false);
         expect(r[note - 1].text).toBe('='.repeat(48));
         expect(decode(b).replace(/\n/g, ' ')).toContain('NOTA: no agregar mariscos, cliente alérgico');
         expect(allFit(b)).toBe(true);
