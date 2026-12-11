@@ -379,6 +379,18 @@ describe('mixed payment', () => {
         expect((within(method(3)).getByRole('option', { name: 'Tarjeta' }) as HTMLOptionElement).disabled).toBe(false);
     });
 
+    it('quitar el último tramo deja el teclado en un tramo válido', async () => {
+        setup();
+        await toMixed();
+        click('+ Agregar método');
+        fireEvent.click(screen.getByRole('button', { name: 'Monto del tramo 3' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Quitar tramo 3' }));
+        expect(screen.queryByRole('button', { name: 'Monto del tramo 3' })).toBeNull();
+        expect(screen.getByRole('region', { name: 'Monto del tramo' })).toHaveTextContent('Tramo 1');
+        setFirstLeg('50');
+        expect(screen.getByRole('button', { name: 'Monto del tramo 1' })).toHaveTextContent('C$ 50');
+    });
+
     it('tocar un tramo lo elige para el teclado; el último explica que es el resto automático', async () => {
         setup();
         await toMixed();

@@ -44,6 +44,7 @@ export function MixedPayment({ ctx }: { ctx: ModeCtx }) {
     }
 
     const last = rows.length - 1;
+    const sel = Math.min(selected, last); // never points past the legs
     const typedAmounts = rows.slice(0, last).map((r) => parseTyped(r.amount));
     const remainder = calculateAutomaticPaymentRemainder(payable, typedAmounts).amount;
     const amountOf = (i: number) => (i === last ? remainder : (typedAmounts[i] ?? 0));
@@ -123,7 +124,7 @@ export function MixedPayment({ ctx }: { ctx: ModeCtx }) {
                                 ) : (
                                     rows.length > 2 &&
                                     !locked && (
-                                        <button type="button" className="pay-x" aria-label={`Quitar tramo ${i + 1}`} onClick={() => remove(i)}>
+                                        <button type="button" className="pay-x" aria-label={`Quitar tramo ${i + 1}`} onClick={(e) => { e.stopPropagation(); remove(i); }}>
                                             <IconX size={18} stroke={1.5} aria-hidden />
                                         </button>
                                     )
@@ -158,14 +159,14 @@ export function MixedPayment({ ctx }: { ctx: ModeCtx }) {
             <section className="pay-col pay-right" aria-label="Monto del tramo">
                 <div className="pay-readout">
                     <div>
-                        <span className="muted">{`Tramo ${selected + 1}`}</span>
-                        <strong>{money(amounts[selected] ?? 0)}</strong>
+                        <span className="muted">{`Tramo ${sel + 1}`}</span>
+                        <strong>{money(amounts[sel] ?? 0)}</strong>
                     </div>
                 </div>
                 <p className="muted pay-hint" role="note">
-                    {selected === last ? 'El último tramo es lo que falta: se calcula solo. Toca otro tramo para escribir su monto.' : 'Toca un tramo para cambiar su monto.'}
+                    {sel === last ? 'El último tramo es lo que falta: se calcula solo. Toca otro tramo para escribir su monto.' : 'Toca un tramo para cambiar su monto.'}
                 </p>
-                <Keypad disabled={locked || selected === last} onKey={(k) => patch(selected, { amount: typeKey(rows[selected].amount, k) })} />
+                <Keypad disabled={locked || sel === last} onKey={(k) => patch(sel, { amount: typeKey(rows[sel].amount, k) })} />
             </section>
             <ChargeButton amount={pending} disabled={!valid || busy} onClick={charge} />
         </>
