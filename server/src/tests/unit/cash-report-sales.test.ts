@@ -35,6 +35,7 @@ describe('CashArqueoService.generateShiftReport carries note, sales by method, d
             reconciliation: { isBalanced: false, surplus: 5, deficit: 0 }
         } as never);
         jest.spyOn(SettingService, 'getCurrencySymbol').mockResolvedValue('C$' as never);
+        jest.spyOn(SettingService, 'getTimezone').mockResolvedValue('America/Managua' as never);
         branchShifts([anaShift(endDate)]);
         jest.spyOn(prisma.cashShift, 'findFirst').mockResolvedValue({
             id: 9,

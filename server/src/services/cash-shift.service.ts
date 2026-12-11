@@ -1,8 +1,8 @@
 import type { DocumentType, Prisma } from '@prisma/client';
 import prisma from '../utils/prisma';
-import { SettingService } from './setting.service';
+import { DEFAULT_COMPANY_SETTINGS, SettingService } from './setting.service';
 import { CashError } from './cash-errors';
-import { zonedDateKey } from '../utils/timezone';
+import { getZonedDayBounds, isValidTimeZone, zonedDateKey } from '../utils/timezone';
 import {
     CashMovementReportService,
     summarizeCashMovements
@@ -52,13 +52,22 @@ function shiftCovers(shift: AttributionShift, at: Date): boolean {
 }
 
 /**
- * Attribution rule: the own shift of `userId` covering `at`; otherwise the covering shift with the oldest start
- * (lowest id on ties). `shifts` must all belong to the payment's company and branch.
+ * Attribution rule: the own shift of `userId` covering `at`; otherwise, among the covering shifts, those started on the
+ * same calendar day as `at` (company timezone) first, then the oldest start, then the lowest id. A box left open from
+ * an earlier day never captures today's payments while today's box is open. `shifts` must all belong to the
+ * payment's company and branch.
  */
-export function pickAttributedShift<T extends AttributionShift>(shifts: T[], userId: number | null, at: Date): T | null {
+export function pickAttributedShift<T extends AttributionShift>(
+    shifts: T[],
+    userId: number | null,
+    at: Date,
+    timeZone: string
+): T | null {
+    const day = zonedDateKey(at, timeZone);
+    const otherDay = (s: T) => (zonedDateKey(s.startDate, timeZone) === day ? 0 : 1);
     const covering = shifts
         .filter((s) => shiftCovers(s, at))
-        .sort((a, b) => a.startDate.getTime() - b.startDate.getTime() || a.id - b.id);
+        .sort((a, b) => otherDay(a) - otherDay(b) || a.startDate.getTime() - b.startDate.getTime() || a.id - b.id);
     return (userId !== null ? covering.find((s) => s.userId === userId) : undefined) ?? covering[0] ?? null;
 }
 
@@ -68,7 +77,10 @@ export class CashShiftService {
      * the database. `db` may be a transaction client.
      */
     static async resolveShiftFor(
-        db: { cashShift: Pick<Prisma.TransactionClient['cashShift'], 'findFirst'> },
+        db: {
+            cashShift: Pick<Prisma.TransactionClient['cashShift'], 'findFirst'>;
+            setting: Pick<Prisma.TransactionClient['setting'], 'findUnique'>;
+        },
         params: { userId: number; companyId: number; branchId: number; at: Date }
     ): Promise<{ id: number; userId: number; startDate: Date; endDate: Date | null; userName: string } | null> {
         const { userId, companyId, branchId, at } = params;
@@ -84,7 +96,18 @@ export class CashShiftService {
             select: { id: true, userId: true, startDate: true, endDate: true, user: { select: { name: true } } }
         });
         const own = await query({ ...covers, userId });
-        const shift = own ?? await query(covers);
+        let shift = own;
+        if (!shift) {
+            // Branch box: one started the same day as `at` (company timezone) first, else the oldest covering one.
+            const oldest = await query(covers);
+            if (oldest) {
+                const timeZone = await CashShiftService.companyTimezone(db, companyId);
+                const sameDay = zonedDateKey(oldest.startDate, timeZone) === zonedDateKey(at, timeZone);
+                shift = sameDay
+                    ? oldest
+                    : (await query({ ...covers, startDate: { gte: getZonedDayBounds(timeZone, at).start, lte: at } })) ?? oldest;
+            }
+        }
         if (!shift) return null;
         return {
             id: shift.id,
@@ -94,6 +117,19 @@ export class CashShiftService {
             endDate: shift.endDate ?? null,
             userName: shift.user?.name ?? ''
         };
+    }
+
+    /** Company timezone read through `db` (works inside a transaction). */
+    private static async companyTimezone(
+        db: { setting: Pick<Prisma.TransactionClient['setting'], 'findUnique'> },
+        companyId: number
+    ): Promise<string> {
+        const setting = await db.setting.findUnique({
+            where: { companyId_name: { companyId, name: `${companyId}_timezone` } },
+            select: { value: true }
+        });
+        const configured = setting?.value?.trim();
+        return configured && isValidTimeZone(configured) ? configured : DEFAULT_COMPANY_SETTINGS.timezone;
     }
 
     /**
@@ -130,11 +166,13 @@ export class CashShiftService {
                 order: { select: { discount: true, tipAmount: true } }
             }
         });
-        if (payments.length === 0) return { payments, shifts: [] as AttributionShift[] };
+        if (payments.length === 0) return { payments, shifts: [] as AttributionShift[], timeZone: '' };
         const shifts = await CashShiftService.branchShiftsOverlapping(shift, companyId, windowEnd);
+        const timeZone = await SettingService.getTimezone(companyId);
         return {
-            payments: payments.filter((p) => pickAttributedShift(shifts, p.registeredById, p.createdAt)?.id === shift.id),
-            shifts
+            payments: payments.filter((p) => pickAttributedShift(shifts, p.registeredById, p.createdAt, timeZone)?.id === shift.id),
+            shifts,
+            timeZone
         };
     }
 
@@ -613,7 +651,7 @@ export class CashShiftService {
         cashSales: number,
         opts: { orderTotals?: boolean } = {}
     ) {
-        const { payments, shifts } = await CashShiftService.attribute(shift, companyId);
+        const { payments, shifts, timeZone } = await CashShiftService.attribute(shift, companyId);
         const sumOf = (...types: string[]) =>
             payments.filter((p) => types.includes(p.methodType)).reduce((n, p) => n + Math.round(Number(p.amount) * 100), 0) / 100;
         const orders = new Map<number, { discount: number; tip: number }>();
@@ -641,7 +679,7 @@ export class CashShiftService {
                 .filter(([, last]) => {
                     const at = last.createdAt;
                     const inWindow = at >= shift.startDate && (shift.endDate ? at < shift.endDate : true);
-                    return inWindow && pickAttributedShift(shifts, last.registeredById, at)?.id === shift.id;
+                    return inWindow && pickAttributedShift(shifts, last.registeredById, at, timeZone)?.id === shift.id;
                 })
                 .map(([orderId]) => orders.get(orderId))
                 .filter((o): o is { discount: number; tip: number } => !!o);

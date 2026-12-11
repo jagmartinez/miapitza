@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, jest } from '@jest/globals';
 
 import prisma from '../../utils/prisma';
 import { CashShiftService } from '../../services/cash-shift.service';
+import { SettingService } from '../../services/setting.service';
 
 describe('CashShiftService.getShiftSummary fiscal cash counterflows', () => {
     afterEach(() => {
@@ -63,6 +64,7 @@ describe('CashShiftService.getShiftSummary fiscal cash counterflows', () => {
             { orderId: 3, methodType: 'BANK_TRANSFER', amount: 20, createdAt: at, registeredById: 3 },
             { orderId: 4, methodType: 'OTHER', amount: 5, createdAt: at, registeredById: 3 }
         ] as never);
+        jest.spyOn(SettingService, 'getTimezone').mockResolvedValue('America/Managua' as never);
         // the branch's only shift: every payment is attributed to it
         jest.spyOn(prisma.cashShift, 'findMany').mockResolvedValue([
             { id: 8, userId: 3, startDate: new Date('2026-11-20T14:00:00Z'), endDate: null }

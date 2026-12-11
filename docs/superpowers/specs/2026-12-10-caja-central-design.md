@@ -26,7 +26,7 @@ En Italian Food Hall el mesero cobra en la mesa (efectivo o tarjeta) y entrega e
 ## Regla de atribución (servidor)
 Un cobro P de la sucursal B, a la hora t, registrado por U, pertenece:
 1. al turno propio de U en B que cubre t, si existe;
-2. si no, al turno de B que cubre t con el inicio más antiguo (en empate, el id menor).
+2. si no, entre los turnos de B que cubren t, a los que empezaron el mismo día calendario que t (zona horaria de la empresa); luego al de inicio más antiguo (en empate, el id menor). Una caja olvidada abierta de ayer no captura los cobros de hoy mientras la caja de hoy está abierta; si es la única abierta, el cobro en efectivo se rechaza con el mensaje de "otro día".
 
 "Cubre t" significa inicio ≤ t < fin, o inicio ≤ t si el turno sigue abierto.
 

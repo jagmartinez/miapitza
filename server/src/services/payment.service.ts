@@ -111,14 +111,15 @@ export class PaymentService {
         }
     }
 
-    /** Open shift a cash IN/OUT of `userId` in `branchId` goes to now: own shift, else the branch central shift. */
+    /** Shift a cash IN/OUT of `userId` in `branchId` at `at` goes to: own shift, else the branch central shift. */
     private static async resolveOpenCashShift(
         tx: Prisma.TransactionClient,
         companyId: number,
         userId: number,
-        branchId: number
+        branchId: number,
+        at: Date
     ) {
-        return CashShiftService.resolveShiftFor(tx, { userId, companyId, branchId, at: new Date() });
+        return CashShiftService.resolveShiftFor(tx, { userId, companyId, branchId, at });
     }
 
     /** Same-day check on the resolved shift; a central (someone else's) shift names its cashier. */
@@ -409,7 +410,10 @@ export class PaymentService {
             // If payment is CASH, record movement in the shift it is attributed to:
             // the user's own open shift, else the branch central shift.
             if (isCash) {
-                const activeShift = await this.resolveOpenCashShift(tx, companyId, userId, order.branchId);
+                // Resolve at the payment's own timestamp, the instant the report attributes it by.
+                const activeShift = await this.resolveOpenCashShift(
+                    tx, companyId, userId, order.branchId, payment.createdAt ?? new Date()
+                );
 
                 if (!activeShift) {
                     throw new Error('No hay caja abierta en esta sucursal: pide al cajero que abra turno.');
@@ -547,7 +551,8 @@ export class PaymentService {
             if (payment.methodType === 'CASH') {
                 await this.assertActiveCashLedger(tx, payment, companyId, payment.order.branchId);
                 // Same attribution as the charge: own open shift, else the branch central shift.
-                const refundShift = await this.resolveOpenCashShift(tx, companyId, userId, payment.order.branchId);
+                // The refund happens now: resolve the box open at refund time (spec: "a la hora de la devolución").
+                const refundShift = await this.resolveOpenCashShift(tx, companyId, userId, payment.order.branchId, new Date());
                 if (!refundShift) {
                     throw new Error('Debe abrir un turno de caja en la sucursal de la orden para registrar el reembolso en efectivo');
                 }

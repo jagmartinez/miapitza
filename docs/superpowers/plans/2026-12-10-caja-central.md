@@ -15,7 +15,7 @@
 - **Sin migraciones ni cambios en `schema.prisma`.** Toda atribución se deriva al leer.
 - **Regla de atribución.** Un cobro P (sucursal B, hora t, registrado por U) pertenece:
   1. al turno propio de U en B que cubre t;
-  2. si no lo hay, al turno de B que cubre t con el `startDate` más antiguo; en empate, el `id` menor.
+  2. si no lo hay, entre los turnos de B que cubren t, a los que empezaron el mismo día calendario que t (zona horaria de la empresa); luego al de `startDate` más antiguo; en empate, el `id` menor. Así una caja olvidada abierta de ayer no captura los cobros de hoy mientras la caja de hoy está abierta.
   - "Cubre" significa `startDate <= t < endDate`, o `endDate` null y `startDate <= t`.
 - **Cobro en efectivo sin turno propio:**
   - sin caja abierta en B: error `No hay caja abierta en esta sucursal: pide al cajero que abra turno.`;

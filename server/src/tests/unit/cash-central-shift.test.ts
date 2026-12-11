@@ -5,6 +5,7 @@ import { CashShiftService } from '../../services/cash-shift.service';
 import { OrderService } from '../../services/order.service';
 import { PaymentService } from '../../services/payment.service';
 import { SettingService } from '../../services/setting.service';
+import { KitchenPrintService } from '../../services/kitchen-print.service';
 
 afterEach(() => {
     jest.restoreAllMocks();
@@ -16,6 +17,31 @@ const daysAgo = (n: number) => new Date(Date.now() - n * 24 * 60 * 60 * 1000);
 // Shift rows as resolveShiftFor reads them (select with the opener's name).
 const anaShift = () => ({ id: 8, userId: 3, startDate: new Date(Date.now() - 60_000), endDate: null, cashRegisterId: 1, user: { name: 'Ana' } });
 const luisShift = () => ({ id: 9, userId: 4, startDate: new Date(Date.now() - 30_000), endDate: null, cashRegisterId: 2, user: { name: 'Luis' } });
+
+type ShiftRow = { id: number; userId: number; startDate: Date; endDate: Date | null; cashRegisterId: number; branchId: number; user: { name: string } };
+/**
+ * In-memory CashShift table behind cashShift.findFirst: applies the where filters resolveShiftFor and the locked re-read
+ * use, and the orderBy only when given (rows are listed newest first, so a missing orderBy picks the wrong one).
+ */
+function shiftTable(rows: ShiftRow[]) {
+    return jest.fn(async (args: any) => {
+        const w = args?.where ?? {};
+        const match = rows.filter((r) =>
+            (w.id === undefined || r.id === w.id)
+            && (w.userId === undefined || r.userId === w.userId)
+            && (w.cashRegister?.branchId === undefined || r.branchId === w.cashRegister.branchId)
+            && (w.endDate !== null || r.endDate === null)
+            && (!w.startDate?.lte || r.startDate <= w.startDate.lte)
+            && (!w.startDate?.gte || r.startDate >= w.startDate.gte)
+            && (!w.OR || w.OR.some((c: any) => (c.endDate === null ? r.endDate === null : r.endDate !== null && r.endDate > c.endDate.gt))));
+        const ordered = args?.orderBy
+            ? [...match].sort((a, b) => a.startDate.getTime() - b.startDate.getTime() || a.id - b.id)
+            : match;
+        return ordered[0] ?? null;
+    });
+}
+const row = (id: number, userId: number, name: string, startDate: Date, branchId = 2): ShiftRow =>
+    ({ id, userId, startDate, endDate: null, cashRegisterId: id * 10, branchId, user: { name } });
 
 /**
  * cashShift.findFirst for the three lookups: own shift (where.userId, no id), branch-oldest shift (no userId, no id) and
@@ -39,6 +65,7 @@ describe('Cash payment lands in the branch central shift', () => {
         jest.spyOn(OrderService, 'autoDeliverIfSettled').mockResolvedValue({ delivered: true } as never);
     });
 
+    const paidAt = new Date(Date.now() - 1_000);
     function cashTx(lookup: ReturnType<typeof shiftLookup>) {
         const tx = {
             $queryRaw: jest.fn(async (..._args: unknown[]) => []),
@@ -52,7 +79,7 @@ describe('Cash payment lands in the branch central shift', () => {
             },
             user: { findFirst: jest.fn(async () => ({ id: 7 })) },
             paymentMethod: { findFirst: jest.fn(async () => ({ id: 1, type: 'CASH' })) },
-            payment: { create: jest.fn(async (_args: unknown) => ({ id: 55, orderId: 9, amount: 40, methodType: 'CASH' })) },
+            payment: { create: jest.fn(async (_args: unknown) => ({ id: 55, orderId: 9, amount: 40, methodType: 'CASH', createdAt: paidAt })) },
             cashShift: { findFirst: lookup },
             cashMovement: { create: jest.fn(async (_args: any) => ({})) },
             setting: { findUnique: jest.fn(async () => null) },
@@ -75,6 +102,8 @@ describe('Cash payment lands in the branch central shift', () => {
         // the own lookup is scoped to the order branch and to the cashier
         const ownWhere = (tx.cashShift.findFirst.mock.calls[0][0] as any).where;
         expect(ownWhere).toMatchObject({ userId: 4, companyId: 1, cashRegister: { branchId: 2 } });
+        // resolved at the payment's own timestamp (the instant the report attributes it by)
+        expect(ownWhere.startDate).toEqual({ lte: paidAt });
         // the chosen shift is locked before posting
         expect(tx.$queryRaw.mock.calls.some((c) => (c[1] as unknown) === 9)).toBe(true);
     });
@@ -93,14 +122,37 @@ describe('Cash payment lands in the branch central shift', () => {
         expect(tx.$queryRaw.mock.calls.some((c) => (c[1] as unknown) === 8)).toBe(true);
     });
 
-    it('(c) with two open boxes the branch lookup picks the oldest start (lowest id on ties)', async () => {
-        const tx = cashTx(shiftLookup({ central: anaShift() }));
+    it('(c) with two open boxes the waiter cash goes to the oldest one of the order branch', async () => {
+        const tx = cashTx(shiftTable([
+            row(9, 4, 'Luis', new Date(Date.now() - 30_000)),
+            row(8, 3, 'Ana', new Date(Date.now() - 60_000)),
+            row(7, 5, 'Otra sucursal', new Date(Date.now() - 90_000), 3)
+        ]) as never);
         await pay(7);
-        const centralCall = tx.cashShift.findFirst.mock.calls
-            .map((c) => c[0] as any)
-            .find((a) => a.where.userId === undefined && a.where.id === undefined);
-        expect(centralCall.where).toMatchObject({ companyId: 1, cashRegister: { branchId: 2 } });
-        expect(centralCall.orderBy).toEqual([{ startDate: 'asc' }, { id: 'asc' }]);
+        expect(tx.cashMovement.create).toHaveBeenCalledWith({ data: expect.objectContaining({ shiftId: 8, type: 'IN' }) });
+        expect(tx.order.update).toHaveBeenCalledWith({ where: { id: 9 }, data: { cashRegisterId: 80 } });
+    });
+
+    it('(c) a box of the same start time goes to the lowest id', async () => {
+        const at = new Date(Date.now() - 60_000);
+        const tx = cashTx(shiftTable([row(12, 4, 'Luis', at), row(11, 3, 'Ana', at)]) as never);
+        await pay(7);
+        expect(tx.cashMovement.create).toHaveBeenCalledWith({ data: expect.objectContaining({ shiftId: 11 }) });
+    });
+
+    it('a box left open from yesterday does not capture the cash while today\'s box is open', async () => {
+        const tx = cashTx(shiftTable([
+            row(6, 4, 'Luis', new Date(Date.now() - 60_000)),
+            row(5, 3, 'Ana', daysAgo(1))
+        ]) as never);
+        await pay(7);
+        expect(tx.cashMovement.create).toHaveBeenCalledWith({ data: expect.objectContaining({ shiftId: 6, type: 'IN' }) });
+    });
+
+    it('with only yesterday\'s box open the other-day error still applies', async () => {
+        const tx = cashTx(shiftTable([row(5, 3, 'Ana', daysAgo(1))]) as never);
+        await expect(pay(7)).rejects.toThrow('La caja abierta de Ana es de otro día: pídele que la cierre y abra una nueva.');
+        expect(tx.cashMovement.create).not.toHaveBeenCalled();
     });
 
     it('(d) without any open box the cash payment is rejected with the exact text', async () => {
@@ -131,6 +183,10 @@ describe('CashShiftService.salesBreakdown attributes each payment to exactly one
     const luisCard = { id: 2, orderId: 200, methodType: 'CARD', amount: 30, createdAt: t('17:00'), registeredById: 4, registeredBy: { name: 'Luis' }, order: { discount: 0, tipAmount: 4 } };
     const anaTransfer = { id: 3, orderId: 300, methodType: 'BANK_TRANSFER', amount: 20, createdAt: t('14:30'), registeredById: 3, registeredBy: { name: 'Ana' }, order: { discount: 1, tipAmount: 0 } };
     const all = [waiterCard, luisCard, anaTransfer];
+
+    beforeEach(() => {
+        jest.spyOn(SettingService, 'getTimezone').mockResolvedValue('America/Managua' as never);
+    });
 
     function arrange(window: { startDate: Date; endDate: Date }) {
         const inWindow = all.filter((p) => p.createdAt >= window.startDate && p.createdAt < window.endDate);
@@ -172,6 +228,21 @@ describe('CashShiftService.salesBreakdown attributes each payment to exactly one
         expect(rows.find((p) => p.orderId === 100)).toMatchObject({ registeredById: 7, registeredBy: { name: 'Pedro' } });
     });
 
+    it('a box left open from the previous day only keeps payments no same-day box covers', async () => {
+        // X opened 2026-11-19 20:00 Managua and was never closed; Y opened 2026-11-20 09:00 Managua (15:00Z)
+        const x = { id: 30, userId: 3, startDate: new Date('2026-11-20T02:00:00Z'), endDate: null };
+        const y = { id: 31, userId: 4, startDate: new Date('2026-11-20T15:00:00Z'), endDate: null };
+        const early = { ...waiterCard, id: 5, orderId: 501, createdAt: new Date('2026-11-20T14:00:00Z') }; // 08:00, before Y
+        const late = { ...waiterCard, id: 6, orderId: 502, createdAt: new Date('2026-11-20T18:00:00Z') }; // 12:00, Y is open
+        jest.spyOn(prisma.cashShift, 'findMany').mockResolvedValue([x, y] as never);
+        jest.spyOn(prisma.payment, 'findMany').mockImplementation((async (args: any) =>
+            [early, late].filter((p) => p.createdAt >= args.where.createdAt.gte)) as never);
+        const ofX = await CashShiftService.attributedPayments({ ...x, cashRegister: { branchId: 5 } }, 2);
+        const ofY = await CashShiftService.attributedPayments({ ...y, cashRegister: { branchId: 5 } }, 2);
+        expect(ofX.map((p) => p.orderId)).toEqual([501]);
+        expect(ofY.map((p) => p.orderId)).toEqual([502]);
+    });
+
     it('a tie on start time goes to the lowest id', async () => {
         const same = new Date('2026-11-20T14:00:00Z');
         jest.spyOn(prisma.payment, 'findMany').mockResolvedValue([waiterCard] as never);
@@ -189,6 +260,7 @@ describe('CashShiftService.salesBreakdown attributes each payment to exactly one
 describe('CashShiftService.getActiveShiftStatus exposes the branch central shift', () => {
     beforeEach(() => {
         jest.spyOn(SettingService, 'getTimezone').mockResolvedValue('America/Managua' as never);
+        jest.spyOn(prisma.setting, 'findUnique').mockResolvedValue(null as never);
     });
 
     it('(g) without an own shift and with branchId: hasActiveShift false and centralShift filled', async () => {
@@ -267,5 +339,43 @@ describe('Cash refund of a waiter without a shift', () => {
         });
         const ownWhere = (lookup.mock.calls[0][0] as any).where;
         expect(ownWhere).toMatchObject({ userId: 7, companyId: 1, cashRegister: { branchId: 2 } });
+    });
+});
+
+describe('Order cancellation cash refund of a waiter without a shift', () => {
+    it('posts the reversal OUT to the branch central shift', async () => {
+        jest.spyOn(OrderService, 'lockTableThenOrder').mockResolvedValue(undefined as never);
+        jest.spyOn(KitchenPrintService, 'recordCancel').mockResolvedValue(undefined as never);
+        jest.spyOn(KitchenPrintService, 'actorName').mockResolvedValue('Pedro' as never);
+        const stop = new Error('stop after the cash ledger');
+        const lookup = shiftTable([row(9, 4, 'Luis', new Date(Date.now() - 30_000)), row(8, 3, 'Ana', new Date(Date.now() - 60_000))]);
+        const tx = {
+            $queryRaw: jest.fn(async (..._args: unknown[]) => []),
+            order: {
+                findFirst: jest.fn(async () => ({
+                    id: 41, companyId: 1, branchId: 2, userId: 7, status: 'DELIVERED', financialStatus: 'PAID',
+                    invoiceNumber: null, splitInvoices: [], fiscalCreditNotes: [], table: null, tableId: null, items: [],
+                    payments: [{ id: 11, amount: 100, methodType: 'CASH' }]
+                }))
+            },
+            cashMovement: {
+                findMany: jest.fn(async () => [{
+                    type: 'IN', amount: 100, reference: 'PAY-11',
+                    shift: { companyId: 1, cashRegister: { branchId: 2 } }
+                }]),
+                create: jest.fn(async (_args: unknown) => ({}))
+            },
+            cashShift: { findFirst: lookup },
+            setting: { findUnique: jest.fn(async () => null) },
+            // the rest of the cancellation is out of scope here
+            payment: { updateMany: jest.fn(async () => { throw stop; }) }
+        };
+
+        await expect(OrderService.cancelWithTransaction(tx as never, 41, 1, 7, 'Cliente se fue', { allowPaidReversal: true }))
+            .rejects.toBe(stop);
+        expect(tx.cashMovement.create).toHaveBeenCalledWith({
+            data: expect.objectContaining({ shiftId: 8, type: 'OUT', reference: 'REV-PAY-11' })
+        });
+        expect((lookup.mock.calls[0][0] as any).where).toMatchObject({ userId: 7, cashRegister: { branchId: 2 } });
     });
 });
