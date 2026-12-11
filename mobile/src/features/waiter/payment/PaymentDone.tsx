@@ -17,11 +17,13 @@ export interface DoneData {
     dinerInvoices?: DinerInvoice[];
     methods: string;
     change: number;
+    /** The printable factura the payment answer brought: printing it needs no `invoices.view`. */
+    snapshot?: PrintableInvoiceSnapshot | null;
 }
 
-/** How to get the fiscal invoice PDF of this payment (present only for a user who may view invoices). */
+/** How to get the fiscal invoice of this payment: the PDF only for a user who may view invoices; the snapshot to print. */
 export interface InvoiceSource {
-    load: () => Promise<Blob>;
+    load?: () => Promise<Blob>;
     fileName: string;
     /** The printable snapshot, for the Bluetooth printer. Without it only the PDF is offered. */
     loadSnapshot?: () => Promise<PrintableInvoiceSnapshot>;
@@ -50,13 +52,17 @@ export function PaymentDone({ data, onFinish, onSurvey, invoice, dinerInvoice, p
     const [busy, setBusy] = useState<string | null>(null);
     const [failure, setFailure] = useState<{ text: string; retry: Share | null } | null>(null);
     const busyRef = useRef(false);
-    const canShare = !!invoice && !!data.invoiceNumber && !data.invoiceError;
+    const hasInvoice = !!invoice && !!data.invoiceNumber && !data.invoiceError;
+    const canShare = hasInvoice && !!invoice?.load;
     const diners = data.invoiceError ? [] : (data.dinerInvoices ?? []);
     const canShareDiners = !!dinerInvoice && !data.invoiceNumber;
     const [printWarning, setPrintWarning] = useState<string | null>(null);
     const [printed, setPrinted] = useState(false);
     const autoRef = useRef(false);
-    const canPrint = canShare && !!invoice?.loadSnapshot && !!printer.printInvoice;
+    const canPrint = hasInvoice && !!invoice?.loadSnapshot && !!printer.printInvoice;
+    /** Why a factura that exists cannot come out of this tablet (never silent). */
+    const [noPrintReason, setNoPrintReason] = useState<string | null>(null);
+    const noPrinterText = 'Esta tablet no tiene impresora configurada: configúrala en Impresora o imprime la factura desde caja.';
 
     /** Bluetooth print of the factura. Resolves 'no-printer' when there is none; a failure becomes a warning, never an error of the payment. */
     const printBluetooth = async (): Promise<'printed' | 'no-printer' | 'failed'> => {
@@ -82,10 +88,14 @@ export function PaymentDone({ data, onFinish, onSurvey, invoice, dinerInvoice, p
         autoPrinted.add(key);
         busyRef.current = true;
         setBusy('print');
-        void printBluetooth().finally(() => {
-            busyRef.current = false;
-            setBusy(null);
-        });
+        void printBluetooth()
+            .then((result) => {
+                if (result === 'no-printer') setNoPrintReason(noPrinterText);
+            })
+            .finally(() => {
+                busyRef.current = false;
+                setBusy(null);
+            });
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [canPrint]);
 
@@ -116,6 +126,10 @@ export function PaymentDone({ data, onFinish, onSurvey, invoice, dinerInvoice, p
                 setBusy(null);
             }
             if (result !== 'no-printer') return;
+            if (!canShare) {
+                setNoPrintReason(noPrinterText);
+                return;
+            }
         }
         await share('print');
     };
@@ -127,7 +141,7 @@ export function PaymentDone({ data, onFinish, onSurvey, invoice, dinerInvoice, p
 
     /** One action at a time: a double tap shares once. Download and share failures are told apart so the cashier knows what to retry. */
     const share = async (kind: Share) => {
-        const source = typeof kind === 'string' ? (invoice ? { load: invoice.load, fileName: invoice.fileName } : null) : dinerInvoice ? { load: () => dinerInvoice.load(kind.diner.splitInvoiceId), fileName: `factura-${kind.diner.number}.pdf` } : null;
+        const source = typeof kind === 'string' ? (invoice?.load ? { load: invoice.load, fileName: invoice.fileName } : null) : dinerInvoice ? { load: () => dinerInvoice.load(kind.diner.splitInvoiceId), fileName: `factura-${kind.diner.number}.pdf` } : null;
         if (!source || busyRef.current) return;
         busyRef.current = true;
         setBusy(shareKey(kind));
@@ -187,16 +201,28 @@ export function PaymentDone({ data, onFinish, onSurvey, invoice, dinerInvoice, p
                     <strong>{money(data.change)}</strong>
                 </div>
             )}
-            {canShare && (
+            {(canShare || canPrint) && (
                 <div className="pay-done-share">
-                    <button type="button" className="btn" disabled={busy !== null || !online} onClick={() => void printNow()}>
+                    <button type="button" className="btn" disabled={busy !== null || (!online && !data.snapshot)} onClick={() => void printNow()}>
                         Imprimir
                     </button>
-                    <button type="button" className="btn" disabled={busy !== null || !online} onClick={() => void share('send')}>
-                        Enviar
-                    </button>
+                    {canShare && (
+                        <button type="button" className="btn" disabled={busy !== null || !online} onClick={() => void share('send')}>
+                            Enviar
+                        </button>
+                    )}
                     {!online && <span className="muted">Requiere conexión</span>}
                 </div>
+            )}
+            {data.invoiceNumber && !data.invoiceError && !canShare && !canPrint && (
+                <p className="pay-done-notice" role="status">
+                    No se puede imprimir la factura desde esta tablet con este usuario: imprímela desde caja.
+                </p>
+            )}
+            {noPrintReason && !printWarning && (
+                <p className="pay-done-notice" role="status">
+                    {noPrintReason}
+                </p>
             )}
             {printed && !printWarning && (
                 <p className="muted" role="status">

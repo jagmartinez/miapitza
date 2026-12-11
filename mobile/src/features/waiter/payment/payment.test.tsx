@@ -107,8 +107,11 @@ describe('single payment', () => {
         expect(screen.getByText('Factura F-100')).toBeInTheDocument();
         expect(screen.getByText('Cambio a entregar').nextSibling).toHaveTextContent('C$ 20');
         expect(screen.getByText('Efectivo')).toBeInTheDocument();
-        // this cashier lacks invoices.view (the PDF route's permission): print / send stay hidden
-        expect(screen.queryByRole('button', { name: /Imprimir|Enviar/ })).toBeNull();
+        // this cashier lacks invoices.view (the PDF route's permission): no PDF to send, but the factura the payment
+        // brought still prints; this test tablet has no printer, and the screen says so instead of staying silent
+        expect(screen.queryByRole('button', { name: 'Enviar' })).toBeNull();
+        expect(screen.getByRole('button', { name: 'Imprimir' })).toBeInTheDocument();
+        expect(await screen.findByText(/Esta tablet no tiene impresora configurada/)).toBeInTheDocument();
         fireEvent.click(screen.getByRole('button', { name: 'Liberar mesa y volver' }));
         expect(onFinished).toHaveBeenCalledTimes(1);
     });

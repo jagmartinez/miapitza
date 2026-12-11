@@ -12,6 +12,7 @@ import { money, normalizeServerLines, type ServerLine } from '../order/orderMode
 import { useSeatAccounts } from '../order/seats';
 import { IconArrowLeft } from '../../../ui/Icon';
 import { MixedPayment } from './MixedPayment';
+import type { PrintableInvoiceSnapshot } from '@web/utils/invoicePrint';
 import { PaymentDone, type DoneData } from './PaymentDone';
 import { createPaymentFlow, LegError, matchPaidLegs, payerIdentity, webPlanOf, type WebPlan, type ChargeFn, type ChargeMeta, type FiscalCustomer, type FlowApi, type FlowState, type Method, type ModeCtx, type PaymentFlow } from './paymentFlow';
 import { PaymentSummary } from './PaymentSummary';
@@ -154,6 +155,7 @@ export default function PaymentScreen({ api, user, orderId, initialMode = 'singl
         invoiceNumber: outcome?.fiscalInvoice?.invoiceNumber ? String(outcome.fiscalInvoice.invoiceNumber) : order.invoiceNumber ? String(order.invoiceNumber) : null,
         invoiceError: outcome?.fiscalInvoiceError ?? null,
         dinerInvoices: dinerInvoicesOf(outcome?.fiscalInvoices),
+        snapshot: (outcome?.fiscalInvoice as PrintableInvoiceSnapshot | null | undefined) ?? null,
         methods: [...new Set(meta.allIds.map((leg) => meta.methodOf[leg]).filter(Boolean))].join(' + '),
         change: meta.allIds.reduce((n, leg) => n + (meta.changeOf[leg] ?? 0), 0),
     });
@@ -394,7 +396,12 @@ export default function PaymentScreen({ api, user, orderId, initialMode = 'singl
     }
     if (done) {
         // The PDF route needs invoices.view (server invoice.routes); without it, or without a fiscal invoice, there is nothing to share.
-        const invoice = done.invoiceNumber && !done.invoiceError && can(user, 'invoices.view') ? { load: () => api.invoicePdf(id), fileName: `factura-${done.invoiceNumber}.pdf`, loadSnapshot: api.invoiceData ? () => api.invoiceData!(id) : undefined } : undefined;
+        // The factura this payment issued prints from the payment answer itself (no `invoices.view` needed): whoever charged
+        // can always print it. The PDF, and a reload of a factura not in the answer, still need `invoices.view`.
+        const mayView = can(user, 'invoices.view');
+        const snapshot = done.snapshot;
+        const loadSnapshot = snapshot ? () => Promise.resolve(snapshot) : mayView && api.invoiceData ? () => api.invoiceData!(id) : undefined;
+        const invoice = done.invoiceNumber && !done.invoiceError && (mayView || loadSnapshot) ? { load: mayView ? () => api.invoicePdf(id) : undefined, fileName: `factura-${done.invoiceNumber}.pdf`, loadSnapshot } : undefined;
         // Diner invoices (order settled per diner): one PDF each, same permission.
         const dinerInvoice = !done.invoiceNumber && !done.invoiceError && (done.dinerInvoices?.length ?? 0) > 0 && can(user, 'invoices.view') ? { load: (splitInvoiceId: number) => api.splitInvoicePdf(splitInvoiceId) } : undefined;
         return <PaymentDone data={done} onFinish={onFinished} onSurvey={onSurvey ? () => onSurvey({ orderId: id, waiterName: typeof loaded.order.user?.name === 'string' ? loaded.order.user.name : '' }) : undefined} invoice={invoice} dinerInvoice={dinerInvoice} />;

@@ -4,7 +4,7 @@ import { createPaymentPlans } from '../../../data/paymentPlans';
 import { ownerKeyOf } from '../../../data/types';
 import { userSession } from '../order/testkit';
 import { httpError, makeServer } from './payment.fake';
-import { PaymentDone, type DoneData } from './PaymentDone';
+import { PaymentDone, resetAutoPrinted, type DoneData } from './PaymentDone';
 import PaymentScreen from './PaymentScreen';
 
 const CASHIER = ['orders.view', 'payments.process', 'invoices.issue', 'bills.split'];
@@ -321,5 +321,25 @@ describe('a device plan against a web plan', () => {
         const last = w.api.payLeg.mock.calls[w.api.payLeg.mock.calls.length - 1];
         expect(last[0]).toMatchObject({ amount: 115, payerName: 'Comensal 1' });
         expect(last[1]).toBe(oldKey);
+    });
+});
+
+describe('PaymentDone factura del cobro', () => {
+    const snapshot = { orderId: 102, invoiceNumber: 'F-200', items: [] } as never;
+    const DONE: DoneData = { tableLabel: 'Mesa 1', invoiceNumber: 'F-200', invoiceError: null, methods: 'Tarjeta', change: 0, snapshot };
+
+    it('imprime sola la factura que trajo el cobro aunque el usuario no pueda ver facturas', async () => {
+        resetAutoPrinted();
+        const printInvoice = vi.fn().mockResolvedValue(undefined);
+        render(<PaymentDone data={DONE} onFinish={vi.fn()} invoice={{ fileName: 'f.pdf', loadSnapshot: () => Promise.resolve(snapshot) }} printer={{ sharePdf: vi.fn(), printInvoice }} />);
+        await waitFor(() => expect(printInvoice).toHaveBeenCalledTimes(1));
+        expect(printInvoice.mock.calls[0][1]).toBe('factura');
+        expect(await printInvoice.mock.calls[0][0]()).toBe(snapshot);
+        expect(screen.queryByRole('button', { name: 'Enviar' })).toBeNull();
+    });
+
+    it('sin forma de imprimir lo dice en vez de quedarse callada', () => {
+        render(<PaymentDone data={{ ...DONE, snapshot: null }} onFinish={vi.fn()} printer={{ sharePdf: vi.fn() }} />);
+        expect(screen.getByText(/No se puede imprimir la factura desde esta tablet/)).toBeInTheDocument();
     });
 });
