@@ -7,7 +7,7 @@ type Group = 'nioBills' | 'nioCoins';
 const label = (n: number) => String(n).replace(/\.0+$/, '');
 
 /** Inline count of the opening float (NIO bills and coins): tap a denomination, type how many there are. The float is the total of this count. */
-export function OpeningCount({ counts, onChange }: { counts: Breakdown; onChange: (next: Breakdown) => void }) {
+export function OpeningCount({ counts, onChange, disabled = false }: { counts: Breakdown; onChange: (next: Breakdown) => void; disabled?: boolean }) {
     const [sel, setSel] = useState<{ group: Group; denom: number } | null>(null);
     const total = countedTotals(counts, 0).totalC / 100;
 
@@ -23,7 +23,7 @@ export function OpeningCount({ counts, onChange }: { counts: Breakdown; onChange
         const n = counts[group][String(denom)] ?? 0;
         const kind = group === 'nioBills' ? 'Billete' : 'Moneda';
         return (
-            <button key={`${group}-${denom}`} type="button" className="cash-denom" aria-pressed={sel?.group === group && sel.denom === denom} aria-label={`${kind} C$ ${label(denom)}`} onClick={() => setSel({ group, denom })}>
+            <button key={`${group}-${denom}`} type="button" className="cash-denom" aria-pressed={sel?.group === group && sel.denom === denom} aria-label={`${kind} C$ ${label(denom)}`} disabled={disabled} onClick={() => setSel({ group, denom })}>
                 <span className="cash-num">{`C$ ${label(denom)}`}</span>
                 <strong className="cash-num cash-cnt" data-zero={n === 0 ? 'true' : undefined}>{`× ${n}`}</strong>
             </button>
@@ -41,7 +41,7 @@ export function OpeningCount({ counts, onChange }: { counts: Breakdown; onChange
                     {money(total)}
                 </div>
                 {!sel && <p className="muted">Toca un billete o moneda y escribe cuántos hay.</p>}
-                <Keypad onKey={key} disabled={!sel} />
+                <Keypad onKey={key} disabled={!sel || disabled} />
             </div>
         </div>
     );

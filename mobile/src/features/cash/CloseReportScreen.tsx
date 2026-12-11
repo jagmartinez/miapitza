@@ -199,7 +199,7 @@ export function CloseReportScreen({ api, session, shiftId, onDone, onBack, print
                                 <ul className="cash-moves">
                                     {v.opening.rows.map((r) => (
                                         <li key={`${r.kind}${r.denomination}`} className="cash-move">
-                                            <span className="cash-num">{`C$ ${r.denomination} × ${r.count}`}</span>
+                                            <span className="cash-num">{`${r.kind === 'bill' ? 'Billete' : 'Moneda'} C$ ${r.denomination} × ${r.count}`}</span>
                                             <strong className="cash-num">{money(r.denomination * r.count)}</strong>
                                         </li>
                                     ))}

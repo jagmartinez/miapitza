@@ -45,8 +45,9 @@ describe('payment without a cash shift', () => {
         expect(await screen.findByText('Abre tu turno de caja')).toBeInTheDocument();
         fireEvent.click(screen.getByRole('button', { name: 'Abrir turno' }));
         fireEvent.click(await screen.findByRole('button', { name: /Caja 1/ }));
+        fireEvent.click(screen.getByRole('button', { name: 'Billete C$ 10' }));
         fireEvent.click(screen.getByRole('button', { name: '5' }));
-        fireEvent.click(screen.getByRole('button', { name: /Abrir turno con C\$ 5/ }));
+        fireEvent.click(screen.getByRole('button', { name: /Abrir turno con C\$ 50/ }));
         await waitFor(() => expect(cash.openShift).toHaveBeenCalledTimes(1));
         // back on the payment, cash is usable now
         await screen.findByText('Cobrar · Mesa 2');

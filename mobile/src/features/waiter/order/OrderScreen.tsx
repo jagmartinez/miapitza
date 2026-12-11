@@ -67,7 +67,7 @@ export interface OrderScreenProps {
     /** Loads the cash data layer: lets a cashier without a shift open one from the payment screen. */
     loadCash?: () => Promise<CashApi>;
     /** Opens Caja (to close a shift from another day / branch that blocks cash here). */
-    onOpenCash?: () => void;
+    onOpenCash?: (view?: 'openShifts') => void;
     realtime: Pick<Realtime, 'subscribe'>;
     queue: OfflineQueue | null;
     orderId: OrderRef;

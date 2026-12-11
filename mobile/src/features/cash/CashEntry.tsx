@@ -10,11 +10,11 @@ import { OpenShiftsScreen } from './OpenShiftsScreen';
 import { ShiftHistoryScreen } from './ShiftHistoryScreen';
 
 /** Lazy entry of the caja: loads the cash data layer, then shows the open-shift / active-shift screens. */
-export default function CashEntry({ session, services, onBack, onCount, closeAttempt = null, onAttemptSeen }: { session: Session; services: Pick<Services, 'http' | 'sessions'>; onBack: () => void; onCount: (shiftId: number, mode: CountMode) => void; closeAttempt?: number | null; onAttemptSeen?: () => void }) {
+export default function CashEntry({ session, services, onBack, onCount, closeAttempt = null, onAttemptSeen, initialView = 'home' }: { initialView?: 'home' | 'openShifts'; session: Session; services: Pick<Services, 'http' | 'sessions'>; onBack: () => void; onCount: (shiftId: number, mode: CountMode) => void; closeAttempt?: number | null; onAttemptSeen?: () => void }) {
     const [api, setApi] = useState<CashApi | null>(null);
     const [failed, setFailed] = useState(false);
     /** Local sub-views of the caja: the history list and one report opened from it. */
-    const [view, setView] = useState<{ name: 'home' } | { name: 'history' } | { name: 'openShifts' } | { name: 'report'; shiftId: number; from: 'history' | 'home' }>({ name: 'home' });
+    const [view, setView] = useState<{ name: 'home' } | { name: 'history' } | { name: 'openShifts' } | { name: 'report'; shiftId: number; from: 'history' | 'home' }>(initialView === 'openShifts' ? { name: 'openShifts' } : { name: 'home' });
     useEffect(() => {
         let alive = true;
         loadCashApi(services).then(

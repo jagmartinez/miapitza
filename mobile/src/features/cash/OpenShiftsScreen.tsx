@@ -7,9 +7,12 @@ import { cashErrorText, isRetryable } from './cashErrors';
 import type { CountMode } from './CashHome';
 import './cash.css';
 
-const timeOf = (iso: string) => {
+/** "08:15 p. m." for a shift started today; "9 dic 08:15 p. m." for one left open from an earlier day. */
+export const sinceOf = (iso: string, now: Date = new Date()) => {
     const d = new Date(iso);
-    return Number.isNaN(d.getTime()) ? '' : d.toLocaleTimeString('es-NI', { hour: '2-digit', minute: '2-digit' });
+    if (Number.isNaN(d.getTime())) return '';
+    const time = d.toLocaleTimeString('es-NI', { hour: '2-digit', minute: '2-digit' });
+    return d.toDateString() === now.toDateString() ? time : `${d.toLocaleDateString('es-NI', { day: 'numeric', month: 'short' }).replace('.', '')} ${time}`;
 };
 
 /**
@@ -71,7 +74,7 @@ export function OpenShiftsScreen({ api, onBack, onCount }: { api: Pick<CashApi, 
                         <li key={r.id} className="cash-history-row">
                             <span>
                                 <strong>{r.branch?.name ? `${r.name} · ${r.branch.name}` : r.name}</strong>
-                                <span className="muted cash-num">{`${r.activeShift?.user?.name ?? 'Otro usuario'} · desde ${timeOf(r.activeShift!.startDate)}`}</span>
+                                <span className="muted cash-num">{`${r.activeShift?.user?.name ?? 'Otro usuario'} · desde ${sinceOf(r.activeShift!.startDate)}`}</span>
                             </span>
                             <span className="cash-chips">
                                 <button type="button" className="btn" aria-label={`Arqueo de ${r.name}`} disabled={!online} onClick={() => onCount(r.activeShift!.id, 'partial')}>

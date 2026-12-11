@@ -165,7 +165,9 @@ describe('OpenShiftScreen', () => {
 
     it('after OCCUPIED the register is deselected, marked taken and cannot be chosen again', async () => {
         const openShift = vi.fn().mockRejectedValue(new CashError('CASH_REGISTER_OCCUPIED', 'Caja ocupada', { occupiedBy: { id: 9, name: 'Luis Gomez' } }));
-        renderOpen({}, { openShift });
+        const taken = REGISTERS.map((r) => (r.id === 1 ? { ...r, activeShift: { id: 91, startDate: '2026-11-20T14:00:00.000Z', userId: 9, user: { id: 9, name: 'Luis Gomez' } } } : r));
+        const registers = vi.fn().mockResolvedValueOnce(REGISTERS).mockResolvedValue(taken);
+        renderOpen({ registers }, { openShift });
         await pickRegister(/Caja 1/);
         count('Billete C$ 10', 5);
         fireEvent.click(screen.getByRole('button', { name: /Abrir turno con C\$ 50/ }));
@@ -204,7 +206,7 @@ describe('occupied register explained', () => {
         renderOpen();
         const note = await screen.findByTestId('occupied-note');
         expect(note).toHaveTextContent('Caja 2 tiene abierto el turno de Luis Gomez desde');
-        expect(note).toHaveTextContent('Ciérralo en Turnos abiertos o pide a Luis Gomez que lo cierre.');
+        expect(note).toHaveTextContent('Pide a Luis Gomez o a un cajero que lo cierre en Caja › Turnos abiertos.');
         expect(screen.queryByRole('button', { name: /Cerrar ese turno/ })).toBeNull(); // no supervise right
     });
 
@@ -218,7 +220,7 @@ describe('occupied register explained', () => {
     it('omits "desde" when the shift has no start date', async () => {
         const rows = [{ ...REGISTERS[1], activeShift: { id: 90, userId: 9, user: { id: 9, name: 'Luis Gomez' } } }];
         renderOpen({ registers: vi.fn().mockResolvedValue(rows) });
-        expect(await screen.findByTestId('occupied-note')).toHaveTextContent(/^Caja 2 tiene abierto el turno de Luis Gomez\. Ciérralo/);
+        expect(await screen.findByTestId('occupied-note')).toHaveTextContent(/^Caja 2 tiene abierto el turno de Luis Gomez\. Pide a Luis Gomez/);
     });
 });
 

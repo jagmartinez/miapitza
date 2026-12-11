@@ -159,9 +159,9 @@ describe('closeTicket opening count', () => {
     it('prints Fondo inicial billetaje with count x value and total, within 48 chars', () => {
         const text = closeTicket(reportOf({ openingCount: OPENING_COUNT }), opts);
         expect(text).toContain('FONDO INICIAL');
-        expect(text).toMatch(/1 x C\$ 500\s+C\$ 500\.00/);
-        expect(text).toMatch(/3 x C\$ 100\s+C\$ 300\.00/);
-        expect(text).toMatch(/1 x C\$ 0\.50\s+C\$ 0\.50/);
+        expect(text).toMatch(/1 x Billete C\$ 500\s+C\$ 500\.00/);
+        expect(text).toMatch(/3 x Billete C\$ 100\s+C\$ 300\.00/);
+        expect(text).toMatch(/1 x Moneda C\$ 0\.50\s+C\$ 0\.50/);
         expect(text).toMatch(/Total fondo\s+C\$ 810\.50/);
         for (const line of text.split('\n')) expect(line.length).toBeLessThanOrEqual(TICKET_WIDTH);
     });

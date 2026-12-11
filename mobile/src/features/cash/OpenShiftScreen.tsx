@@ -28,7 +28,12 @@ export interface OpenShiftProps {
     onHistory?: () => void;
     /** "Turnos abiertos" (ADMIN / SUPERADMIN / CAJERO: the caller passes it only for them). Also behind "Cerrar ese turno" of an occupied register. */
     onSupervise?: () => void;
+    /** Id of the logged-in user: an "occupied by me" answer to a retry means the first try did open the shift. */
+    currentUserId?: number;
 }
+
+/** The registers are re-read this often while the screen is open: the cashier who holds one may close it meanwhile. */
+export const REGISTERS_REFRESH_MS = 15_000;
 
 /** Why an open failed, in words for the cashier. */
 export function openErrorMessage(error: unknown): string {
@@ -43,7 +48,7 @@ export function openErrorMessage(error: unknown): string {
 }
 
 /** "Abrir turno" (spec 7.3.2b): register, opening float, open. Cash calls are online only. */
-export function OpenShiftScreen({ api, openShift, onOpened, onBack, title = 'Abrir turno', onHistory, onSupervise }: OpenShiftProps) {
+export function OpenShiftScreen({ api, openShift, onOpened, onBack, title = 'Abrir turno', onHistory, onSupervise, currentUserId }: OpenShiftProps) {
     const online = useOnline();
     const [registers, setRegisters] = useState<CashRegisterRow[] | null>(null);
     const [loadError, setLoadError] = useState<string | null>(null);
@@ -60,6 +65,8 @@ export function OpenShiftScreen({ api, openShift, onOpened, onBack, title = 'Abr
     const actionId = useRef<string | null>(null);
     const alive = useRef(true);
     const autoPicked = useRef(false);
+    const registerIdRef = useRef<number | null>(null);
+    registerIdRef.current = registerId;
 
     useEffect(() => {
         alive.current = true;
@@ -68,12 +75,21 @@ export function OpenShiftScreen({ api, openShift, onOpened, onBack, title = 'Abr
         };
     }, []);
 
-    const loadRegisters = useCallback(async () => {
+    /** `quiet`: a background refresh; its failure keeps what is on screen instead of raising an error. */
+    const loadRegisters = useCallback(async (quiet = false) => {
         try {
             const rows = await api.registers();
             if (!alive.current) return;
             setRegisters(rows);
             setLoadError(null);
+            // The server's answer wins over what an earlier "occupied" reply said.
+            setTaken({});
+            // The chosen register was taken in the meantime: the choice (and its retry id) goes; the count stays.
+            const chosen = registerIdRef.current;
+            if (chosen != null && rows.some((r) => r.id === chosen && r.activeShift)) {
+                actionId.current = null;
+                setRegisterId(null);
+            }
             // The only free register is picked for the cashier once, on the first load.
             if (!autoPicked.current) {
                 autoPicked.current = true;
@@ -81,7 +97,7 @@ export function OpenShiftScreen({ api, openShift, onOpened, onBack, title = 'Abr
                 if (free.length === 1) setRegisterId(free[0].id);
             }
         } catch (cause) {
-            if (alive.current) {
+            if (alive.current && !quiet) {
                 setLoadError(openErrorMessage(cause));
                 setLoadRetry(isRetryable(cause));
             }
@@ -90,6 +106,25 @@ export function OpenShiftScreen({ api, openShift, onOpened, onBack, title = 'Abr
     useEffect(() => {
         void loadRegisters();
     }, [loadRegisters]);
+
+    // Keep the list alive: every 15 s while online, when the app comes back to the front and when the connection returns.
+    useEffect(() => {
+        if (!online) return undefined;
+        const refresh = () => {
+            if (!pendingRef.current && document.visibilityState !== 'hidden') void loadRegisters(true);
+        };
+        const timer = setInterval(refresh, REGISTERS_REFRESH_MS);
+        document.addEventListener('visibilitychange', refresh);
+        return () => {
+            clearInterval(timer);
+            document.removeEventListener('visibilitychange', refresh);
+        };
+    }, [online, loadRegisters]);
+    const wasOnline = useRef(online);
+    useEffect(() => {
+        if (online && !wasOnline.current) void loadRegisters(true);
+        wasOnline.current = online;
+    }, [online, loadRegisters]);
 
     useEffect(() => {
         setSuggested(null);
@@ -144,6 +179,12 @@ export function OpenShiftScreen({ api, openShift, onOpened, onBack, title = 'Abr
             // A definitive answer ends the action; only an unknown outcome (network, timeout, 5xx) may be retried with the same id.
             if (!isRetryable(cause)) actionId.current = null;
             if (cause instanceof CashError) {
+                if (cause.code === 'CASH_REGISTER_OCCUPIED' && currentUserId != null && cause.occupiedBy?.id === currentUserId) {
+                    // The register is held by this very user: the earlier try did open it (the count was edited after it).
+                    actionId.current = null;
+                    onOpened();
+                    return;
+                }
                 if (cause.code === 'CASH_REGISTER_OCCUPIED') {
                     setTaken((t) => ({ ...t, [registerId]: cause.occupiedBy?.name ?? 'otro usuario' }));
                     setRegisterId(null);
@@ -159,7 +200,8 @@ export function OpenShiftScreen({ api, openShift, onOpened, onBack, title = 'Abr
     };
 
     // What the big button says: the first thing that is missing, or the only enabled state.
-    const label = !online ? 'Sin conexión' : registerId == null ? (everyOccupied ? 'Caja ocupada' : 'Elige una caja') : amount <= 0 ? 'Cuenta el fondo' : `Abrir turno con ${money(amount)}`;
+    const noRegisters = !!loadError || (!!registers && registers.length === 0);
+    const label = !online ? 'Sin conexión' : pending ? 'Abriendo turno…' : !registers && !loadError ? 'Cargando cajas…' : noRegisters ? 'No hay cajas disponibles' : registerId == null ? (everyOccupied ? 'Caja ocupada' : 'Elige una caja') : amount <= 0 ? 'Cuenta el fondo' : `Abrir turno con ${money(amount)}`;
     const step = registerId == null ? 1 : amount <= 0 ? 2 : 3;
     const occupied = (registers ?? []).filter((r) => r.activeShift);
 
@@ -220,7 +262,7 @@ export function OpenShiftScreen({ api, openShift, onOpened, onBack, title = 'Abr
                         {registers?.map((r) => {
                             const who = r.activeShift ? (r.activeShift.user?.name ?? 'otro usuario') : (taken[r.id] ?? null);
                             return (
-                                <button key={r.id} type="button" className="btn cash-register" aria-pressed={registerId === r.id} disabled={!!who} onClick={() => choose(r.id)}>
+                                <button key={r.id} type="button" className="btn cash-register" aria-pressed={registerId === r.id} disabled={!!who || pending} onClick={() => choose(r.id)}>
                                     <strong>{r.name}</strong>
                                     <span className="muted">{who ? `En uso · ${who}` : 'Libre'}</span>
                                 </button>
@@ -232,7 +274,7 @@ export function OpenShiftScreen({ api, openShift, onOpened, onBack, title = 'Abr
                         const since = r.activeShift?.startDate ? shortDate(r.activeShift.startDate) : '';
                         return (
                             <div key={r.id} className="cash-occupied" data-testid="occupied-note">
-                                <p>{`${r.name} tiene abierto el turno de ${who}${since ? ` desde ${since}` : ''}. Ciérralo en Turnos abiertos o pide a ${who} que lo cierre.`}</p>
+                                <p>{`${r.name} tiene abierto el turno de ${who}${since ? ` desde ${since}` : ''}. ${onSupervise ? `Ciérralo en Turnos abiertos o pide a ${who} que lo cierre.` : `Pide a ${who} o a un cajero que lo cierre en Caja › Turnos abiertos.`}`}</p>
                                 {onSupervise && (
                                     <button type="button" className="btn" aria-label={`Cerrar ese turno de ${r.name}`} disabled={pending} onClick={onSupervise}>
                                         Cerrar ese turno
@@ -245,13 +287,13 @@ export function OpenShiftScreen({ api, openShift, onOpened, onBack, title = 'Abr
                 <section className="cash-col cash-float" aria-label="Fondo inicial">
                     <h2 className="cash-h">Contar fondo</h2>
                     {suggested != null && <p className="muted cash-num">{`Sugerido ${money(suggested)}`}</p>}
-                    <OpeningCount counts={counts} onChange={edit} />
+                    <OpeningCount counts={counts} onChange={edit} disabled={pending} />
                 </section>
             </div>
             {error && (
                 <p className="error cash-notice" role="alert">
                     {error}{' '}
-                    {failed && (
+                    {failed && online && (
                         <button type="button" className="btn" disabled={pending} onClick={() => void submit()}>
                             Reintentar
                         </button>

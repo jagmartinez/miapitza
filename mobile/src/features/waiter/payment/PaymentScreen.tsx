@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { getApiErrorMessage } from '@web/utils/apiError';
 import { hasUsableCashShift } from '@web/utils/paymentAccess';
 import { moneyToCents } from '@web/utils/payment';
-import { can, isCashier } from '../../../core/permissions';
+import { can, canSuperviseShifts, isCashier } from '../../../core/permissions';
 import type { CashApi } from '../../../data/cashApi';
 import type { LoginUser } from '../../../core/session';
 import type { PaymentPlans } from '../../../data/paymentPlans';
@@ -45,7 +45,7 @@ export interface PaymentScreenProps {
     /** Loads the cash data layer. With it, a cashier without an open shift can open one here and come back to the payment. */
     loadCash?: () => Promise<CashApi>;
     /** Opens Caja, to close the shift that blocks cash. */
-    onOpenCash?: () => void;
+    onOpenCash?: (view?: 'openShifts') => void;
 }
 
 interface Loaded {
@@ -430,6 +430,8 @@ export default function PaymentScreen({ api, user, orderId, initialMode = 'singl
             <Suspense fallback={<main className="cash"><p className="muted cash-notice">Cargando caja…</p></main>}>
                 <OpenShiftFlow
                     loadCash={loadCash}
+                    currentUserId={user.id}
+                    onSupervise={onOpenCash && canSuperviseShifts(user) ? () => onOpenCash('openShifts') : undefined}
                     onBack={() => setOpeningShift(false)}
                     onOpened={() => {
                         setOpeningShift(false);

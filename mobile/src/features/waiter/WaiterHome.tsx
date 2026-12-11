@@ -15,7 +15,7 @@ import { TablesScreen, type OrderIntent } from './tables/TablesScreen';
 import { useReadyInbox } from './readyInbox';
 import { PrinterScreen } from '../print/PrinterScreen';
 
-type Route = { name: 'tables' } | { name: 'printer' } | { name: 'inventory' } | { name: 'cash' } | { name: 'cashCount'; shiftId: number; mode: 'partial' | 'close' } | { name: 'cashReport'; shiftId: number } | { name: 'survey'; orderId: number; waiterName: string } | { name: 'order'; orderId: OrderRef; intent?: OrderIntent; tableId?: number; tableNumber?: string };
+type Route = { name: 'tables' } | { name: 'printer' } | { name: 'inventory' } | { name: 'cash'; view?: 'openShifts' } | { name: 'cashCount'; shiftId: number; mode: 'partial' | 'close' } | { name: 'cashReport'; shiftId: number } | { name: 'survey'; orderId: number; waiterName: string } | { name: 'order'; orderId: OrderRef; intent?: OrderIntent; tableId?: number; tableNumber?: string };
 
 // The order screen is the biggest waiter chunk: it loads when the first order opens.
 const OrderScreen = lazy(() => import('./order/OrderScreen').then((m) => ({ default: m.OrderScreen })));
@@ -103,7 +103,7 @@ export function WaiterHome({ session, services, onSwitchUser, branchName }: { se
     if (route.name === 'cash') {
         return (
             <Suspense fallback={loadingFallback}>
-                <CashEntry session={session} services={services} onBack={() => setRoute({ name: 'tables' })} onCount={(shiftId, mode) => setRoute({ name: 'cashCount', shiftId, mode })} closeAttempt={closeAttempt} onAttemptSeen={() => setCloseAttempt(null)} />
+                <CashEntry initialView={route.view} session={session} services={services} onBack={() => setRoute({ name: 'tables' })} onCount={(shiftId, mode) => setRoute({ name: 'cashCount', shiftId, mode })} closeAttempt={closeAttempt} onAttemptSeen={() => setCloseAttempt(null)} />
             </Suspense>
         );
     }
@@ -153,7 +153,7 @@ export function WaiterHome({ session, services, onSwitchUser, branchName }: { se
                     branchName={branchName}
                     invalidate={invalidate}
                     loadCash={loadCash}
-                    onOpenCash={() => setRoute({ name: 'cash' })}
+                    onOpenCash={(view) => setRoute(view === 'openShifts' ? { name: 'cash', view } : { name: 'cash' })}
                     onSurvey={({ orderId, waiterName }) => setRoute({ name: 'survey', orderId, waiterName })}
                     onBack={() => setRoute({ name: 'tables' })}
                 />

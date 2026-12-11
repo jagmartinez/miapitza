@@ -117,5 +117,5 @@ export function CashHome({ session, api, onBack, onCount, onHistory, onOpenShift
     if (cash.shift && cash.status.hasActiveShift) {
         return <ActiveShiftScreen key={ownerKeyOf(session) ?? ''} api={api} session={session} shift={cash.shift} requiresClose={cash.status.requiresClose} closeMessage={cash.status.message} addMovement={cash.addMovement} onBack={onBack} onCount={onCount} onHistory={onHistory} onSupervise={supervise} />;
     }
-    return <OpenShiftScreen key={ownerKeyOf(session) ?? ''} api={api} openShift={cash.openShift} onOpened={() => void cash.refresh()} onBack={onBack} onHistory={onHistory} onSupervise={supervise} />;
+    return <OpenShiftScreen key={ownerKeyOf(session) ?? ''} api={api} openShift={cash.openShift} onOpened={() => void cash.refresh()} onBack={onBack} onHistory={onHistory} onSupervise={supervise} currentUserId={session.user.id} />;
 }
