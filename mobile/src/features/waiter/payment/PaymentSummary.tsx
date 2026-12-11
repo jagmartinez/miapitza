@@ -97,10 +97,13 @@ export function PaymentSummary(p: SummaryProps) {
                         <dd>{`− ${money(p.discount)}`}</dd>
                     </div>
                 )}
-                <div>
-                    <dt>IVA</dt>
-                    <dd>{money(p.tax)}</dd>
-                </div>
+                {/* IVA off or 0%: no IVA row (same rule as the ticket and the printed invoice). */}
+                {p.tax > 0.005 && (
+                    <div>
+                        <dt>IVA</dt>
+                        <dd>{money(p.tax)}</dd>
+                    </div>
+                )}
                 {p.tip > 0 && (
                     <div>
                         <dt>Propina</dt>

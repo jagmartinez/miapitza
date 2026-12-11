@@ -365,6 +365,29 @@ describe('mixed payment', () => {
         expect(api.preinvoice).toHaveBeenCalledTimes(1);
     });
 
+    it('admite repetir tarjeta en otro tramo (hasta 4) y el efectivo solo una vez', async () => {
+        setup();
+        await toMixed();
+        click('+ Agregar método'); // Transferencia: the one not used yet
+        click('+ Agregar método'); // then a repeated card
+        const method = (n: number) => screen.getByRole('combobox', { name: `Método del tramo ${n}` }) as HTMLSelectElement;
+        expect(method(3).value).toBe('3');
+        expect(method(4).value).toBe('2');
+        expect(screen.queryByRole('button', { name: '+ Agregar método' })).toBeNull();
+        const cashOption = within(method(2)).getByRole('option', { name: 'Efectivo' }) as HTMLOptionElement;
+        expect(cashOption.disabled).toBe(true);
+        expect((within(method(3)).getByRole('option', { name: 'Tarjeta' }) as HTMLOptionElement).disabled).toBe(false);
+    });
+
+    it('tocar un tramo lo elige para el teclado; el último explica que es el resto automático', async () => {
+        setup();
+        await toMixed();
+        fireEvent.click(screen.getByRole('button', { name: 'Monto del tramo 2' }));
+        expect(screen.getByRole('note')).toHaveTextContent('El último tramo es lo que falta: se calcula solo.');
+        fireEvent.click(screen.getByRole('combobox', { name: 'Método del tramo 1' }).closest('.pay-leg')!);
+        expect(screen.getByRole('note')).toHaveTextContent('Toca un tramo para cambiar su monto.');
+    });
+
     it('network drop on the second leg: the retry sends only the pending leg, with its own key', async () => {
         const payLeg = vi.fn().mockResolvedValueOnce(paidEnvelope({ fiscalInvoice: null })).mockRejectedValueOnce(networkError()).mockResolvedValue(paidEnvelope());
         const { api } = setup({ api: makeApi({ payLeg }) });
