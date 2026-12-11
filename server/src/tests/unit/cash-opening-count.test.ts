@@ -217,3 +217,74 @@ describe('CAJERO cierra turnos de otros de su sucursal', () => {
         expect(res.status).toBe(403);
     });
 });
+
+describe('cierre de turno de otra persona el mismo día exige motivo', () => {
+    const shiftOf = (userId: number, startDate: Date) =>
+        jest.spyOn(prisma.cashShift, 'findFirst').mockResolvedValue({ userId, startDate, cashRegister: { branchId: 1 } } as never);
+    const close = (roles: string[], actorId: number, notes?: string) =>
+        CashArqueoService.closeShiftWithArqueo(1, 5, 100, roles, actorId, notes, undefined, { actorBranchId: 1 });
+    const pasa = () => {
+        jest.spyOn(SettingService, 'getTimezone').mockResolvedValue('America/Managua' as never);
+        return jest.spyOn(CashArqueoService, 'previewClose').mockRejectedValue(new Error('stop') as never);
+    };
+    const hoy = () => new Date();
+    const hace2Dias = () => new Date(Date.now() - 2 * 24 * 3600 * 1000);
+
+    it('CAJERO, turno de hoy de otro, sin motivo: 400 CASH_CLOSE_REASON_REQUIRED antes de escribir', async () => {
+        const preview = pasa();
+        shiftOf(99, hoy());
+        for (const notes of [undefined, '   ']) {
+            await expect(close(['CAJERO'], 7, notes)).rejects.toMatchObject({
+                statusCode: 400,
+                code: 'CASH_CLOSE_REASON_REQUIRED',
+                message: 'Este turno es de hoy y es de otra persona: escribe el motivo del cierre.',
+            });
+        }
+        expect(preview).not.toHaveBeenCalled();
+    });
+
+    it('CAJERO, turno de hoy de otro, con motivo: continúa el cierre', async () => {
+        const preview = pasa();
+        shiftOf(99, hoy());
+        await expect(close(['CAJERO'], 7, 'Se fue sin cerrar')).rejects.toThrow('stop');
+        expect(preview).toHaveBeenCalled();
+    });
+
+    it('CAJERO, turno de días anteriores: no pide motivo', async () => {
+        pasa();
+        shiftOf(99, hace2Dias());
+        await expect(close(['CAJERO'], 7)).rejects.toThrow('stop');
+    });
+
+    it('dueño, mismo día: no pide motivo', async () => {
+        pasa();
+        shiftOf(7, hoy());
+        await expect(close(['CAJERO'], 7)).rejects.toThrow('stop');
+    });
+
+    it('ADMIN, mismo día de otro: no pide motivo', async () => {
+        pasa();
+        shiftOf(99, hoy());
+        await expect(close(['ADMIN'], 1)).rejects.toThrow('stop');
+    });
+
+    it('closeReasonRequired: true solo para CAJERO no dueño con turno de hoy', async () => {
+        pasa();
+        shiftOf(99, hoy());
+        expect(await CashArqueoService.closeReasonRequired(1, 5, ['CAJERO'], 7)).toBe(true);
+        expect(await CashArqueoService.closeReasonRequired(1, 5, ['CAJERO'], 99)).toBe(false);
+        expect(await CashArqueoService.closeReasonRequired(1, 5, ['ADMIN'], 1)).toBe(false);
+        shiftOf(99, hace2Dias());
+        expect(await CashArqueoService.closeReasonRequired(1, 5, ['CAJERO'], 7)).toBe(false);
+    });
+
+    it('preview-close por la ruta expone closeReasonRequired', async () => {
+        jest.spyOn(SettingService, 'getTimezone').mockResolvedValue('America/Managua' as never);
+        jest.spyOn(CashArqueoService, 'previewClose').mockResolvedValue({ difference: 0 } as never);
+        shiftOf(99, hoy());
+        const res = await request(app).post('/cash-arqueo/5/preview-close').set('x-test-user', as(cajero))
+            .send({ endAmount: 100, bills: [], coins: [] });
+        expect(res.status).toBe(200);
+        expect(res.body.data.closeReasonRequired).toBe(true);
+    });
+});

@@ -5,6 +5,7 @@ import { SettingService } from './setting.service';
 import { SettingsScopeService } from './settings-scope.service';
 import { CashError } from './cash-errors';
 import { CashShiftService } from './cash-shift.service';
+import { zonedDateKey } from '../utils/timezone';
 import { OPENING_COUNT_TYPES, openingCountFromRows } from './cash-opening-count';
 import {
     CashMovementReportService,
@@ -21,6 +22,7 @@ export const SHIFT_CLOSE_SUPERVISOR_ROLES: ReadonlySet<string> = new Set(['ADMIN
 export const SHIFT_CLOSE_BRANCH_SUPERVISOR_ROLES: ReadonlySet<string> = new Set(['CAJERO']);
 
 /** Amount-free message for non-admin callers: the blind count must not leak the difference. */
+const CLOSE_REASON_MESSAGE = 'Este turno es de hoy y es de otra persona: escribe el motivo del cierre.';
 const BLIND_EXCEEDS_MESSAGE = 'La diferencia excede la tolerancia. Llama a un supervisor.';
 
 export class ShiftCloseForbiddenError extends Error {
@@ -321,6 +323,27 @@ export class CashArqueoService {
         };
     }
 
+    private static async isSameLocalDay(startDate: Date | null | undefined, companyId: number): Promise<boolean> {
+        if (!startDate) return false;
+        const timeZone = await SettingService.getTimezone(companyId);
+        return zonedDateKey(new Date(startDate), timeZone) === zonedDateKey(new Date(), timeZone);
+    }
+
+    /**
+     * True when this actor would have to give a reason to close the shift:
+     * a non-admin, non-owner (CAJERO of the branch) closing a shift that
+     * started today in the company timezone. Same rule as closeShiftWithArqueo.
+     */
+    static async closeReasonRequired(shiftId: number, companyId: number, actorRoles: string[], actorId: number): Promise<boolean> {
+        if (actorRoles.some((role) => SHIFT_CLOSE_SUPERVISOR_ROLES.has(role))) return false;
+        const shift = await prisma.cashShift.findFirst({
+            where: { id: shiftId, companyId },
+            select: { userId: true, startDate: true }
+        });
+        if (!shift || shift.userId === actorId) return false;
+        return this.isSameLocalDay(shift.startDate, companyId);
+    }
+
     /**
      * Close shift with final count
      */
@@ -353,13 +376,16 @@ export class CashArqueoService {
         if (!isShiftSupervisor) {
             const owner = await prisma.cashShift.findFirst({
                 where: { id: shiftId, companyId },
-                select: { userId: true, cashRegister: { select: { branchId: true } } }
+                select: { userId: true, startDate: true, cashRegister: { select: { branchId: true } } }
             });
             if (owner && owner.userId !== actorId) {
                 const isBranchSupervisor = actorRoles.some((role) => SHIFT_CLOSE_BRANCH_SUPERVISOR_ROLES.has(role));
                 const sameBranch = options?.actorBranchId !== undefined
                     && owner.cashRegister?.branchId === options.actorBranchId;
                 if (!(isBranchSupervisor && sameBranch)) throw new ShiftCloseForbiddenError();
+                if (!notes?.trim() && await this.isSameLocalDay(owner.startDate, companyId)) {
+                    throw new CashError(CLOSE_REASON_MESSAGE, 400, 'CASH_CLOSE_REASON_REQUIRED');
+                }
             }
         }
         const normalizedEndAmount = Math.round(endAmount * 100) / 100;

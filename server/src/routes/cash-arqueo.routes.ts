@@ -114,9 +114,12 @@ router.post('/:shiftId/preview-close', validate(s.closeShift), async (req: Reque
             exchangeRate
         });
 
+        const closeReasonRequired = await CashArqueoService.closeReasonRequired(
+            shiftId, companyId, req.user!.roles || [req.user!.role], req.user!.userId
+        );
         res.json({
             success: true,
-            data: await redactIfShiftOpen(result, shiftId, companyId, req.user!)
+            data: { ...(await redactIfShiftOpen(result, shiftId, companyId, req.user!)), closeReasonRequired }
         });
     } catch (error: unknown) {
         if (error instanceof CashError) return next(error);
