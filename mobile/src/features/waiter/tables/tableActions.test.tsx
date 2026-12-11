@@ -381,13 +381,13 @@ describe('Factura tile', () => {
 
 describe('Bluetooth printing from the sheet', () => {
     const SNAP = { invoiceNumber: 'PRE-9' };
-    function setupBt(permissions: string[], over: { printInvoice?: ReturnType<typeof vi.fn>; configured?: boolean; preInvoiced?: boolean } = {}) {
+    function setupBt(permissions: string[], over: { printInvoice?: ReturnType<typeof vi.fn>; configured?: boolean; preInvoiced?: boolean; unsent?: boolean } = {}) {
         const sharePdf = vi.fn().mockResolvedValue(undefined);
         const printInvoice = over.printInvoice ?? vi.fn().mockResolvedValue(undefined);
         const preinvoice = vi.fn().mockResolvedValue(SNAP);
         const invoiceData = vi.fn().mockResolvedValue({ invoiceNumber: 'F-7' });
         const invoicePdf = vi.fn().mockResolvedValue(new Blob(['%PDF']));
-        const api = makeApi({ activeOrders: vi.fn().mockResolvedValue(result(activeOrders.map((o) => (o.id === 104 ? { ...o, invoiceNumber: 'F-7' } : o.id === 102 && over.preInvoiced ? { ...o, preInvoicedAt: '2026-12-08T10:00:00Z' } : o)))), preinvoice, invoiceData, invoicePdf } as never);
+        const api = makeApi({ activeOrders: vi.fn().mockResolvedValue(result(activeOrders.map((o) => (o.id === 104 ? { ...o, invoiceNumber: 'F-7' } : o.id === 102 && over.preInvoiced ? { ...o, preInvoicedAt: '2026-12-08T10:00:00Z' } : o.id === 102 && !over.unsent ? { ...o, items: o.items.map((i) => ({ ...i, sentAt: i.sentAt ?? '2026-12-08T09:00:00Z' })) } : o)))), preinvoice, invoiceData, invoicePdf } as never);
         const printer = { sharePdf, printInvoice, configured: vi.fn().mockResolvedValue(over.configured ?? true) };
         render(<TablesScreen session={userSession(permissions)} api={api} realtime={makeRealtime()} queue={null} invalidate={vi.fn().mockResolvedValue(undefined)} onOpenOrder={vi.fn()} onSwitchUser={vi.fn()} printer={printer as never} />);
         return { sharePdf, printInvoice, preinvoice, invoiceData, invoicePdf, printer };
@@ -409,6 +409,16 @@ describe('Bluetooth printing from the sheet', () => {
         expect(preinvoice).toHaveBeenCalledWith(102);
         expect(printInvoice.mock.calls[0][1]).toBe('cuenta');
         await expect(printInvoice.mock.calls[0][0]()).resolves.toBe(SNAP);
+    });
+
+    it('Imprimir cuenta con productos sin enviar a cocina no emite la prefactura y lo explica', async () => {
+        const { printInvoice, preinvoice } = setupBt(ALL, { unsent: true });
+        const sheet = await sheetOf(2);
+        fireEvent.click(await within(sheet).findByRole('button', { name: 'Imprimir cuenta' }));
+        expect(await within(sheet).findByText('Envía a cocina los productos nuevos antes de imprimir la cuenta.')).toBeInTheDocument();
+        expect(screen.queryByRole('alertdialog', { name: 'Imprimir cuenta' })).toBeNull();
+        expect(preinvoice).not.toHaveBeenCalled();
+        expect(printInvoice).not.toHaveBeenCalled();
     });
 
     it('a printer failure explains why and the tile retries', async () => {

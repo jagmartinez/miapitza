@@ -197,7 +197,20 @@ export function TableActionsSheet({ table, areaName, order, user, online, now, l
                         </button>
                     )}
                     {canBill && (
-                        <button type="button" className="btn-ghost action-tile" disabled={!online || printBusy} onClick={() => (order.preInvoicedAt ? void printWith(onPrintBill, 'la cuenta') : setConfirmBill(true))}>
+                        <button
+                            type="button"
+                            className="btn-ghost action-tile"
+                            disabled={!online || printBusy}
+                            onClick={() => {
+                                // The bill freezes the order: lines the kitchen has not received yet must be sent first (same rule as the order screen).
+                                if (!order.preInvoicedAt && (order.items ?? []).some((i) => !i.sentAt && i.quantity > 0)) {
+                                    setPrintError('Envía a cocina los productos nuevos antes de imprimir la cuenta.');
+                                    return;
+                                }
+                                if (order.preInvoicedAt) void printWith(onPrintBill, 'la cuenta');
+                                else setConfirmBill(true);
+                            }}
+                        >
                             <IconPrinter size={20} stroke={1.5} aria-hidden />
                             <span>{printBusy ? 'Imprimiendo…' : 'Imprimir cuenta'}</span>
                             {!online && <small className="muted">requiere conexión</small>}

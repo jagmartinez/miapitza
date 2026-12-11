@@ -11,7 +11,7 @@ export const DOUBLE_WIDTH = 24;
  * form, other accented letters to the base letter (ü -> u, ç -> c), control characters (tab, newline) to a space;
  * anything left (emoji, symbols) becomes "?". It works by code point, so one emoji is one column.
  */
-const KEEP = new Set([...'ñÑáéíóúÁÉÍÓÚ·¿¡']);
+const KEEP = new Set([...'ñÑáéíóúÁÉÍÓÚ·¿¡ºª°']);
 const MAP: Record<string, string> = { '“': '"', '”': '"', '„': '"', '‘': "'", '’': "'", '–': '-', '—': '-', '−': '-', '…': '.', '×': 'x', '€': 'E' };
 
 export function ticketText(input: string, codePage?: CodePage): string {

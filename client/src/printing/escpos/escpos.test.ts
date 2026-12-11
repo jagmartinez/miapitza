@@ -68,3 +68,10 @@ describe('escpos', () => {
         expect([...encode('üÜÑ', 'WPC1252')]).toEqual([0xfc, 0xdc, 0xd1]);
     });
 });
+
+describe('símbolos º ª °', () => {
+    it('se conservan y se codifican en las tres páginas', () => {
+        expect(ticketText('Mesa N° 1º y 2ª')).toBe('Mesa N° 1º y 2ª');
+        for (const page of ['CP850', 'CP858', 'WPC1252'] as const) expect([...encode('°ºª', page)].includes(0x3f)).toBe(false);
+    });
+});
