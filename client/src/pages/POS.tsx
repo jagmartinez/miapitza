@@ -35,7 +35,7 @@ import { LoadingOverlay } from '../components/LoadingSpinner';
 import { Send, CreditCard, Printer, X, Search, Grid3x3, AlertTriangle, ChevronLeft } from 'lucide-react';
 import type { MenuItem, ModifierGroupWithModifiers, ModifierOption, Order, Table, Warehouse } from '../types';
 import { useCurrency } from '../hooks/useCurrency';
-import { hasUsableCashShift } from '../utils/paymentAccess';
+import { centralShiftNotice, hasUsableCashShift } from '../utils/paymentAccess';
 import { isCategoryVisibleInMenu } from '../utils/categoryVisibility';
 import { DeliveryAttemptGate } from '../utils/deliveryAttempt';
 import { preferredSaleWarehouseId } from '../utils/saleWarehouse';
@@ -403,9 +403,9 @@ export default function POS({ initialTableId, initialOrderType, branchId: branch
     }, []);
 
     // Check if user has an active shift
-    const checkShiftStatus = useCallback(async () => {
+    const checkShiftStatus = useCallback(async (branchId?: number | null) => {
         try {
-            const res = await cashShiftsAPI.getActiveStatus();
+            const res = await cashShiftsAPI.getActiveStatus(branchId);
             const status = res.data.data as ShiftStatus;
             setShiftStatus(status);
 
@@ -1187,6 +1187,8 @@ export default function POS({ initialTableId, initialOrderType, branchId: branch
                     preInvoicedAt: preInvoiceResponse.data.data.date,
                 };
             }
+            // Central shift is resolved per the order's branch.
+            await checkShiftStatus(payableOrder.branchId);
             setPaymentOrder(payableOrder);
             setActiveTableOrder(payableOrder);
             setCurrentOrderId(orderId);
@@ -1785,6 +1787,7 @@ export default function POS({ initialTableId, initialOrderType, branchId: branch
                     onPaymentSuccess={handlePaymentComplete}
                     currencySymbol={currencySymbol}
                     hasUsableCashShift={hasUsableCashShift(shiftStatus, paymentOrder?.branchId)}
+                        cashShiftNotice={centralShiftNotice(shiftStatus, paymentOrder?.branchId, canManageShift)}
                     seatMode={paymentSeatAccounts}
                     currentTableId={paymentOrder?.tableId ?? null}
                     tableNumberById={tableNumberById}

@@ -152,12 +152,14 @@ describe('single payment', () => {
 
     it('a non-cashier waiter without own shift charges cash with the branch central shift', async () => {
         const central = { id: 7, userName: 'Ana', branchId: 1, requiresClose: false };
-        const { api } = setup({ api: makeApi({ cashShiftStatus: vi.fn().mockResolvedValue({ hasActiveShift: false, requiresClose: false, shift: null, centralShift: central }) }) });
+        // Like the server: centralShift only comes when the branch is asked for.
+        const status = vi.fn(async (branchId?: number) => ({ hasActiveShift: false, requiresClose: false, shift: null, centralShift: branchId ? central : null }));
+        const { api } = setup({ api: makeApi({ cashShiftStatus: status }) });
         await ready();
         click('Efectivo');
         expect(screen.queryByText('Abre tu turno de caja')).not.toBeInTheDocument();
         expect(chargeButton('C$ 230')).not.toBeDisabled();
-        expect(api.cashShiftStatus).toHaveBeenCalled();
+        expect(api.cashShiftStatus).toHaveBeenCalledWith(1);
     });
 
     it('no central shift shows the notice and keeps cash disabled', async () => {

@@ -115,6 +115,8 @@ interface PaymentModalProps {
     }) => void;
     currencySymbol?: string;
     hasUsableCashShift?: boolean;
+    /** Why cash is unavailable for a waiter without own shift; replaces the generic cashier notices. */
+    cashShiftNotice?: string | null;
     initialMode?: 'single' | 'split';
     /** Cuentas por silla: ofrece "Cada silla paga lo suyo" con la división por productos ya llenada. */
     seatMode?: boolean;
@@ -242,6 +244,7 @@ export default function PaymentModal({
     onPaymentSuccess,
     currencySymbol = '$',
     hasUsableCashShift = true,
+    cashShiftNotice = null,
     initialMode = 'single',
     seatMode = false,
     currentTableId = null,
@@ -835,7 +838,7 @@ export default function PaymentModal({
 
     const handleSinglePayment = async () => {
         if (!singleMethodId || !orderId) return setError('Selecciona un método de pago válido.');
-        if (singleIsCash && !hasUsableCashShift) return setError('Abre un turno de caja vigente para cobrar en efectivo.');
+        if (singleIsCash && !hasUsableCashShift) return setError(cashShiftNotice ?? 'Abre un turno de caja vigente para cobrar en efectivo.');
         if (singleIsCash && (singleTendered === null || moneyToCents(singleTendered) < totalCents)) {
             return setError('El efectivo recibido es menor que el saldo.');
         }
@@ -1108,7 +1111,7 @@ export default function PaymentModal({
                 <>
                     {(error || balanceError) && <div className="payment-alert error" role="alert">{error || balanceError}</div>}
                     {notice && <div className="payment-alert warning" role="status">{notice}</div>}
-                    {!hasUsableCashShift && methods.some((method) => isCashPaymentMethodType(method.type)) && <div className="payment-cash-note"><Banknote size={16} /> Efectivo oculto: no hay turno vigente en la sucursal.</div>}
+                    {!hasUsableCashShift && methods.some((method) => isCashPaymentMethodType(method.type)) && <div className="payment-cash-note"><Banknote size={16} /> {cashShiftNotice ?? 'Efectivo oculto: no hay turno vigente en la sucursal.'}</div>}
                 </>
             )}
             footer={({ requestClose }) => (

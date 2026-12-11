@@ -116,11 +116,10 @@ export default function PaymentScreen({ api, user, orderId, initialMode = 'singl
 
     /** Fresh order, payment methods, cash shift, tip setting and what is still owed. */
     const fetchAll = useCallback(async (): Promise<Loaded> => {
-        const [order, methodRows, summary, firstShift, settings, splitPlan] = await Promise.all([
+        const [order, methodRows, summary, settings, splitPlan] = await Promise.all([
             api.orderDetail(id),
             api.paymentMethods(),
             api.paymentSummary(id),
-            api.cashShiftStatus().catch(() => null),
             api.settings().catch(() => null),
             // No plan, 403 or 404 keep the tablet's own split. Any other failure (network, timeout, 5xx) stops the load: charging
             // «Persona N» legs would silently turn the caja's per-diner invoices into one invoice for the order.
@@ -132,10 +131,8 @@ export default function PaymentScreen({ api, user, orderId, initialMode = 'singl
         ]);
         const methods = (methodRows as Json[]).filter((m) => m.active !== false).map((m) => ({ id: Number(m.id), name: String(m.name), type: String(m.type) }));
         const branchId = typeof order.branchId === 'number' ? order.branchId : (order.branch?.id ?? user.branchId);
-        // The central shift is resolved for the order's branch: ask again when it is not the user's own.
-        const shift = firstShift && firstShift.hasActiveShift !== true && branchId && branchId !== user.branchId
-            ? await api.cashShiftStatus(branchId).catch(() => null)
-            : firstShift;
+        // The central shift is resolved for the order's branch, so the status is asked once the order is known.
+        const shift = await api.cashShiftStatus(branchId).catch(() => null);
         const tipEnabled = settings?.tipEnabled === true || settings?.tipEnabled === 'true';
         const tipRate = tipEnabled ? num(settings?.tipRate) : null;
         const shiftOk = hasUsableCashShift(shift, branchId);

@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useAuth } from '../hooks/useAuth';
 import { ordersAPI, invoicesAPI, cashShiftsAPI, warehousesAPI } from '../services/api';
-import { canSendOrderToKitchen, canCancelOrder, canCreatePayment, canDeliverOrder, canOperateKitchenLineItems, canVoidKitchenLine, getUserRoleNames, hasPermission } from '../utils/authz';
+import { canSendOrderToKitchen, canCancelOrder, canCreatePayment, canDeliverOrder, canOperateKitchenLineItems, canVoidKitchenLine, getUserRoleNames, hasAnyRole, hasPermission } from '../utils/authz';
 import KitchenLineVoidModal from '../components/KitchenLineVoidModal';
 import { isVoidableOrderLine, isVoidedOrderLine, orderLineVoidBlocker } from '../utils/orderLineVoid';
 import { useDebounce } from '../utils/useDebounce';
@@ -18,7 +18,7 @@ import {
 import type { Order, SplitInvoice, Warehouse } from '../types';
 import InvoiceDetailsModal, { type InvoiceDetailsTarget } from '../components/InvoiceDetailsModal';
 import { useCurrency } from '../hooks/useCurrency';
-import { hasUsableCashShift } from '../utils/paymentAccess';
+import { centralShiftNotice, hasUsableCashShift } from '../utils/paymentAccess';
 import { getOrderStatusLabel } from '../utils/orderStatus';
 import { useAppToast } from '../context/ToastContext';
 import { initializeWebSocket, subscribeWebSocket, WS_EVENTS } from '../utils/websocket';
@@ -1075,6 +1075,7 @@ export default function Orders() {
                         onPaymentSuccess={handlePaymentComplete}
                         currencySymbol={currencySymbol}
                         hasUsableCashShift={hasUsableCashShift(activeShiftStatus, paymentOrder.branchId)}
+                        cashShiftNotice={centralShiftNotice(activeShiftStatus, paymentOrder.branchId, hasAnyRole(user, ['SUPERADMIN', 'ADMIN', 'CAJERO']))}
                     />
                 )
             }

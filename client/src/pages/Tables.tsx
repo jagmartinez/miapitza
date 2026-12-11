@@ -12,7 +12,7 @@ import PaymentModal from '../components/PaymentModal';
 import { useAuth } from '../hooks/useAuth';
 import { useConfirmDialog } from '../context/ConfirmContext';
 import { useAppToast } from '../context/ToastContext';
-import { canCreatePayment, canVoidKitchenLine } from '../utils/authz';
+import { canCreatePayment, canVoidKitchenLine, hasAnyRole } from '../utils/authz';
 import KitchenLineVoidModal from '../components/KitchenLineVoidModal';
 import { getTableAccess } from '../utils/tableAccess';
 import { Grid3x3, Plus, Pencil, Trash2, Eye, MapPin, MapPinned, History, Link2, ShoppingBag, LayoutGrid, List, Map as MapIcon, Search } from 'lucide-react';
@@ -39,7 +39,7 @@ import {
 import TableOperationModal from '../components/TableOperationModal';
 import TableGroupModal, { type TableGroupFormData } from '../components/TableGroupModal';
 import POS from './POS';
-import { hasUsableCashShift, type CashShiftScope } from '../utils/paymentAccess';
+import { centralShiftNotice, hasUsableCashShift, type CashShiftScope } from '../utils/paymentAccess';
 import { initializeWebSocket, subscribeWebSocket, WS_EVENTS } from '../utils/websocket';
 import { useCurrency } from '../hooks/useCurrency';
 import { isTabletEnvironment, useIsTablet } from '../hooks/useIsTablet';
@@ -1495,6 +1495,7 @@ export default function Tables() {
                     currentTableId={paymentOrder.tableId ?? null}
                     tableNumberById={tableNumberById}
                     hasUsableCashShift={hasUsableCashShift(cashShiftStatus, paymentOrder.branchId)}
+                        cashShiftNotice={centralShiftNotice(cashShiftStatus, paymentOrder.branchId, hasAnyRole(user, ['SUPERADMIN', 'ADMIN', 'CAJERO']))}
                     onPaymentSuccess={(result) => {
                         setPaymentOrder(null);
                         void refreshOperationalTable();

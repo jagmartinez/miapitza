@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { hasUsableCashShift, isCashPaymentMethodType } from './paymentAccess';
+import { centralShiftNotice, hasUsableCashShift, isCashPaymentMethodType } from './paymentAccess';
 
 describe('payment access contract', () => {
     it('uses the persisted method type and ignores the display label', () => {
@@ -29,5 +29,16 @@ describe('payment access contract', () => {
         expect(hasUsableCashShift({ ...own, centralShift: { ...central, requiresClose: true } }, 4)).toBe(false);
         expect(hasUsableCashShift({ ...own, centralShift: null }, 4)).toBe(false);
         expect(hasUsableCashShift(own, 4)).toBe(false);
+    });
+});
+
+describe('central shift notice', () => {
+    const own = { hasActiveShift: false, requiresClose: false, shift: null };
+    it('gives the required texts to a non-cashier and nothing to a cashier', () => {
+        expect(centralShiftNotice(own, 4, false)).toBe('No hay caja abierta en esta sucursal: pide al cajero que abra turno.');
+        expect(centralShiftNotice({ ...own, centralShift: { branchId: 4, userName: 'Ana', requiresClose: true } }, 4, false))
+            .toBe('La caja abierta de Ana es de otro día: pídele que la cierre y abra una nueva.');
+        expect(centralShiftNotice({ ...own, centralShift: { branchId: 4, userName: 'Ana', requiresClose: false } }, 4, false)).toBeNull();
+        expect(centralShiftNotice(own, 4, true)).toBeNull();
     });
 });
