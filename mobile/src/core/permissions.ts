@@ -28,6 +28,11 @@ export function isCashAdmin(user: LoginUser): boolean {
     return roleNames(user).some((r) => CASH_ADMIN_ROLES.includes(r));
 }
 
+/** Who may open "Turnos abiertos" and close another user's shift: the cashier roles (the server limits a CAJERO to their branch). Never widens the blind rule: that stays isCashAdmin. */
+export function canSuperviseShifts(user: LoginUser): boolean {
+    return isCashier(user);
+}
+
 /** ADMIN or SUPERADMIN: the only accounts the server lets decide HR requests ("Por aprobar"). */
 export function isCompanyAdmin(user: LoginUser): boolean {
     return roleNames(user).some((r) => CASH_ADMIN_ROLES.includes(r));

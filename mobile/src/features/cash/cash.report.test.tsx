@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import type { PrintOut } from '../print/printOut';
 import { PrinterUnavailable } from '../print/printOut';
 import { PrinterError } from '@web/printing/transport';
-import { reportOf } from '../print/reportFixture';
+import { OPENING_COUNT, reportOf } from '../print/reportFixture';
 import { CloseReportScreen } from './CloseReportScreen';
 import { ShiftHistoryScreen } from './ShiftHistoryScreen';
 import { CashHome } from './CashHome';
@@ -21,6 +21,27 @@ function setup(over: { role?: 'CAJERO' | 'ADMIN'; printer?: ReturnType<typeof pr
     render(<CloseReportScreen api={api} session={cashSession(over.role ?? 'CAJERO')} shiftId={42} onDone={onDone} printer={out} />);
     return { api, out, onDone };
 }
+
+describe('CloseReportScreen opening count', () => {
+    it('shows Fondo inicial · billetaje with value x count, subtotals and total when present', async () => {
+        setup({ report: reportOf({ openingCount: OPENING_COUNT }) });
+        const sec = await screen.findByRole('region', { name: 'Fondo inicial · billetaje' });
+        expect(sec).toHaveTextContent('C$ 500 × 1');
+        expect(sec).toHaveTextContent('C$ 100 × 3');
+        expect(sec).toHaveTextContent('C$ 0.5 × 1');
+        expect(sec).toHaveTextContent('C$ 300');
+        expect(sec).toHaveTextContent('C$ 810.50');
+    });
+    it('is absent when the report has no opening count (null or missing)', async () => {
+        setup({ report: reportOf({ openingCount: null }) });
+        await screen.findByRole('region', { name: 'Arqueo' });
+        expect(screen.queryByRole('region', { name: 'Fondo inicial · billetaje' })).toBeNull();
+        cleanup();
+        setup();
+        await screen.findByRole('region', { name: 'Arqueo' });
+        expect(screen.queryByRole('region', { name: 'Fondo inicial · billetaje' })).toBeNull();
+    });
+});
 
 describe('CloseReportScreen', () => {
     it('report hides nothing after close', async () => {

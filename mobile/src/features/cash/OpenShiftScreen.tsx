@@ -1,28 +1,32 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { IconArrowLeft } from '../../ui/Icon';
 import type { ActionOpts, CashApi } from '../../data/cashApi';
-import { CashError, type CashRegisterRow } from '../../data/cashTypes';
+import { CashError, type CashRegisterRow, type OpenShiftBody } from '../../data/cashTypes';
 import { useOnline } from '../../data/useOnline';
 import { money } from '../waiter/order/orderModel';
-import { Keypad, parseTyped, typeKey } from '../waiter/payment/controls';
 import { cashErrorText, isRetryable } from './cashErrors';
+import { buildOpeningCount, countedTotals, emptyBreakdown, type Breakdown } from './cashMath';
 import { OpeningCount } from './OpeningCount';
 import '../waiter/payment/payment.css';
 import './cash.css';
 
 export const OFFLINE_TEXT = 'Requiere conexión';
-const ROUND_AMOUNTS = [500, 1000, 2000];
+
+const shortDate = (iso: string) => {
+    const d = new Date(iso);
+    return Number.isNaN(d.getTime()) ? '' : `${d.toLocaleDateString('es-NI', { day: 'numeric', month: 'short' })} ${d.toLocaleTimeString('es-NI', { hour: '2-digit', minute: '2-digit' })}`;
+};
 
 export interface OpenShiftProps {
     api: Pick<CashApi, 'registers' | 'suggestedFloat'>;
     /** Opens the shift (the hook's openShift refreshes the active shift; the payment entry point passes the api's). */
-    openShift: (body: { cashRegisterId: number; startAmount: number }, opts?: ActionOpts) => Promise<unknown>;
+    openShift: (body: OpenShiftBody, opts?: ActionOpts) => Promise<unknown>;
     onOpened: () => void;
     onBack?: () => void;
     title?: string;
     /** "Historial de turnos" (the standalone caja only). */
     onHistory?: () => void;
-    /** "Turnos abiertos" (ADMIN / SUPERADMIN only: the caller passes it just for them). */
+    /** "Turnos abiertos" (ADMIN / SUPERADMIN / CAJERO: the caller passes it only for them). Also behind "Cerrar ese turno" of an occupied register. */
     onSupervise?: () => void;
 }
 
@@ -31,6 +35,8 @@ export function openErrorMessage(error: unknown): string {
     if (error instanceof CashError) {
         if (error.code === 'CASH_REGISTER_OCCUPIED') return error.occupiedBy ? `Caja ocupada por ${error.occupiedBy.name}.` : 'Esa caja ya está ocupada.';
         if (error.code === 'CASH_OFFLINE') return OFFLINE_TEXT;
+        if (error.code === 'CASH_COUNT_MISMATCH') return 'El fondo no coincide con el conteo de billetes. Vuelve a contar el fondo.';
+        if (error.code === 'CASH_INVALID_BREAKDOWN') return 'El conteo de billetes no es válido. Revisa las cantidades y vuelve a contar el fondo.';
         return error.message;
     }
     return cashErrorText(error, 'No se pudo abrir el turno.');
@@ -45,9 +51,8 @@ export function OpenShiftScreen({ api, openShift, onOpened, onBack, title = 'Abr
     const [registerId, setRegisterId] = useState<number | null>(null);
     /** Registers the server told us are taken (by whom), until a reload says otherwise. */
     const [taken, setTaken] = useState<Record<number, string>>({});
-    const [typed, setTyped] = useState('');
+    const [counts, setCounts] = useState<Breakdown>(emptyBreakdown);
     const [suggested, setSuggested] = useState<number | null>(null);
-    const [counting, setCounting] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [failed, setFailed] = useState(false);
     const [pending, setPending] = useState(false);
@@ -100,11 +105,11 @@ export function OpenShiftScreen({ api, openShift, onOpened, onBack, title = 'Abr
     }, [api, registerId]);
 
     /** A changed register or amount is a new submit: the retry id of the failed one is dropped. */
-    const edit = (next: string) => {
+    const edit = (next: Breakdown) => {
         actionId.current = null;
         setFailed(false);
         setError(null);
-        setTyped(next);
+        setCounts(next);
     };
     const choose = (id: number) => {
         actionId.current = null;
@@ -113,17 +118,19 @@ export function OpenShiftScreen({ api, openShift, onOpened, onBack, title = 'Abr
         setRegisterId(id);
     };
 
-    const amount = typed === '' ? null : parseTyped(typed);
-    const canOpen = online && !pending && registerId != null && amount != null;
+    /** The opening float is the total of the count; it is never typed. */
+    const amount = countedTotals(counts, 0).totalC / 100;
+    const everyOccupied = !!registers && registers.length > 0 && registers.every((r) => r.activeShift || taken[r.id]);
+    const canOpen = online && !pending && registerId != null && amount > 0;
 
     const submit = async () => {
-        if (!canOpen || pendingRef.current || registerId == null || amount == null) return;
+        if (!canOpen || pendingRef.current || registerId == null) return;
         pendingRef.current = true;
         setPending(true);
         setError(null);
         actionId.current ??= crypto.randomUUID();
         try {
-            await openShift({ cashRegisterId: registerId, startAmount: amount }, { actionId: actionId.current });
+            await openShift({ cashRegisterId: registerId, startAmount: amount, openingCount: buildOpeningCount(counts) }, { actionId: actionId.current });
             actionId.current = null;
             if (alive.current) onOpened();
         } catch (cause) {
@@ -151,7 +158,10 @@ export function OpenShiftScreen({ api, openShift, onOpened, onBack, title = 'Abr
         }
     };
 
-    const label = amount == null ? 'Abrir turno' : `Abrir turno con ${money(amount)}`;
+    // What the big button says: the first thing that is missing, or the only enabled state.
+    const label = !online ? 'Sin conexión' : registerId == null ? (everyOccupied ? 'Caja ocupada' : 'Elige una caja') : amount <= 0 ? 'Cuenta el fondo' : `Abrir turno con ${money(amount)}`;
+    const step = registerId == null ? 1 : amount <= 0 ? 2 : 3;
+    const occupied = (registers ?? []).filter((r) => r.activeShift);
 
     return (
         <main className="cash" data-testid="open-shift">
@@ -185,6 +195,13 @@ export function OpenShiftScreen({ api, openShift, onOpened, onBack, title = 'Abr
                     </>
                 )}
             </header>
+            <ol className="cash-steps" aria-label="Pasos">
+                {['Caja', 'Contar fondo', 'Abrir'].map((t, i) => (
+                    <li key={t} aria-current={step === i + 1 ? 'step' : undefined} data-done={step > i + 1 ? 'true' : undefined}>
+                        {`${'①②③'[i]} ${t}`}
+                    </li>
+                ))}
+            </ol>
             <div className="cash-open-body">
                 <section className="cash-col" aria-label="Caja">
                     <h2 className="cash-h">Caja</h2>
@@ -210,40 +227,25 @@ export function OpenShiftScreen({ api, openShift, onOpened, onBack, title = 'Abr
                             );
                         })}
                     </div>
-                </section>
-                <section className="cash-col cash-float" aria-label="Fondo inicial">
-                    {counting ? (
-                        <OpeningCount
-                            onCancel={() => setCounting(false)}
-                            onUse={(total) => {
-                                edit(String(total));
-                                setCounting(false);
-                            }}
-                        />
-                    ) : (
-                        <>
-                            <h2 className="cash-h">Fondo inicial</h2>
-                            <div className="cash-amount cash-num" aria-live="polite">
-                                {money(amount ?? 0)}
-                            </div>
-                            <div className="cash-chips" role="group" aria-label="Montos rápidos">
-                                {suggested != null && (
-                                    <button type="button" className="btn" onClick={() => edit(String(suggested))}>
-                                        {`Sugerido ${money(suggested)}`}
+                    {occupied.map((r) => {
+                        const who = r.activeShift?.user?.name ?? 'otro usuario';
+                        const since = r.activeShift?.startDate ? shortDate(r.activeShift.startDate) : '';
+                        return (
+                            <div key={r.id} className="cash-occupied" data-testid="occupied-note">
+                                <p>{`${r.name} tiene abierto el turno de ${who}${since ? ` desde ${since}` : ''}. Ciérralo en Turnos abiertos o pide a ${who} que lo cierre.`}</p>
+                                {onSupervise && (
+                                    <button type="button" className="btn" aria-label={`Cerrar ese turno de ${r.name}`} disabled={pending} onClick={onSupervise}>
+                                        Cerrar ese turno
                                     </button>
                                 )}
-                                {ROUND_AMOUNTS.map((a) => (
-                                    <button key={a} type="button" className="btn" onClick={() => edit(String(a))}>
-                                        {money(a)}
-                                    </button>
-                                ))}
-                                <button type="button" className="btn" onClick={() => setCounting(true)}>
-                                    Contar billetes
-                                </button>
                             </div>
-                            <Keypad onKey={(k) => edit(typeKey(typed, k))} />
-                        </>
-                    )}
+                        );
+                    })}
+                </section>
+                <section className="cash-col cash-float" aria-label="Fondo inicial">
+                    <h2 className="cash-h">Contar fondo</h2>
+                    {suggested != null && <p className="muted cash-num">{`Sugerido ${money(suggested)}`}</p>}
+                    <OpeningCount counts={counts} onChange={edit} />
                 </section>
             </div>
             {error && (
@@ -256,13 +258,11 @@ export function OpenShiftScreen({ api, openShift, onOpened, onBack, title = 'Abr
                     )}
                 </p>
             )}
-            {!counting && (
-                <footer className="cash-foot">
-                    <button type="button" className="btn btn-primary cash-main" disabled={!canOpen} onClick={() => void submit()}>
-                        {label}
-                    </button>
-                </footer>
-            )}
+            <footer className="cash-foot">
+                <button type="button" className="btn btn-primary cash-main" disabled={!canOpen} onClick={() => void submit()}>
+                    {label}
+                </button>
+            </footer>
         </main>
     );
 }

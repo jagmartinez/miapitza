@@ -193,6 +193,22 @@ export function CloseReportScreen({ api, session, shiftId, onDone, onBack, print
                                 <Line label="Debe haber" value={dash(v.expected)} strong />
                             </dl>
                         </section>
+                        {v.opening && (
+                            <section className="cash-right" aria-label="Fondo inicial · billetaje">
+                                <h2 className="cash-h">Fondo inicial · billetaje</h2>
+                                <ul className="cash-moves">
+                                    {v.opening.rows.map((r) => (
+                                        <li key={`${r.kind}${r.denomination}`} className="cash-move">
+                                            <span className="cash-num">{`C$ ${r.denomination} × ${r.count}`}</span>
+                                            <strong className="cash-num">{money(r.denomination * r.count)}</strong>
+                                        </li>
+                                    ))}
+                                </ul>
+                                <dl className="cash-lines">
+                                    <Line label="Total" value={money(v.opening.total)} strong />
+                                </dl>
+                            </section>
+                        )}
                         <section className="cash-right" aria-label="Arqueo">
                             <h2 className="cash-h">Arqueo</h2>
                             <dl className="cash-lines">

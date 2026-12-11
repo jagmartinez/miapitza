@@ -121,6 +121,11 @@ export function closeTicket(report: ShiftReport, opts: TicketOptions = {}): stri
     if (prods.length) salesRows('POR PRODUCTO', prods);
     if (cats.length || prods.length) add('Montos antes de descuento e IVA');
 
+    if (v.opening) {
+        add(RULE, 'FONDO INICIAL · BILLETAJE');
+        for (const r of v.opening.rows) add(row(`  ${r.count} x C$ ${den(r.denomination)}`, nio(r.denomination * r.count)));
+        add(row('  Total fondo', nio(v.opening.total)));
+    }
     add(RULE, 'EFECTIVO C$', row('  Fondo inicial', nio(v.startAmount)), row('  Ventas en efectivo', nio(v.cashSales)), row('  Entradas', nio(v.moneyIn)), row('  Salidas', `-${nio(v.moneyOut)}`));
     if (v.refunds > 0) add(row('  Devoluciones', `-${nio(v.refunds)}`));
     add(row('DEBE HABER', v.expected != null ? nio(v.expected) : '-'));

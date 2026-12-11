@@ -13,9 +13,9 @@ const timeOf = (iso: string) => {
 };
 
 /**
- * "Caja › Turnos abiertos" (ADMIN / SUPERADMIN only: CashHome never offers it to anyone else, and the server refuses a close by a
- * non-supervisor). Registers with an active shift; each opens the count / close screen of that shift, whoever owns it.
- * Force close there still needs a note.
+ * "Caja › Turnos abiertos" (ADMIN / SUPERADMIN / CAJERO: CashHome never offers it to anyone else; the server limits a CAJERO to
+ * their own branch and keeps their count blind). Registers with an active shift; each opens the count / close screen of that shift, whoever owns it.
+ * Force close there still needs a note (and is admin only).
  */
 export function OpenShiftsScreen({ api, onBack, onCount }: { api: Pick<CashApi, 'registers'>; onBack: () => void; onCount: (shiftId: number, mode: CountMode) => void }) {
     const online = useOnline();

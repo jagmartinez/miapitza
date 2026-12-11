@@ -23,6 +23,8 @@ export interface ReportView {
     usdBills: CountLine[];
     /** The close saved a denomination count. Without one (force close, close with only the total) nothing can be split into córdobas and dólares. */
     hasBreakdown: boolean;
+    /** Opening float count (NIO), denominations high to low with their subtotals; null when the shift was opened without one. */
+    opening: { rows: { denomination: number; count: number; kind: 'bill' | 'coin' }[]; total: number } | null;
     nioCounted: number;
     usd: number;
     usdInNio: number;
@@ -52,6 +54,9 @@ export function reportView(report: ShiftReport): ReportView {
     const bills = byDenom(report.counts?.bills);
     const coins = byDenom(report.counts?.coins);
     const usdBills = byDenom(report.counts?.usdBills);
+    const ob = byDenom(report.openingCount?.bills);
+    const oc = byDenom(report.openingCount?.coins);
+    const opening = report.openingCount && ob.length + oc.length > 0 ? { rows: [...ob.map((r) => ({ ...r, kind: 'bill' as const })), ...oc.map((r) => ({ ...r, kind: 'coin' as const }))], total: cents(sumLines(ob) + sumLines(oc)) / 100 } : null;
     const rate = typeof report.shift.closingExchangeRate === 'number' ? report.shift.closingExchangeRate : null;
     const counted = a.actualEndAmount == null ? null : n(a.actualEndAmount);
     const expected = a.expectedEndAmount == null ? null : n(a.expectedEndAmount);
@@ -79,6 +84,7 @@ export function reportView(report: ShiftReport): ReportView {
         bills,
         coins,
         usdBills,
+        opening,
         hasBreakdown: bills.length + coins.length + usdBills.length > 0,
         nioCounted: nioCents / 100,
         usd,

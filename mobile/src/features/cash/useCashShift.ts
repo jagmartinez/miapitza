@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ActionOpts, CashApi } from '../../data/cashApi';
-import type { ActiveShiftStatus, ClosePayload, MovementInput, ShiftReport } from '../../data/cashTypes';
+import type { ActiveShiftStatus, ClosePayload, MovementInput, OpenShiftBody, ShiftReport } from '../../data/cashTypes';
 
 export const CASH_POLL_MS = 30_000;
 
@@ -82,7 +82,7 @@ export function useCashShift(api: CashApi | null, ownerKey: string | null) {
             return api;
         };
         return {
-            async openShift(body: { cashRegisterId: number; startAmount: number }, opts?: ActionOpts) {
+            async openShift(body: OpenShiftBody, opts?: ActionOpts) {
                 const mine = epoch.current; // the owner the action started under
                 const shift = await need().openShift(body, opts);
                 await load(mine, false);

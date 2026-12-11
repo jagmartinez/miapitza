@@ -20,6 +20,7 @@ import {
     type ShiftReport,
     type ShiftSummary,
     type SuggestedFloat,
+    type OpenShiftBody,
 } from './cashTypes';
 import { ownerKeyOf, SessionChangedError } from './types';
 import { toPage, type Page } from './paging';
@@ -161,7 +162,7 @@ export function createCashApi(deps: CashApiDeps) {
         settings: () => get<CashSettings>('/cash-shifts/cash-settings'),
 
         // ---- mutations (online only, each with an idempotency key) ----
-        openShift: (body: { cashRegisterId: number; startAmount: number }, opts?: ActionOpts) => mutate<CashShiftInfo>('POST', '/cash-shifts/open', body, opts),
+        openShift: (body: OpenShiftBody, opts?: ActionOpts) => mutate<CashShiftInfo>('POST', '/cash-shifts/open', body, opts),
         async addMovement(shiftId: number, input: MovementInput, opts?: ActionOpts) {
             const { reason, description, ...rest } = input;
             // The validator rejects unknown keys: the reason travels inside the description.

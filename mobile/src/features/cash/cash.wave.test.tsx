@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { CashError } from '../../data/cashApi';
 import { IdleLockBoundary } from '../../core/IdleLockBoundary';
-import { cashSession, FULL, makeCash, REGISTERS } from './testkit';
+import { cashSession, FULL, makeCash, REGISTERS, SHIFT } from './testkit';
 import { CashHome } from './CashHome';
 import { CountCloseScreen } from './CountCloseScreen';
 import { localDayBoundsIso } from './dayBounds';
@@ -207,15 +207,30 @@ describe('W9 idle lock while counting', () => {
 });
 
 describe('W10 supervisor path', () => {
-    it('ADMIN sees Turnos abiertos in Caja; a CAJERO does not', async () => {
+    it('ADMIN and CAJERO see Turnos abiertos in Caja; a MESERO does not', async () => {
         const open = vi.fn();
         const { unmount } = render(<CashHome session={cashSession('ADMIN')} api={makeCash()} onBack={vi.fn()} onCount={vi.fn()} onOpenShifts={open} />);
         fireEvent.click(await screen.findByRole('button', { name: 'Turnos abiertos' }));
         expect(open).toHaveBeenCalled();
         unmount();
-        render(<CashHome session={cashSession('CAJERO')} api={makeCash()} onBack={vi.fn()} onCount={vi.fn()} onOpenShifts={open} />);
+        open.mockClear();
+        const cashier = render(<CashHome session={cashSession('CAJERO')} api={makeCash()} onBack={vi.fn()} onCount={vi.fn()} onOpenShifts={open} />);
+        fireEvent.click(await screen.findByRole('button', { name: 'Turnos abiertos' }));
+        expect(open).toHaveBeenCalledTimes(1);
+        cashier.unmount();
+        render(<CashHome session={cashSession('MESERO')} api={makeCash()} onBack={vi.fn()} onCount={vi.fn()} onOpenShifts={open} />);
         await screen.findByTestId('open-shift');
         expect(screen.queryByRole('button', { name: 'Turnos abiertos' })).toBeNull();
+    });
+    it('a CAJERO with an open shift gets Turnos abiertos but still never sees Debe haber', async () => {
+        const api = makeCash({ summary: vi.fn().mockResolvedValue(FULL), activeStatus: vi.fn().mockResolvedValue({ hasActiveShift: true, shift: SHIFT, requiresClose: false, message: null }) });
+        const open = vi.fn();
+        render(<CashHome session={cashSession('CAJERO')} api={api} onBack={vi.fn()} onCount={vi.fn()} onOpenShifts={open} />);
+        await screen.findByText('Efectivo en caja');
+        fireEvent.click(screen.getByRole('button', { name: 'Turnos abiertos' }));
+        expect(open).toHaveBeenCalledTimes(1);
+        expect(screen.queryByText(/Debe haber/i)).toBeNull();
+        expect(screen.queryByText('C$ 1,700')).toBeNull();
     });
     it('lists registers with an active shift and opens count / close for another user', async () => {
         const api = makeCash({ registers: vi.fn().mockResolvedValue(REGISTERS) });

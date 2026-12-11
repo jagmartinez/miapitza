@@ -1,5 +1,5 @@
 import { closeTicket, TICKET_WIDTH, ticketText } from './closeTicket';
-import { reportOf } from './reportFixture';
+import { OPENING_COUNT, reportOf } from './reportFixture';
 
 const opts = { printedAt: new Date(2026, 10, 21, 9, 5), printedBy: 'Carla Cajera' };
 
@@ -152,5 +152,21 @@ describe('closeTicket', () => {
         expect(flat).toContain('Otros movimientos de efectivo C$ 34.00');
         expect(flat.split(name).length - 1).toBe(2);
         expect(text.split('\n').every((l) => l.length <= TICKET_WIDTH)).toBe(true);
+    });
+});
+
+describe('closeTicket opening count', () => {
+    it('prints Fondo inicial billetaje with count x value and total, within 48 chars', () => {
+        const text = closeTicket(reportOf({ openingCount: OPENING_COUNT }), opts);
+        expect(text).toContain('FONDO INICIAL');
+        expect(text).toMatch(/1 x C\$ 500\s+C\$ 500\.00/);
+        expect(text).toMatch(/3 x C\$ 100\s+C\$ 300\.00/);
+        expect(text).toMatch(/1 x C\$ 0\.50\s+C\$ 0\.50/);
+        expect(text).toMatch(/Total fondo\s+C\$ 810\.50/);
+        for (const line of text.split('\n')) expect(line.length).toBeLessThanOrEqual(TICKET_WIDTH);
+    });
+    it('prints nothing of it when there is no opening count', () => {
+        expect(closeTicket(reportOf(), opts)).not.toContain('FONDO INICIAL');
+        expect(closeTicket(reportOf({ openingCount: null }), opts)).not.toContain('Total fondo');
     });
 });

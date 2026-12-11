@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { IconArrowLeft } from '../../ui/Icon';
 import type { CashApi } from '../../data/cashApi';
 import type { Session } from '../../core/session';
-import { isCashAdmin } from '../../core/permissions';
+import { canSuperviseShifts } from '../../core/permissions';
 import { ownerKeyOf } from '../../data/types';
 import { cashErrorText, isRetryable } from './cashErrors';
 import { ActiveShiftScreen } from './ActiveShiftScreen';
@@ -20,7 +20,7 @@ export interface CashHomeProps {
     onCount: (shiftId: number, mode: CountMode) => void;
     /** "Historial de turnos": closed shifts and their reports. */
     onHistory?: () => void;
-    /** ADMIN / SUPERADMIN: "Turnos abiertos" (count / close another user's shift). Ignored for everyone else. */
+    /** ADMIN / SUPERADMIN / CAJERO: "Turnos abiertos" (count / close another user's shift; the count stays blind for the cashier). Ignored for everyone else. */
     onOpenShifts?: () => void;
     /** Shift whose close was sent and whose outcome the cashier did not see (she left the count screen). */
     closeAttempt?: number | null;
@@ -33,7 +33,7 @@ export interface CashHomeProps {
 /** Cash entry: no open shift of mine -> "Abrir turno"; otherwise the active shift. */
 export function CashHome({ session, api, onBack, onCount, onHistory, onOpenShifts, closeAttempt = null, onReport, onAttemptSeen }: CashHomeProps) {
     const cash = useCashShift(api, ownerKeyOf(session));
-    const supervise = isCashAdmin(session.user) ? onOpenShifts : undefined;
+    const supervise = canSuperviseShifts(session.user) ? onOpenShifts : undefined;
     // After a close whose outcome the cashier did not see: look the attempted shift up by its own id (it may be someone else's, closed by a supervisor).
     const [outcome, setOutcome] = useState<{ id: number; closed: boolean; own: boolean; name: string } | null>(null);
     useEffect(() => {

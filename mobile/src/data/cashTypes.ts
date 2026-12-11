@@ -49,6 +49,13 @@ export interface CashRegisterRow {
     activeShift: { id: number; startDate: string; userId: number; user?: { id: number; name: string } } | null;
 }
 
+/** Body of POST /cash-shifts/open. `openingCount` (NIO bills and coins) must add up to `startAmount`. */
+export interface OpenShiftBody {
+    cashRegisterId: number;
+    startAmount: number;
+    openingCount?: { bills: CountRow[]; coins: CountRow[] };
+}
+
 export interface CashShiftInfo {
     id: number;
     cashRegisterId: number;
@@ -200,6 +207,8 @@ export interface ShiftReport {
     amounts: Record<string, number | null | undefined>;
     movements: { in: unknown[]; out: unknown[] };
     counts: { bills: CountLine[]; coins: CountLine[]; usdBills: CountLine[] };
+    /** Opening float count (NIO); null or absent when the shift was opened without a count. */
+    openingCount?: { bills: CountLine[]; coins: CountLine[] } | null;
     reconciliation: { isBalanced?: boolean; surplus?: number; deficit?: number };
     report: { title: string; generatedAt: string; summary: string };
 }

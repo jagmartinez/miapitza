@@ -69,6 +69,11 @@ const rows = (map: CountMap | undefined): CountRow[] =>
         .filter((r) => Number.isFinite(r.denomination) && r.denomination > 0 && r.count > 0)
         .sort((a, b) => b.denomination - a.denomination);
 
+/** `openingCount` body of POST /cash-shifts/open: NIO bills and coins only; the sum equals the float sent as startAmount. */
+export function buildOpeningCount(breakdown: Breakdown): { bills: CountRow[]; coins: CountRow[] } {
+    return { bills: rows(breakdown.nioBills), coins: rows(breakdown.nioCoins) };
+}
+
 /** Body for count / preview-close / close. `endAmount` is the denomination total to the cent (the server rejects any mismatch). */
 export function buildClosePayload(breakdown: Breakdown, rate: number, notes: string, forceClose = false): ClosePayload {
     const totals = countedTotals(breakdown, rate);

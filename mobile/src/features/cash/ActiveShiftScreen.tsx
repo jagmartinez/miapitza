@@ -25,7 +25,7 @@ export interface ActiveShiftProps {
     /** "Arqueo parcial" / "Cerrar turno": the count screen takes it from here. */
     onCount: (shiftId: number, mode: CountMode) => void;
     onHistory?: () => void;
-    /** "Turnos abiertos" (ADMIN / SUPERADMIN only: the caller passes it just for them). */
+    /** "Turnos abiertos" (ADMIN / SUPERADMIN / CAJERO: the caller passes it just for them). */
     onSupervise?: () => void;
 }
 
