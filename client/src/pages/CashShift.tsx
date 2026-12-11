@@ -105,6 +105,7 @@ export default function CashShiftPage() {
     const [shift, setShift] = useState<CashShift | null>(null);
     const [summary, setSummary] = useState<ShiftSummaryState | null>(null);
     const [arqueoDetails, setArqueoDetails] = useState<ArqueoDetailsState | null>(null);
+    const [openingCount, setOpeningCount] = useState<{ bills: DenomCountRow[]; coins: DenomCountRow[] } | null>(null);
     const [loading, setLoading] = useState(true);
     const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -227,6 +228,7 @@ export default function CashShiftPage() {
 
             setShift(shiftRes.data.data);
             setSummary(summaryRes.data.data.summary); // Access the nested summary object
+            setOpeningCount(summaryRes.data.data.openingCount ?? null);
             setArqueoDetails(arqueoRes.data.data);
             setLoadError(null);
         } catch (error: unknown) {
@@ -415,6 +417,7 @@ export default function CashShiftPage() {
                 salesCash: Number(summary?.totalSalesCash || 0),
                 header: data.header ?? null,
                 salesByMethod: data.salesByMethod ?? summary?.salesByMethod ?? null,
+                openingCount: data.openingCount ?? null,
                 discounts: typeof data.discounts === 'number' ? data.discounts : null,
                 tips: typeof data.tips === 'number' ? data.tips : null,
                 // Sales summary: undefined on an old API, so the ticket skips those sections.
@@ -540,6 +543,10 @@ export default function CashShiftPage() {
         : hasBreakdown && summary?.totalOut != null ? Number(summary.totalOut) - refunds : summary?.totalOut;
     const movementCount = shift.movements?.length || 0;
     const registerName = shift.register?.name || `Caja #${shift.cashRegisterId || shift.id}`;
+    const openingRows = [
+        ...(openingCount?.bills ?? []).map((r) => ({ ...r, kind: 'Billete' })),
+        ...(openingCount?.coins ?? []).map((r) => ({ ...r, kind: 'Moneda' })),
+    ].filter((r) => Number(r.count) > 0);
     const arqueoBills = arqueoDetails?.counts?.bills ?? [];
     const arqueoCoins = arqueoDetails?.counts?.coins ?? [];
     const arqueoUsd = (arqueoDetails?.counts?.usdBills ?? []).filter((row) => Number(row.count) > 0);
@@ -787,6 +794,22 @@ export default function CashShiftPage() {
                 </div>
 
                 <div className={styles.sideCol}>
+                        {openingRows.length > 0 && (
+                            <section className={`${styles.card} ${styles.cardPad}`} aria-labelledby="cash-opening-title">
+                                <h2 id="cash-opening-title" className={styles.cardTitle}>Fondo inicial · billetaje</h2>
+                                <dl className={styles.dl}>
+                                    {openingRows.map((row) => (
+                                        <div key={`${row.kind}-${row.denomination}`}>
+                                            <dt>{row.kind} {symbol} {formatNumber(row.denomination, row.denomination % 1 === 0 ? 0 : 2)} × {formatNumber(row.count, 0)}</dt>
+                                            <dd>{formatMoney(row.denomination * row.count)}</dd>
+                                        </div>
+                                    ))}
+                                </dl>
+                                <dl className={`${styles.dl} ${styles.dlStrong}`}>
+                                    <div><dt>Total fondo inicial</dt><dd>{formatMoney(openingRows.reduce((s, r) => s + r.denomination * r.count, 0))}</dd></div>
+                                </dl>
+                            </section>
+                        )}
                         <section className={`${styles.card} ${styles.cardPad}`} aria-labelledby="cash-recon-title">
                             <h2 id="cash-recon-title" className={styles.cardTitle}>Conciliación de efectivo ({symbol})</h2>
                             <dl className={styles.dl}>

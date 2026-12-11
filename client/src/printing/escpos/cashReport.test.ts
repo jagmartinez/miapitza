@@ -188,4 +188,18 @@ describe('cashReportTicket: resumen de ventas y billetaje completo', () => {
         expect(all.indexOf('x C$ 0.25 ')).toBeGreaterThan(all.indexOf('x C$ 1000 '));
         expect(all.indexOf('x US$ 100 ')).toBeGreaterThan(all.indexOf('x C$ 0.25 '));
     });
+
+    it('imprime el billetaje de apertura solo si el turno lo tiene', () => {
+        const withOpening = { ...input, openingCount: { bills: [{ denomination: 500, count: 1 }, { denomination: 100, count: 5 }], coins: [{ denomination: 0.5, count: 2 }] } } as unknown as CashShiftReportInput;
+        const t = text(cashReportTicket(withOpening, cfg));
+        expect(t.all).toContain('FONDO INICIAL - BILLETAJE');
+        expect(t.all).toMatch(/1 x C\$ 500\s+C\$ 500\.00/);
+        expect(t.all).toMatch(/5 x C\$ 100\s+C\$ 500\.00/);
+        expect(t.all).toMatch(/2 x C\$ 0\.50\s+C\$ 1\.00/);
+        expect(t.all).toMatch(/TOTAL FONDO INICIAL\s+C\$ 1,001\.00/);
+        expect(t.lines.every((l) => l.length <= 48)).toBe(true);
+        expect(text(cashReportTicket(input, cfg)).all).not.toContain('FONDO INICIAL');
+        const nul = { ...input, openingCount: null } as unknown as CashShiftReportInput;
+        expect(text(cashReportTicket(nul, cfg)).all).not.toContain('FONDO INICIAL');
+    });
 });

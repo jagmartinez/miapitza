@@ -61,7 +61,7 @@ function makeMovements(n: number) {
     }));
 }
 
-function setup({ open = true, movements = makeMovements(30), counts = { bills: [], coins: [] } as Record<string, unknown> } = {}) {
+function setup({ open = true, movements = makeMovements(30), counts = { bills: [], coins: [] } as Record<string, unknown>, openingCount = null as unknown } = {}) {
     mocks.getById.mockResolvedValue({
         data: {
             data: {
@@ -80,7 +80,7 @@ function setup({ open = true, movements = makeMovements(30), counts = { bills: [
         },
     });
     mocks.getSummary.mockResolvedValue({
-        data: { data: { summary: { expectedAmount: 5000, totalIn: 4000, totalOut: 0, totalSalesCash: 3500, grossSalesCash: 3500, cashRefunds: 0, salesByMethod: { cash: 3500, card: 1200.5, transfer: 300, paymentCount: 9 } } } },
+        data: { data: { summary: { expectedAmount: 5000, totalIn: 4000, totalOut: 0, totalSalesCash: 3500, grossSalesCash: 3500, cashRefunds: 0, salesByMethod: { cash: 3500, card: 1200.5, transfer: 300, paymentCount: 9 } }, openingCount } },
     });
     mocks.getDetails.mockResolvedValue({ data: { data: { counts } } });
     return render(
@@ -269,5 +269,19 @@ describe('CashShift (migrado al design system)', () => {
         expect(cashShiftSource).toContain('FullScreenModal');
         expect(cashShiftSource).toContain('PageHeader');
         expect(cashShiftSource).toContain('AppSelect');
+    });
+
+    it('muestra el billetaje de apertura solo cuando el resumen lo trae', async () => {
+        setup({ movements: makeMovements(2), openingCount: { bills: [{ denomination: 500, count: 1 }, { denomination: 100, count: 5 }], coins: [{ denomination: 0.5, count: 2 }] } });
+        const sec = await screen.findByRole('region', { name: 'Fondo inicial · billetaje' });
+        expect(sec).toHaveTextContent('Billete C$ 500 × 1');
+        expect(sec).toHaveTextContent('Moneda C$ 0.50 × 2');
+        expect(sec).toHaveTextContent('C$ 1,001.00');
+    });
+
+    it('no muestra la sección de billetaje de apertura en turnos sin billetaje', async () => {
+        setup({ movements: makeMovements(2) });
+        await screen.findByRole('region', { name: 'Ventas del turno por medio de pago' });
+        expect(screen.queryByRole('region', { name: 'Fondo inicial · billetaje' })).not.toBeInTheDocument();
     });
 });

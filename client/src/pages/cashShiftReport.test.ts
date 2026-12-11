@@ -131,4 +131,23 @@ describe('buildCashShiftReportHtml', () => {
         expect(html).not.toContain('4,550.00');
         expect(html).not.toContain('Diferencia ·');
     });
+
+    it('muestra el billetaje de apertura solo cuando el turno lo registró', () => {
+        const withOpening = buildCashShiftReportHtml({
+            shift: baseShift, amounts: baseAmounts, movements: { in: [], out: [] },
+            counts: { bills: [], coins: [] }, symbol: 'C$', salesCash: 0,
+            openingCount: { bills: [{ denomination: 500, count: 1 }, { denomination: 100, count: 5 }], coins: [{ denomination: 0.5, count: 2 }, { denomination: 5, count: 0 }] },
+        });
+        expect(withOpening).toContain('Fondo inicial · billetaje');
+        expect(withOpening).toContain('Billete C$ 500');
+        expect(withOpening).toContain('Moneda C$ 0.50');
+        expect(withOpening).toContain('Total fondo inicial');
+        expect(withOpening).toContain('C$ 1,001.00');
+        const without = buildCashShiftReportHtml({
+            shift: baseShift, amounts: baseAmounts, movements: { in: [], out: [] },
+            counts: { bills: [], coins: [] }, symbol: 'C$', salesCash: 0, openingCount: null,
+        });
+        expect(without).not.toContain('Fondo inicial · billetaje');
+        expect(without).not.toContain('Total fondo inicial');
+    });
 });

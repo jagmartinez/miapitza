@@ -13,6 +13,9 @@ import { useCurrency } from '../hooks/useCurrency';
 import { normalizePaged, usePagedQuery } from '../hooks/usePagedQuery';
 import { formatLocalDateInput } from '../utils/dateInput';
 import styles from './CashRegisters.module.css';
+import openingStyles from './OpeningCountFields.module.css';
+import { OpeningCountFields } from './OpeningCountFields';
+import { buildOpeningCount, openingCountErrorMessage, openingCountTotal, type DenominationCounts } from '../utils/openingCount';
 import {
     AppSelect, Badge, Button, DataTable, DateInput, Field, FormSection, FullScreenModal, IconButton, Input,
     PageContent, PageHeader, TableToolbar, Tabs, formatNumber, type Column,
@@ -23,7 +26,7 @@ export default function CashRegisters() {
     const { confirm } = useConfirmDialog();
     const { error: showError, warning: showWarning } = useAppToast();
     const navigate = useNavigate();
-    const { formatMoney } = useCurrency();
+    const { formatMoney, symbol } = useCurrency();
     const canCreateRegister = hasAnyRole(user, ['ADMIN', 'SUPERADMIN']);
     const [registers, setRegisters] = useState<CashRegister[]>([]);
     const [loading, setLoading] = useState(true);
@@ -44,7 +47,9 @@ export default function CashRegisters() {
     // Open Shift Modal
     const [isModalOpen, setIsModalOpen] = useState(false);
     const [selectedRegisterId, setSelectedRegisterId] = useState<number | null>(null);
-    const [startAmount, setStartAmount] = useState('');
+    const [openBills, setOpenBills] = useState<DenominationCounts>({});
+    const [openCoins, setOpenCoins] = useState<DenominationCounts>({});
+    const openingTotal = openingCountTotal(openBills, openCoins);
 
     // Create Register Modal
     const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
@@ -133,7 +138,8 @@ export default function CashRegisters() {
     const handleOpenShiftClick = (e?: React.MouseEvent, registerId?: number | null) => {
         e?.stopPropagation();
         setSelectedRegisterId(registerId ?? null);
-        setStartAmount('');
+        setOpenBills({});
+        setOpenCoins({});
         setIsModalOpen(true);
     };
 
@@ -143,23 +149,29 @@ export default function CashRegisters() {
             showWarning('Seleccione una caja para abrir el turno.');
             return;
         }
-        if (startAmount === '' || Number.isNaN(Number(startAmount)) || Number(startAmount) < 0) {
-            showWarning('Indique un monto inicial válido (0 o mayor).');
+        if (openingTotal <= 0) {
+            showWarning('Cuenta el fondo inicial con billetes y monedas para abrir el turno.');
             return;
         }
 
         try {
             const res = await cashShiftsAPI.open({
                 cashRegisterId: selectedRegisterId,
-                startAmount: Number(startAmount)
+                startAmount: openingTotal,
+                openingCount: buildOpeningCount(openBills, openCoins),
             });
             setIsModalOpen(false);
             navigate(`/cash-shifts/${res.data.data.id}`);
         } catch (error: unknown) {
             const errData = typeof error === 'object' && error !== null && 'response' in error
-                ? (error as { response?: { data?: { message?: string; errors?: Array<{ message: string }> } } }).response?.data
+                ? (error as { response?: { data?: { message?: string; code?: string; error?: { code?: string }; errors?: Array<{ message: string }> } } }).response?.data
                 : undefined;
             const apiMsg = errData?.message;
+            const countMsg = openingCountErrorMessage(errData?.code ?? errData?.error?.code, apiMsg);
+            if (countMsg) {
+                showError(countMsg);
+                return;
+            }
             const validationMsg = errData?.errors?.map((e) => e.message).join('. ');
             const errorMessage = (apiMsg && apiMsg !== 'Error de validación' ? apiMsg : validationMsg) || apiMsg || 'Error al abrir turno';
             if (errorMessage.includes('turno abierto') || errorMessage.includes('already has an open shift')) {
@@ -338,25 +350,25 @@ export default function CashRegisters() {
                 footer={({ requestClose }) => (
                     <>
                         <Button variant="ghost" onClick={requestClose}>Cancelar</Button>
-                        <Button variant="primary" type="submit" form="open-shift-form">Abrir Turno</Button>
+                        <Button variant="primary" type="submit" form="open-shift-form" disabled={openingTotal <= 0}>Abrir Turno</Button>
                     </>
                 )}
             >
                 <form id="open-shift-form" onSubmit={(e) => void confirmOpenShift(e)}>
-                <FormSection title="Saldo de Apertura">
-                    <Field label="Monto Inicial en Efectivo" htmlFor="register-start-amount" hint="Ingrese la cantidad total de efectivo disponible al iniciar.">
-                        <Input
-                            id="register-start-amount"
-                            type="number"
-                            min="0"
-                            step="0.01"
-                            inputMode="decimal"
-                            value={startAmount}
-                            onChange={(e) => setStartAmount(e.target.value)}
-                            placeholder="0.00"
-                            autoFocus
-                        />
-                    </Field>
+                <FormSection title="Fondo inicial · billetaje" description="Cuenta el efectivo con el que abre la caja, billete por billete. El total es el fondo inicial.">
+                    <OpeningCountFields
+                        symbol={symbol}
+                        bills={openBills}
+                        coins={openCoins}
+                        onBillsChange={setOpenBills}
+                        onCoinsChange={setOpenCoins}
+                        formatMoney={formatMoney}
+                    />
+                    {openingTotal <= 0 && (
+                        <p role="status" className={openingStyles.reason}>
+                            Ingresa la cantidad de billetes y monedas: el turno no se puede abrir con el fondo en cero.
+                        </p>
+                    )}
                 </FormSection>
                 </form>
             </FullScreenModal>

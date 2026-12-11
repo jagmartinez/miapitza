@@ -33,7 +33,7 @@ const hhmm = (value: string) => {
 
 /** Reporte de cierre de turno para la impresora térmica: los mismos datos que `buildCashShiftReportHtml`. */
 export function cashReportTicket(data: CashShiftReportInput, cfg: EscPosConfig): Uint8Array {
-    const { shift, amounts, movements, counts, symbol, header, salesByMethod, discounts, tips, totals, byWaiter, cashOther, byCategory, byProduct } = data;
+    const { shift, amounts, movements, counts, symbol, header, salesByMethod, discounts, tips, totals, byWaiter, cashOther, byCategory, byProduct, openingCount } = data;
     const b = new EscPosBuilder(cfg);
     const W = b.width;
     const t = (s: unknown) => ticketText(String(s ?? ''), cfg.codePage);
@@ -132,6 +132,28 @@ export function cashReportTicket(data: CashShiftReportInput, cfg: EscPosConfig):
     if (prods.length) salesRows('POR PRODUCTO', prods);
     if (cats.length || prods.length) {
         wrapped('Montos antes de descuento e IVA');
+        b.rule('-');
+    }
+
+    // Opening cash count: only when the shift recorded one; only denominations counted.
+    const openRows = (rows: { denomination: number; count: number }[] | undefined) =>
+        (rows ?? []).filter((r) => Number(r.count) > 0).sort((x, y) => y.denomination - x.denomination);
+    const openBills = openRows(openingCount?.bills);
+    const openCoins = openRows(openingCount?.coins);
+    if (openBills.length || openCoins.length) {
+        const den = (v: number) => (Number.isInteger(v) ? String(v) : money(v));
+        b.bold(true).text(t('FONDO INICIAL - BILLETAJE')).bold(false);
+        let openTotal = 0;
+        for (const [title, rows] of [['Billetes', openBills], ['Monedas', openCoins]] as const) {
+            if (!rows.length) continue;
+            b.text(title);
+            for (const r of rows) {
+                const sub = r.denomination * r.count;
+                openTotal += sub;
+                b.line(`${r.count} x ${cur} ${den(r.denomination)}`, `${cur} ${money(sub)}`);
+            }
+        }
+        b.rule('-').bold(true).line('TOTAL FONDO INICIAL', m(openTotal)).bold(false);
         b.rule('-');
     }
 

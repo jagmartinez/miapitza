@@ -75,7 +75,7 @@ const ORIGIN_HEADER = 'Forma de pago / origen';
 const isFiniteNumber = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
 
 /** Documento HTML independiente del reporte de arqueo (se escribe en una ventana de impresión aparte). A4 por defecto, con vista de 80 mm. */
-export function buildCashShiftReportHtml({ shift, amounts, movements, counts, symbol, salesCash, header, salesByMethod, discounts, tips }: {
+export function buildCashShiftReportHtml({ shift, amounts, movements, counts, symbol, salesCash, header, salesByMethod, discounts, tips, openingCount }: {
     shift: ReportData;
     amounts: ReportData;
     movements: { in: CashMovement[]; out: CashMovement[] };
@@ -86,6 +86,8 @@ export function buildCashShiftReportHtml({ shift, amounts, movements, counts, sy
     salesByMethod?: CashShiftReportSalesByMethod | null;
     discounts?: number | null;
     tips?: number | null;
+    /** Billetaje con el que abrió el turno; null/ausente en turnos anteriores a esta función. */
+    openingCount?: { bills: DenomCountRow[]; coins: DenomCountRow[] } | null;
 }): string {
     const sym = escapeHtml(symbol);
     const money = (value: number) => `${sym} ${formatCurrency(value)}`;
@@ -155,6 +157,23 @@ export function buildCashShiftReportHtml({ shift, amounts, movements, counts, sy
                    <tfoot>${usdFoot}<tr class="total"><td colspan="2">Total contado</td><td class="r">${counted === null ? 'Pendiente' : money(counted)}</td></tr></tfoot></table>`
                 : `<p class="empty">${isClosed ? 'El cierre no registró conteo por denominación.' : 'Sin conteo registrado: el turno sigue abierto.'}</p>`}
         </section>`;
+
+    // --- Billetaje de apertura (solo si el turno lo registró) ---
+    const openingBody = [
+        denomRows(openingCount?.bills, 'Billete', sym, money),
+        denomRows(openingCount?.coins, 'Moneda', sym, money)
+    ].join('');
+    const openingTotal = [...(openingCount?.bills || []), ...(openingCount?.coins || [])]
+        .reduce((sum, row) => sum + Number(row.denomination) * Number(row.count || 0), 0);
+    const openingBlock = openingBody
+        ? `
+        <section class="block avoid">
+            <h2>Fondo inicial · billetaje</h2>
+            <table><thead><tr><th>Denominación</th><th class="r">Cant.</th><th class="r">Subtotal</th></tr></thead>
+            <tbody>${openingBody}</tbody>
+            <tfoot><tr class="total"><td colspan="2">Total fondo inicial</td><td class="r">${money(openingTotal)}</td></tr></tfoot></table>
+        </section>`
+        : '';
 
     // --- Ventas por medio de pago ---
     const salesBlock = salesByMethod
@@ -306,7 +325,7 @@ export function buildCashShiftReportHtml({ shift, amounts, movements, counts, sy
     </div>
 
     <div class="grid">
-        <div>${summaryBlock}${salesBlock}</div>
+        <div>${summaryBlock}${openingBlock}${salesBlock}</div>
         <div>${denomBlock}</div>
     </div>
 
