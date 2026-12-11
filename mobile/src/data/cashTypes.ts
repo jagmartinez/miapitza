@@ -7,6 +7,7 @@ export type CashErrorCode =
     | 'CASH_EXCHANGE_RATE_REQUIRED'
     | 'CASH_INVALID_BREAKDOWN'
     | 'CASH_NOTE_REQUIRED'
+    | 'CASH_CLOSE_REASON_REQUIRED'
     | 'CASH_DIFF_EXCEEDS_TOLERANCE'
     | 'CASH_SHIFT_ALREADY_CLOSED'
     /** Client side: cash calls need a connection and are never queued. */
@@ -19,6 +20,7 @@ export const CASH_ERROR_CODES: ReadonlySet<string> = new Set<CashErrorCode>([
     'CASH_EXCHANGE_RATE_REQUIRED',
     'CASH_INVALID_BREAKDOWN',
     'CASH_NOTE_REQUIRED',
+    'CASH_CLOSE_REASON_REQUIRED',
     'CASH_DIFF_EXCEEDS_TOLERANCE',
     'CASH_SHIFT_ALREADY_CLOSED',
 ]);
@@ -164,6 +166,8 @@ export interface ClosePreview {
     withinTolerance?: boolean;
     requiresNote?: boolean;
     exceedsTolerance?: boolean;
+    /** Server verdict: closing a colleague's shift of today needs a reason (the note). Takes precedence over the client's guess. */
+    closeReasonRequired?: boolean;
     tolerance?: number;
     /** Omitted for a blind cashier. */
     expectedAmount?: number;

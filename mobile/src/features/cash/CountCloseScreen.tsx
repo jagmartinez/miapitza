@@ -66,6 +66,7 @@ function CountClose({ api, session, shiftId, mode, onBack, onClosed, onCloseAtte
     const [validated, setValidated] = useState<{ key: string; result: ClosePreview } | null>(null);
     const [pending, setPending] = useState<'validate' | 'close' | null>(null);
     const [confirmLeave, setConfirmLeave] = useState(false);
+    const [confirmedClose, setConfirmedClose] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [retry, setRetry] = useState<Retry | null>(null);
     const [loadError, setLoadError] = useState<string | null>(null);
@@ -104,6 +105,13 @@ function CountClose({ api, session, shiftId, mode, onBack, onClosed, onCloseAtte
     const noteRequired = !!result && (result.requiresNote === true || result.exceedsTolerance === true);
     const exceeds = result?.exceedsTolerance === true;
     const hasNote = notes.trim() !== '';
+    // Closing a colleague's shift that started today: confirm first and give a reason. The client guesses from the summary; the server's verdict (preview-close) wins.
+    const shiftOwner = summary?.shift.user?.id ?? summary?.shift.userId;
+    const startedToday = !!summary?.shift.startDate && new Date(summary.shift.startDate).toDateString() === new Date().toDateString();
+    const guessReason = mode === 'close' && !admin && shiftOwner != null && shiftOwner !== session.user.id && startedToday;
+    const reasonRequired = mode === 'close' && (typeof result?.closeReasonRequired === 'boolean' ? result.closeReasonRequired : guessReason);
+    const askConfirm = guessReason && !confirmedClose;
+    const missingReason = reasonRequired && !hasNote;
     const can = online && rateOk && pending === null;
     // A count with entries is work in progress: leaving asks first, and the idle lock waits longer (it still locks and clears).
     const hasEntries = totals.totalC > 0 || totals.usd > 0;
@@ -299,7 +307,8 @@ function CountClose({ api, session, shiftId, mode, onBack, onClosed, onCloseAtte
                     )}
                     {mode === 'partial' && <p className="muted">Verificación — no se registra</p>}
                     {noteRequired && <span className="muted">La nota es obligatoria.</span>}
-                    <textarea className="cash-notes" aria-label="Nota" placeholder="Nota del cierre" rows={2} value={notes} onChange={(e) => {
+                    {missingReason && <span className="muted" data-testid="reason-missing">Escribe el motivo del cierre para poder cerrar.</span>}
+                    <textarea className="cash-notes" aria-label={reasonRequired ? 'Motivo del cierre' : 'Nota'} aria-required={reasonRequired || undefined} placeholder={reasonRequired ? 'Motivo del cierre' : 'Nota del cierre'} rows={2} value={notes} onChange={(e) => {
                             // A new note is a new close: the failed one (and its id) is dropped.
                             setNotes(e.target.value);
                             edited();
@@ -329,11 +338,27 @@ function CountClose({ api, session, shiftId, mode, onBack, onClosed, onCloseAtte
                                 {pending === 'close' ? 'Cerrando…' : 'Forzar cierre'}
                             </button>
                         ) : (
-                            <button type="button" className="btn btn-primary" disabled={!can || !result || exceeds || (noteRequired && !hasNote)} onClick={() => close(false)}>
+                            <button type="button" className="btn btn-primary" disabled={!can || !result || exceeds || (noteRequired && !hasNote) || missingReason} onClick={() => close(false)}>
                                 {pending === 'close' ? 'Cerrando…' : 'Cerrar turno'}
                             </button>
                         ))}
                 </footer>
+            {askConfirm && (
+                <div className="sheet-backdrop">
+                    <div className="sheet cash-confirm" role="alertdialog" aria-modal="true" aria-label="Cerrar turno de otra persona">
+                        <h2 className="sheet-title">¿Cerrarlo?</h2>
+                        <p>{`Este turno es de hoy y está en uso por ${summary?.shift.user?.name ?? 'otro usuario'}. Si lo cierras, nadie podrá cobrar en esa caja hasta que se abra otro. ¿Cerrarlo?`}</p>
+                        <div className="cash-sheet-actions">
+                            <button type="button" className="btn" onClick={onBack}>
+                                Cancelar
+                            </button>
+                            <button type="button" className="btn btn-primary" onClick={() => setConfirmedClose(true)}>
+                                Sí, cerrarlo
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
             {confirmLeave && (
                 <div className="sheet-backdrop">
                     <div className="sheet cash-confirm" role="alertdialog" aria-modal="true" aria-label="Descartar conteo">
