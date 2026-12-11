@@ -1,10 +1,11 @@
+import { CASH_DENOMINATIONS } from '@web/utils/cashDenominations';
 import type { ClosePayload, CountRow, ShiftSummary } from '../../data/cashTypes';
 
 /** Denominations of the arqueo (same as the web CashShift page). USD has no coins. */
 export const DENOMINATIONS = {
-    nioBills: [1000, 500, 200, 100, 50, 20, 10],
-    nioCoins: [10, 5, 1, 0.5, 0.25],
-    usdBills: [100, 50, 20, 10, 5, 1],
+    nioBills: CASH_DENOMINATIONS.bills,
+    nioCoins: CASH_DENOMINATIONS.coins,
+    usdBills: CASH_DENOMINATIONS.usdBills,
 } as const;
 
 /** Counts keyed by denomination. Missing = 0. */

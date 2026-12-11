@@ -1,9 +1,21 @@
 import { buildCashShiftReportHtml, getMovementAuditLabel, getMovementPaymentOrigin } from '../../pages/cashShiftReport';
 import type { CashMovement } from '../../types';
 import { EscPosBuilder, type EscPosConfig } from './builder';
-import { formatAmount, ticketText, wrap } from './text';
+import { CASH_DENOMINATIONS } from '../../utils/cashDenominations';
+import { formatAmount, padLine, ticketText, wrap } from './text';
 
-export type CashShiftReportInput = Parameters<typeof buildCashShiftReportHtml>[0];
+interface SalesLine { name: string; quantity: number; amount: number }
+interface WaiterLine { userId?: number | null; name: string; cash: number; card: number; transfer: number; total: number }
+/** Sales summary of the closing report (server `generateShiftReport`); absent on an old API. */
+interface CashShiftReportSummary {
+    totals?: { ordersPaid: number; invoices: number; averageTicket: number; voids: { count: number; amount: number } } | null;
+    byWaiter?: WaiterLine[] | null;
+    cashOther?: number | null;
+    byCategory?: SalesLine[] | null;
+    byProduct?: SalesLine[] | null;
+}
+
+export type CashShiftReportInput = Parameters<typeof buildCashShiftReportHtml>[0] & CashShiftReportSummary;
 
 const money = (v: unknown) => formatAmount(v || 0);
 
@@ -21,7 +33,7 @@ const hhmm = (value: string) => {
 
 /** Reporte de cierre de turno para la impresora térmica: los mismos datos que `buildCashShiftReportHtml`. */
 export function cashReportTicket(data: CashShiftReportInput, cfg: EscPosConfig): Uint8Array {
-    const { shift, amounts, movements, counts, symbol, header, salesByMethod, discounts, tips } = data;
+    const { shift, amounts, movements, counts, symbol, header, salesByMethod, discounts, tips, totals, byWaiter, cashOther, byCategory, byProduct } = data;
     const b = new EscPosBuilder(cfg);
     const W = b.width;
     const t = (s: unknown) => ticketText(String(s ?? ''), cfg.codePage);
@@ -77,18 +89,76 @@ export function cashReportTicket(data: CashShiftReportInput, cfg: EscPosConfig):
         b.bold(true).text('VENTAS POR MEDIO DE PAGO').bold(false);
         for (const row of rows) b.line(row.label, m(row.value));
         b.bold(true).line('Total vendido', m(rows.reduce((sum, row) => sum + row.value, 0))).bold(false);
-        b.line('Ordenes cobradas', String(Number(salesByMethod.paymentCount) || 0));
+        if (!totals) b.line(t('Órdenes cobradas'), String(Number(salesByMethod.paymentCount) || 0));
         if (finite(discounts) && discounts > 0) b.line('Descuentos aplicados', m(discounts));
         if (finite(tips) && tips > 0) b.line('Propinas', m(tips));
         b.rule('-');
     }
 
+    // Sales summary: each section prints only when the server sent it.
+    const num = (v: unknown) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+    if (totals) {
+        b.bold(true).text('TOTALES').bold(false);
+        b.line(t('Órdenes cobradas'), String(num(totals.ordersPaid)));
+        b.line('Facturas', String(num(totals.invoices)));
+        b.line('Ticket promedio', m(totals.averageTicket));
+        b.line('Anulaciones', `${num(totals.voids?.count)} (${m(totals.voids?.amount)})`);
+        b.rule('-');
+    }
+    if (Array.isArray(byWaiter)) {
+        b.bold(true).text('POR MESERO').bold(false);
+        for (const w of byWaiter) {
+            const total = m(w.total);
+            const name = wrap(t(w.name || 'Sin usuario'), Math.max(1, W - total.length - 1));
+            b.bold(true).line(name[0] ?? '', total);
+            for (const l of name.slice(1)) b.text(l);
+            b.bold(false);
+            b.line('  Efectivo', m(w.cash));
+            b.line('  Tarjeta', m(w.card));
+            b.line('  Transferencia', m(w.transfer));
+        }
+        if (num(cashOther) !== 0) b.line('Otros movimientos de efectivo', m(cashOther));
+        b.rule('-');
+    }
+    // Name on the left (wraps); quantity and amount flush right.
+    const salesRows = (title: string, rows: SalesLine[]) => {
+        b.bold(true).text(t(title)).bold(false);
+        for (const r of rows) {
+            const right = `${num(r.quantity)}  ${m(r.amount)}`;
+            const name = wrap(t(r.name), Math.max(1, W - right.length - 1));
+            if (right.length > W - 8) {
+                name.forEach((l) => b.text(l));
+                b.text(padLine('', right, W));
+            } else {
+                b.line(name[0] ?? '', right);
+                name.slice(1).forEach((l) => b.text(l));
+            }
+        }
+    };
+    if (Array.isArray(byCategory)) salesRows('POR CATEGORÍA', byCategory);
+    if (Array.isArray(byProduct)) salesRows('POR PRODUCTO', byProduct);
+    if (Array.isArray(byCategory) || Array.isArray(byProduct)) {
+        wrapped('Montos antes de descuento e IVA');
+        b.rule('-');
+    }
+
     b.bold(true).text('BILLETAJE (EFECTIVO)').bold(false);
-    b.line('Denominación        Cant.', 'Subtotal');
-    for (const r of counts.bills) b.line(`Billete ${cur} ${r.denomination}`.padEnd(20) + String(r.count).padStart(5), m(r.denomination * r.count));
-    for (const r of counts.coins) b.line(`Moneda ${cur} ${money(r.denomination)}`.padEnd(20) + String(r.count).padStart(5), m(r.denomination * r.count));
-    for (const r of counts.usdBills ?? []) {
-        if (Number(r.count) > 0) b.line(`Billete US$ ${r.denomination}`.padEnd(20) + String(r.count).padStart(5), `US$ ${money(r.denomination * r.count)}`);
+    // With a breakdown every denomination prints, zeros included; without one only the total below.
+    const countOf = (rows: { denomination: number; count: number }[] | undefined, den: number) =>
+        (rows ?? []).filter((r) => Number(r.denomination) === den).reduce((n, r) => n + (Number(r.count) || 0), 0);
+    const hasBreakdown = [counts.bills, counts.coins, counts.usdBills ?? []].some((rows) => rows.some((r) => Number(r.count) > 0));
+    if (hasBreakdown) {
+        const den = (v: number) => (Number.isInteger(v) ? String(v) : money(v));
+        const section = (title: string, dens: readonly number[], rows: { denomination: number; count: number }[] | undefined, prefix: string) => {
+            b.text(title);
+            for (const d of dens) {
+                const n = countOf(rows, d);
+                b.line(`${n} x ${prefix}${den(d)}`, `${prefix}${money(d * n)}`);
+            }
+        };
+        section('Billetes', CASH_DENOMINATIONS.bills, counts.bills, `${cur} `);
+        section('Monedas', CASH_DENOMINATIONS.coins, counts.coins, `${cur} `);
+        section('Dólares', CASH_DENOMINATIONS.usdBills, counts.usdBills, 'US$ ');
     }
     b.rule('-').bold(true).line('TOTAL EFECTIVO', m(amounts.actualEndAmount)).bold(false);
     b.rule('-');

@@ -2,6 +2,7 @@ import type { ShiftReport } from '../../data/cashTypes';
 import { reportView } from '../cash/reportModel';
 
 import { TICKET_WIDTH, ticketText } from '@web/printing/escpos';
+import { CASH_DENOMINATIONS } from '@web/utils/cashDenominations';
 
 // Kept here so existing importers of closeTicket don't break.
 export { TICKET_WIDTH, ticketText };
@@ -92,10 +93,37 @@ export function closeTicket(report: ShiftReport, opts: TicketOptions = {}): stri
 
     add(RULE, 'VENTAS');
     if (v.sales) {
-        add(row('  Efectivo', nio(v.sales.cash)), row('  Tarjeta', nio(v.sales.card)), row('  Transferencia', nio(v.sales.transfer)), row('TOTAL VENTAS', nio(v.salesTotal ?? 0)), row('  Cobros', String(v.sales.paymentCount)));
+        add(row('  Efectivo', nio(v.sales.cash)), row('  Tarjeta', nio(v.sales.card)), row('  Transferencia', nio(v.sales.transfer)), row('TOTAL VENTAS', nio(v.salesTotal ?? 0)));
+        // With the sales summary the orders count lives under TOTALES.
+        if (!v.totals) add(row('  Órdenes cobradas', String(v.sales.paymentCount)));
     } else add(row('  Efectivo', nio(v.cashSales)));
     if (v.discounts != null) add(row('  Descuentos', nio(v.discounts)));
     if (v.tips != null) add(row('  Propinas', nio(v.tips)));
+
+    if (v.totals) {
+        add(RULE, 'TOTALES', row('  Órdenes cobradas', String(v.totals.ordersPaid)), row('  Facturas', String(v.totals.invoices)), row('  Ticket promedio', nio(v.totals.averageTicket)), row('  Anulaciones', `${v.totals.voidCount} (${nio(v.totals.voidAmount)})`));
+    }
+    if (v.waiters) {
+        add(RULE, 'POR MESERO');
+        for (const w of v.waiters) {
+            const total = nio(w.total);
+            const name = wrap(w.name || 'Sin usuario', '', TICKET_WIDTH - total.length - 1);
+            add(row(name[0] ?? '', total), ...name.slice(1), row('  Efectivo', nio(w.cash)), row('  Tarjeta', nio(w.card)), row('  Transferencia', nio(w.transfer)));
+        }
+        if (v.cashOther !== 0) add(row('Otros movimientos de efectivo', nio(v.cashOther)));
+    }
+    // Name on the left (wraps); quantity and amount flush right.
+    const salesRows = (title: string, rows: { name: string; quantity: number; amount: number }[]) => {
+        add(RULE, title);
+        for (const r of rows) {
+            const right = `${whole(r.quantity)}  ${nio(r.amount)}`;
+            const name = wrap(r.name, '', TICKET_WIDTH - right.length - 1);
+            add(row(name[0] ?? '', right), ...name.slice(1));
+        }
+    };
+    if (v.categories) salesRows('POR CATEGORÍA', v.categories);
+    if (v.products) salesRows('POR PRODUCTO', v.products);
+    if (v.categories || v.products) add('Montos antes de descuento e IVA');
 
     add(RULE, 'EFECTIVO C$', row('  Fondo inicial', nio(v.startAmount)), row('  Ventas en efectivo', nio(v.cashSales)), row('  Entradas', nio(v.moneyIn)), row('  Salidas', `-${nio(v.moneyOut)}`));
     if (v.refunds > 0) add(row('  Devoluciones', `-${nio(v.refunds)}`));
@@ -103,14 +131,16 @@ export function closeTicket(report: ShiftReport, opts: TicketOptions = {}): stri
 
     add(RULE, 'ARQUEO');
     if (v.rate != null) add(row('  Tipo de cambio', `C$ ${rate4(v.rate)} x US$`));
-    if (v.bills.length || v.coins.length) {
+    if (v.hasBreakdown) {
+        // Every denomination prints, zeros included: count x value, then the subtotal.
+        const countOf = (rows: { denomination: number; count: number }[], d: number) => rows.filter((r) => r.denomination === d).reduce((t, r) => t + r.count, 0);
         add('Córdobas');
-        [...v.bills, ...v.coins].forEach((r) => add(row(`  ${whole(r.denomination)} x ${r.count}`, num(r.denomination * r.count))));
+        for (const [dens, rows] of [[CASH_DENOMINATIONS.bills, v.bills], [CASH_DENOMINATIONS.coins, v.coins]] as const) {
+            dens.forEach((d) => add(row(`  ${countOf(rows, d)} x ${whole(d)}`, num(d * countOf(rows, d)))));
+        }
         add(row('  Subtotal C$', nio(v.nioCounted)));
-    }
-    if (v.usdBills.length) {
         add('Dólares');
-        v.usdBills.forEach((r) => add(row(`  US$ ${whole(r.denomination)} x ${r.count}`, usd(r.denomination * r.count))));
+        CASH_DENOMINATIONS.usdBills.forEach((d) => add(row(`  ${countOf(v.usdBills, d)} x US$ ${whole(d)}`, usd(d * countOf(v.usdBills, d)))));
         add(row('  Total US$', usd(v.usd)), row(`  Equivale en C$${v.rate != null ? ` (TC ${rate4(v.rate)})` : ''}`, nio(v.usdInNio)));
     }
     add(row('CONTADO', v.counted != null ? nio(v.counted) : '-'));

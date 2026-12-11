@@ -1,3 +1,4 @@
+import { CASH_DENOMINATIONS } from '../utils/cashDenominations';
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { getApiErrorMessage } from '../utils/apiError';
 import { notifyError } from '../services/notify';
@@ -70,9 +71,9 @@ function errMsg(error: unknown, fallback: string): string {
 }
 
 
-const BILL_DENOMINATIONS = [1000, 500, 200, 100, 50, 20, 10];
-const COIN_DENOMINATIONS = [10, 5, 1, 0.5, 0.25];
-const USD_BILL_DENOMINATIONS = [100, 50, 20, 10, 5, 1];
+const BILL_DENOMINATIONS: readonly number[] = CASH_DENOMINATIONS.bills;
+const COIN_DENOMINATIONS: readonly number[] = CASH_DENOMINATIONS.coins;
+const USD_BILL_DENOMINATIONS: readonly number[] = CASH_DENOMINATIONS.usdBills;
 
 const DOCUMENT_TYPES = [
     { value: 'FACTURA', label: 'Factura' },
@@ -416,6 +417,12 @@ export default function CashShiftPage() {
                 salesByMethod: data.salesByMethod ?? summary?.salesByMethod ?? null,
                 discounts: typeof data.discounts === 'number' ? data.discounts : null,
                 tips: typeof data.tips === 'number' ? data.tips : null,
+                // Sales summary: undefined on an old API, so the ticket skips those sections.
+                totals: data.totals,
+                byWaiter: data.byWaiter,
+                cashOther: data.cashOther,
+                byCategory: data.byCategory,
+                byProduct: data.byProduct,
             };
 
             // Con impresora de salón el reporte va como ticket; un fallo deja aviso con el método anterior.
@@ -581,7 +588,7 @@ export default function CashShiftPage() {
 
     const renderDenominations = (
         kind: string,
-        denominations: number[],
+        denominations: readonly number[],
         counts: Record<number, number>,
         setCounts: (next: Record<number, number>) => void,
         prefix: string,

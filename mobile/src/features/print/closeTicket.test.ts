@@ -67,4 +67,62 @@ describe('closeTicket', () => {
         const text = closeTicket(reportOf({ shift: { user: 'Ana 🍕 Müller' } }), opts);
         expect(text).not.toMatch(/[^\x20-\x7E\nñÑáéíóúÁÉÍÓÚ·]/);
     });
+
+    describe('sales summary and full denomination count', () => {
+        const LONG = 'Pizza Especial De La Casa Con Extra Queso Y Muchos Ingredientes Importados';
+        const rich = () => ({
+            ...reportOf(),
+            totals: { ordersPaid: 14, invoices: 6, averageTicket: 142.86, voids: { count: 2, amount: 150 } },
+            byWaiter: [
+                { userId: 1, name: 'Maria Fernanda Del Socorro Gutierrez Altamirano Lopez', cash: 900000.5, card: 600, transfer: 200, total: 900800.5 },
+                { userId: 2, name: 'Juan', cash: 100, card: 0, transfer: 0, total: 100 },
+            ],
+            cashOther: 99.5,
+            byCategory: [{ name: 'Pizzas', quantity: 30, amount: 123456.78 }],
+            byProduct: [{ name: LONG, quantity: 999, amount: 123456.78 }, { name: 'Gaseosa', quantity: 5, amount: 100 }],
+        });
+
+        it('prints the sections in order after VENTAS', () => {
+            const text = closeTicket(rich(), opts);
+            const order = ['VENTAS', '\nTOTALES', 'POR MESERO', 'POR CATEGORIA', 'POR PRODUCTO', 'Montos antes de descuento e IVA', 'EFECTIVO C$'];
+            const at = (s: string) => text.indexOf(s.replace('CATEGORIA', 'CATEGORÍA'));
+            order.forEach((s) => expect(at(s)).toBeGreaterThan(-1));
+            for (let i = 1; i < order.length; i++) expect(at(order[i])).toBeGreaterThan(at(order[i - 1]));
+            expect(text).toMatch(/Órdenes cobradas +14/);
+            expect(text).toMatch(/Facturas +6/);
+            expect(text).toMatch(/Ticket promedio +C\$ 142\.86/);
+            expect(text).toMatch(/Anulaciones +2 \(C\$ 150\.00\)/);
+            expect(text).toMatch(/Otros movimientos de efectivo +C\$ 99\.50/);
+            expect(text).not.toContain('Cobros');
+            expect(text.split('\n').every((l) => l.length <= TICKET_WIDTH)).toBe(true);
+        });
+
+        it('skips Otros movimientos when cashOther is 0', () => {
+            expect(closeTicket({ ...rich(), cashOther: 0 }, opts)).not.toContain('Otros movimientos');
+        });
+
+        it('prints every denomination, zeros included, bills then coins then US$', () => {
+            const text = closeTicket(reportOf(), opts);
+            const rows = text.split('\n').filter((l) => /^ +\d+ x /.test(l));
+            expect(rows).toHaveLength(18);
+            expect(text).toMatch(/ {2}0 x 200 +0.00/);
+            expect(text).toMatch(/ {2}2 x 100 +200\.00/);
+            expect(text).toMatch(/ {2}3 x US\$ 1 +US\$ 3\.00/);
+            expect(text.indexOf('x 1000')).toBeLessThan(text.indexOf('x 0.25'));
+            expect(text.indexOf('x 0.25')).toBeLessThan(text.indexOf('x US$ 100'));
+        });
+
+        it('prints no denomination rows without a breakdown', () => {
+            const none = reportOf();
+            none.counts = { bills: [], coins: [], usdBills: [] };
+            expect(closeTicket(none, opts).split('\n').filter((l) => /^ +\d+ x /.test(l))).toHaveLength(0);
+        });
+
+        it('skips the sections on an old API but still says Órdenes cobradas', () => {
+            const text = closeTicket(reportOf(), opts);
+            for (const s of ['POR MESERO', 'POR PRODUCTO', 'Montos antes', 'Ticket promedio']) expect(text).not.toContain(s);
+            expect(text).toMatch(/Órdenes cobradas +14/);
+            expect(text).not.toContain('Cobros');
+        });
+    });
 });

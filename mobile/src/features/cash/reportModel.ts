@@ -31,6 +31,12 @@ export interface ReportView {
     discounts: number | null;
     tips: number | null;
     salesTotal: number | null;
+    /** Sales summary; null when the API predates it (the ticket then skips the section). */
+    totals: { ordersPaid: number; invoices: number; averageTicket: number; voidCount: number; voidAmount: number } | null;
+    waiters: { name: string; cash: number; card: number; transfer: number; total: number }[] | null;
+    cashOther: number;
+    categories: { name: string; quantity: number; amount: number }[] | null;
+    products: { name: string; quantity: number; amount: number }[] | null;
 }
 
 const n = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : Number(v) || 0);
@@ -81,6 +87,15 @@ export function reportView(report: ShiftReport): ReportView {
         sales,
         discounts: typeof report.discounts === 'number' ? report.discounts : null,
         tips: typeof report.tips === 'number' ? report.tips : null,
+        totals: report.totals
+            ? { ordersPaid: n(report.totals.ordersPaid), invoices: n(report.totals.invoices), averageTicket: n(report.totals.averageTicket), voidCount: n(report.totals.voids?.count), voidAmount: n(report.totals.voids?.amount) }
+            : null,
+        waiters: Array.isArray(report.byWaiter)
+            ? report.byWaiter.map((w) => ({ name: String(w.name ?? ''), cash: n(w.cash), card: n(w.card), transfer: n(w.transfer), total: n(w.total) }))
+            : null,
+        cashOther: n(report.cashOther),
+        categories: Array.isArray(report.byCategory) ? report.byCategory.map((r) => ({ name: String(r.name ?? ''), quantity: n(r.quantity), amount: n(r.amount) })) : null,
+        products: Array.isArray(report.byProduct) ? report.byProduct.map((r) => ({ name: String(r.name ?? ''), quantity: n(r.quantity), amount: n(r.amount) })) : null,
         salesTotal: sales ? (cents(sales.cash) + cents(sales.card) + cents(sales.transfer)) / 100 : null,
     };
 }

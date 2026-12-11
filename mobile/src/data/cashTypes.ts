@@ -189,6 +189,13 @@ export interface ShiftReport {
     salesByMethod?: { cash: number; card: number; transfer: number; paymentCount: number };
     discounts?: number;
     tips?: number;
+    /** Sales summary of the closing report; absent on an older API. */
+    totals?: { ordersPaid: number; invoices: number; averageTicket: number; voids: { count: number; amount: number } };
+    byWaiter?: { userId?: number | null; name: string; cash: number; card: number; transfer: number; total: number }[];
+    /** Cash the drawer got or lost without a payment row; byWaiter cash + this = cash sales. */
+    cashOther?: number;
+    byCategory?: { name: string; quantity: number; amount: number }[];
+    byProduct?: { name: string; quantity: number; amount: number }[];
     header?: { companyName: string; ruc?: string | null; branchName: string; branchAddress?: string; branchPhone?: string };
     amounts: Record<string, number | null | undefined>;
     movements: { in: unknown[]; out: unknown[] };

@@ -42,9 +42,9 @@ describe('cashReportTicket', () => {
     });
 
     it('lleva el billetaje con conteos y subtotales', () => {
-        expect(all).toMatch(/Billete C\$ 100\s+12\s+C\$ 1,200\.00/);
-        expect(all).toMatch(/Billete C\$ 20\s+5\s+C\$ 100\.00/);
-        expect(all).toMatch(/Moneda C\$ 0\.50\s+4\s+C\$ 2\.00/);
+        expect(all).toMatch(/12 x C\$ 100\s+C\$ 1,200\.00/);
+        expect(all).toMatch(/5 x C\$ 20\s+C\$ 100\.00/);
+        expect(all).toMatch(/4 x C\$ 0\.50\s+C\$ 2\.00/);
         expect(all).toContain('TOTAL EFECTIVO');
     });
 
@@ -91,11 +91,76 @@ describe('cashReportTicket', () => {
         expect(all).toContain('VENTAS POR MEDIO DE PAGO');
         expect(all).toMatch(/Tarjeta\s+C\$ 300\.00/);
         expect(all).toMatch(/Total vendido\s+C\$ 1,584\.50/);
-        expect(all).toMatch(/Ordenes cobradas\s+42/);
+        expect(all).toMatch(/.rdenes cobradas\s+42/);
         expect(all).toMatch(/Descuentos aplicados\s+C\$ 15\.00/);
         expect(all).not.toContain('Propinas');
-        expect(all).toMatch(/Billete US\$ 20\s+2\s+US\$ 40\.00/);
-        expect(all).not.toContain('Billete US$ 5');
+        expect(all).toMatch(/2 x US\$ 20\s+US\$ 40\.00/);
         expect(lines.every((l) => l.length <= 48)).toBe(true);
+    });
+});
+
+describe('cashReportTicket: resumen de ventas y billetaje completo', () => {
+    const LONG = 'Pizza Especial De La Casa Con Extra Queso Y Muchos Ingredientes Importados';
+    const withSales = {
+        ...input,
+        salesByMethod: { cash: 1234.5, card: 300, transfer: 50, paymentCount: 42 },
+        totals: { ordersPaid: 40, invoices: 12, averageTicket: 39.61, voids: { count: 3, amount: 450 } },
+        byWaiter: [
+            { userId: 1, name: 'Maria Fernanda Del Socorro Gutierrez Altamirano', cash: 900000.5, card: 300, transfer: 50, total: 900350.5 },
+            { userId: 2, name: 'Juan', cash: 300, card: 0, transfer: 0, total: 300 },
+        ],
+        cashOther: 34,
+        byCategory: [{ name: 'Pizzas', quantity: 30, amount: 123456.78 }],
+        byProduct: [{ name: LONG, quantity: 999, amount: 123456.78 }, { name: 'Gaseosa', quantity: 5, amount: 100 }],
+    } as unknown as CashShiftReportInput;
+    const labels = ['\nTOTALES', 'POR MESERO', 'POR CATEGOR', 'POR PRODUCTO', 'Montos antes de descuento e IVA', 'BILLETAJE'];
+
+    it('imprime las secciones en orden despues de ventas y antes del billetaje', () => {
+        const { all } = text(cashReportTicket(withSales, cfg));
+        const pos = ['VENTAS POR MEDIO DE PAGO', ...labels].map((l) => all.indexOf(l));
+        pos.forEach((p) => expect(p).toBeGreaterThan(-1));
+        for (let i = 1; i < pos.length; i++) expect(pos[i]).toBeGreaterThan(pos[i - 1]);
+        expect(all).toMatch(/.rdenes cobradas\s+40/);
+        expect(all).toMatch(/Facturas\s+12/);
+        expect(all).toMatch(/Ticket promedio\s+C\$ 39\.61/);
+        expect(all).toMatch(/Anulaciones\s+3 \(C\$ 450\.00\)/);
+        expect(all).toMatch(/Otros movimientos de efectivo\s+C\$ 34\.00/);
+        expect(all).toContain('Gaseosa');
+    });
+
+    it('no imprime Otros movimientos si cashOther es 0 ni Cobros', () => {
+        const { all } = text(cashReportTicket({ ...withSales, cashOther: 0 } as unknown as CashShiftReportInput, cfg));
+        expect(all).not.toContain('Otros movimientos');
+        expect(all).not.toMatch(/Cobros/);
+    });
+
+    it('con desglose imprime las 18 denominaciones, incluso en cero', () => {
+        const { lines } = text(cashReportTicket(withSales, cfg));
+        const rows = lines.filter((l) => /^\d+ x /.test(l));
+        expect(rows.length).toBe(18);
+        expect(rows.some((l) => /^0 x .*0\.00$/.test(l))).toBe(true);
+        expect(lines.some((l) => /12 x C\$ 100\s+C\$ 1,200\.00/.test(l))).toBe(true);
+    });
+
+    it('sin desglose no hay filas de denominacion', () => {
+        const none = { ...withSales, counts: { bills: [], coins: [], usdBills: [] } } as unknown as CashShiftReportInput;
+        const { lines } = text(cashReportTicket(none, cfg));
+        expect(lines.filter((l) => /^\d+ x /.test(l)).length).toBe(0);
+        expect(lines.join('\n')).toContain('TOTAL EFECTIVO');
+    });
+
+    it('todo cabe a 32, 42 y 48 columnas', () => {
+        for (const width of [32, 42, 48]) {
+            const c = { ...cfg, columns: width } as EscPosConfig;
+            const { lines } = text(cashReportTicket(withSales, c));
+            expect(Math.max(...lines.map((l) => l.length))).toBeLessThanOrEqual(width);
+            expect(lines.join('\n')).toContain('Gaseosa');
+        }
+    });
+
+    it('con un reporte sin los campos nuevos no salen las secciones', () => {
+        const { all } = text(cashReportTicket(input, cfg));
+        expect(all).not.toMatch(/^TOTALES$/m);
+        for (const l of ['POR MESERO', 'POR PRODUCTO', 'Montos antes']) expect(all).not.toContain(l);
     });
 });
