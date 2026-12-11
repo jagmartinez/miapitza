@@ -248,7 +248,13 @@ export class CashShiftController {
         try {
             const userId = req.user!.userId;
             const companyId = req.user!.companyId;
-            const status = await CashShiftService.getActiveShiftStatus(userId, companyId);
+            // Optional ?branchId= (the order's branch) to report the central shift. A branch outside the
+            // user's scope is ignored (centralShift null), never an error: old clients don't send it.
+            const requested = Number(req.query.branchId);
+            const inScope = Number.isInteger(requested) && requested > 0
+                && (isCompanyWide(req.user!) || req.user!.branchId === requested);
+            const branchId = inScope ? requested : undefined;
+            const status = await CashShiftService.getActiveShiftStatus(userId, companyId, branchId);
             res.json({
                 success: true,
                 data: status

@@ -490,6 +490,7 @@ export class CashArqueoService {
         const owner = await prisma.cashShift.findFirst({
             where: { id: shiftId, companyId },
             select: {
+                id: true,
                 userId: true,
                 startDate: true,
                 endDate: true,

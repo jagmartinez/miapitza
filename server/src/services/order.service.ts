@@ -26,6 +26,7 @@ import {
     maxDiscountForLimit
 } from './discount-authorization.service';
 import { isValidTimeZone, zonedDateKey } from '../utils/timezone';
+import { CashShiftService } from './cash-shift.service';
 import { reconcileTableGroupForTable } from './table-group.service';
 import { tableOpenAccountWhere, tableOperationalOrderWhere } from './table-occupancy-policy';
 import { selectLatestKitchenBatch } from './kitchen-batch';
@@ -3168,14 +3169,9 @@ export class OrderService {
                             throw new Error(`El pago activo #${payment.id} ya tiene un contramovimiento de caja; requiere remediación manual`);
                         }
 
-                        const refundShift = await tx.cashShift.findFirst({
-                            where: {
-                                userId: reversalUserId,
-                                companyId,
-                                endDate: null,
-                                cashRegister: { branchId: order.branchId }
-                            },
-                            select: { id: true, startDate: true }
+                        // Same attribution as the charge: own open shift, else the branch central shift.
+                        const refundShift = await CashShiftService.resolveShiftFor(tx, {
+                            userId: reversalUserId, companyId, branchId: order.branchId, at: new Date()
                         });
                         if (!refundShift) {
                             throw new Error('Debe existir un turno de caja abierto en la sucursal para registrar el reembolso en efectivo');
@@ -3188,14 +3184,18 @@ export class OrderService {
                         const timezone = configuredTz && isValidTimeZone(configuredTz)
                             ? configuredTz
                             : DEFAULT_COMPANY_SETTINGS.timezone;
-                        if (zonedDateKey(new Date(refundShift.startDate), timezone) !== zonedDateKey(new Date(), timezone)) {
-                            throw new Error('Tiene un turno de caja de un día anterior; ciérrelo y abra uno nuevo antes de registrar el reembolso en efectivo');
-                        }
+                        const assertRefundShiftDay = (startDate: Date) => {
+                            if (zonedDateKey(new Date(startDate), timezone) === zonedDateKey(new Date(), timezone)) return;
+                            throw new Error(refundShift.userId === reversalUserId
+                                ? 'Tiene un turno de caja de un día anterior; ciérrelo y abra uno nuevo antes de registrar el reembolso en efectivo'
+                                : `La caja abierta de ${refundShift.userName} es de otro día: pídele que la cierre y abra una nueva.`);
+                        };
+                        assertRefundShiftDay(refundShift.startDate);
                         await tx.$queryRaw`SELECT id FROM \`CashShift\` WHERE id = ${refundShift.id} AND companyId = ${companyId} FOR UPDATE`;
                         const lockedRefundShift = await tx.cashShift.findFirst({
                             where: {
                                 id: refundShift.id,
-                                userId: reversalUserId,
+                                userId: refundShift.userId,
                                 companyId,
                                 endDate: null,
                                 cashRegister: { branchId: order.branchId }
@@ -3203,9 +3203,7 @@ export class OrderService {
                             select: { id: true, startDate: true }
                         });
                         if (!lockedRefundShift) throw new Error('El turno de caja para el reembolso ya fue cerrado');
-                        if (zonedDateKey(new Date(lockedRefundShift.startDate), timezone) !== zonedDateKey(new Date(), timezone)) {
-                            throw new Error('Tiene un turno de caja de un día anterior; ciérrelo y abra uno nuevo antes de registrar el reembolso en efectivo');
-                        }
+                        assertRefundShiftDay(lockedRefundShift.startDate);
                         await tx.cashMovement.create({
                             data: {
                                 shiftId: lockedRefundShift.id, type: 'OUT', amount: payment.amount,

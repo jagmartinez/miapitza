@@ -55,20 +55,26 @@ describe('CashShiftService.getShiftSummary fiscal cash counterflows', () => {
             user: { id: 3, name: 'Ana' },
             movements: [{ type: 'IN', amount: 100, reference: 'PAY-10' }, { type: 'OUT', amount: 20, reference: 'REV-PAY-11' }]
         } as never);
+        const at = new Date('2026-11-20T15:00:00Z');
         const findMany = jest.spyOn(prisma.payment, 'findMany').mockResolvedValue([
-            { orderId: 1, methodType: 'CASH', amount: 120 },
-            { orderId: 2, methodType: 'CARD', amount: 30.25 },
-            { orderId: 2, methodType: 'CARD', amount: 30.25 }, // split bill: second leg of order 2
-            { orderId: 3, methodType: 'BANK_TRANSFER', amount: 20 },
-            { orderId: 4, methodType: 'OTHER', amount: 5 }
+            { orderId: 1, methodType: 'CASH', amount: 120, createdAt: at, registeredById: 3 },
+            { orderId: 2, methodType: 'CARD', amount: 30.25, createdAt: at, registeredById: 3 },
+            { orderId: 2, methodType: 'CARD', amount: 30.25, createdAt: at, registeredById: 3 }, // split bill: second leg of order 2
+            { orderId: 3, methodType: 'BANK_TRANSFER', amount: 20, createdAt: at, registeredById: 3 },
+            { orderId: 4, methodType: 'OTHER', amount: 5, createdAt: at, registeredById: 3 }
+        ] as never);
+        // the branch's only shift: every payment is attributed to it
+        jest.spyOn(prisma.cashShift, 'findMany').mockResolvedValue([
+            { id: 8, userId: 3, startDate: new Date('2026-11-20T14:00:00Z'), endDate: null }
         ] as never);
 
         const result = await CashShiftService.getShiftSummary(8, 2);
 
         expect(result.summary.salesByMethod).toEqual({ cash: 80, card: 60.5, transfer: 25, paymentCount: 4 });
         const where = (findMany.mock.calls[0][0] as { where: Record<string, unknown> }).where;
+        // attributed by rule, not filtered by the cashier
+        expect(where).not.toHaveProperty('registeredById');
         expect(where).toMatchObject({
-            registeredById: 3,
             status: 'ACTIVE',
             createdAt: { gte: new Date('2026-11-20T14:00:00Z'), lte: expect.any(Date) },
             order: { companyId: 2, branchId: 5 }

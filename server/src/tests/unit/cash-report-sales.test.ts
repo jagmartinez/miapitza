@@ -16,8 +16,14 @@ describe('CashArqueoService.generateShiftReport carries note, sales by method, d
         { orderId: 3, createdAt: inWindow, registeredById: 3 }
     ];
     // payment.findMany serves two queries: the shift's own payments, and the last-active-payment lookup (filters by orderId)
-    const serve = (own: unknown[], last: unknown[]) =>
-        jest.spyOn(prisma.payment, 'findMany').mockImplementation((async (args: any) => (args?.where?.orderId ? last : own)) as never);
+    // own rows default to Ana (user 3) at 20:00 unless they say otherwise
+    const serve = (own: object[], last: unknown[]) =>
+        jest.spyOn(prisma.payment, 'findMany').mockImplementation((async (args: any) => (args?.where?.orderId
+            ? last
+            : own.map((p) => ({ createdAt: inWindow, registeredById: 3, ...p })))) as never);
+    // branch shifts the attribution rule chooses from
+    const branchShifts = (rows: unknown[]) => jest.spyOn(prisma.cashShift, 'findMany').mockResolvedValue(rows as never);
+    const anaShift = (endDate: Date | null) => ({ id: 9, userId: 3, startDate: new Date('2026-11-20T14:00:00Z'), endDate });
 
     function arrange(status: 'CERRADO' | 'ABIERTO') {
         const endDate = status === 'CERRADO' ? new Date('2026-11-20T22:00:00Z') : null;
@@ -29,7 +35,9 @@ describe('CashArqueoService.generateShiftReport carries note, sales by method, d
             reconciliation: { isBalanced: false, surplus: 5, deficit: 0 }
         } as never);
         jest.spyOn(SettingService, 'getCurrencySymbol').mockResolvedValue('C$' as never);
+        branchShifts([anaShift(endDate)]);
         jest.spyOn(prisma.cashShift, 'findFirst').mockResolvedValue({
+            id: 9,
             userId: 3,
             startDate: new Date('2026-11-20T14:00:00Z'),
             endDate,
@@ -53,8 +61,9 @@ describe('CashArqueoService.generateShiftReport carries note, sales by method, d
         expect(report.discounts).toBe(12.25);
         expect(report.tips).toBe(8.5);
         const where = (findMany.mock.calls[0][0] as { where: Record<string, unknown> }).where;
+        // attributed by rule, not filtered by the cashier
+        expect(where).not.toHaveProperty('registeredById');
         expect(where).toMatchObject({
-            registeredById: 3,
             status: 'ACTIVE',
             createdAt: { gte: new Date('2026-11-20T14:00:00Z'), lt: new Date('2026-11-20T22:00:00Z') },
             order: { companyId: 2, branchId: 5 }
@@ -84,10 +93,12 @@ describe('CashArqueoService.generateShiftReport carries note, sales by method, d
 
         // the next shift (window starts at 22:00) holds the last payment of order 4
         jest.spyOn(prisma.cashShift, 'findFirst').mockResolvedValue({
-            userId: 3, startDate: new Date('2026-11-20T22:00:00Z'), endDate: null,
+            id: 10, userId: 3, startDate: new Date('2026-11-20T22:00:00Z'), endDate: null,
             cashRegister: { branchId: 5, branch: { name: 'Centro', address: null, phone: null, company: { name: 'Mia Pitza', ruc: 'J1' } } }
         } as never);
-        serve([own[1]], [last[1]]);
+        branchShifts([anaShift(new Date('2026-11-20T22:00:00Z')), { id: 10, userId: 3, startDate: new Date('2026-11-20T22:00:00Z'), endDate: null }]);
+        // the second leg of order 4, charged in the next shift
+        serve([{ ...own[1], createdAt: new Date('2026-11-20T22:30:00Z') }], [last[1]]);
         const next = await CashArqueoService.generateShiftReport(10, 2);
         expect(next.discounts).toBe(20);
         expect(next.tips).toBe(7);
@@ -96,18 +107,22 @@ describe('CashArqueoService.generateShiftReport carries note, sales by method, d
     it('two overlapping shifts on two registers count a split bill once: only the cashier of the last payment gets it', async () => {
         // Ana (user 3, Caja 1) 14:00-22:00 and Luis (user 4, Caja 2) 15:00-23:00 in the same branch; order 500 is split:
         // Ana charges leg 1 at 20:00, Luis charges leg 2 at 20:30 (inside both windows). Discount 50, tip 30.
-        const leg1 = { orderId: 500, methodType: 'CARD', amount: 100, order: { discount: 50, tipAmount: 30 } };
-        const leg2 = { orderId: 500, methodType: 'CASH', amount: 100, order: { discount: 50, tipAmount: 30 } };
+        const leg1 = { orderId: 500, methodType: 'CARD', amount: 100, createdAt: new Date('2026-11-20T20:00:00Z'), registeredById: 3, order: { discount: 50, tipAmount: 30 } };
+        const leg2 = { orderId: 500, methodType: 'CASH', amount: 100, createdAt: new Date('2026-11-20T20:30:00Z'), registeredById: 4, order: { discount: 50, tipAmount: 30 } };
         const last = [{ orderId: 500, createdAt: new Date('2026-11-20T20:30:00Z'), registeredById: 4 }];
-        const shiftOf = (userId: number, start: string, end: string) => ({
-            userId, startDate: new Date(start), endDate: new Date(end),
+        const shiftOf = (id: number, userId: number, start: string, end: string) => ({
+            id, userId, startDate: new Date(start), endDate: new Date(end),
             cashRegister: { branchId: 5, branch: { name: 'Centro', address: null, phone: null, company: { name: 'Mia Pitza', ruc: 'J1' } } }
         });
         arrange('CERRADO');
-        jest.spyOn(prisma.cashShift, 'findFirst').mockResolvedValue(shiftOf(3, '2026-11-20T14:00:00Z', '2026-11-20T22:00:00Z') as never);
+        branchShifts([
+            { id: 9, userId: 3, startDate: new Date('2026-11-20T14:00:00Z'), endDate: new Date('2026-11-20T22:00:00Z') },
+            { id: 10, userId: 4, startDate: new Date('2026-11-20T15:00:00Z'), endDate: new Date('2026-11-20T23:00:00Z') }
+        ]);
+        jest.spyOn(prisma.cashShift, 'findFirst').mockResolvedValue(shiftOf(9, 3, '2026-11-20T14:00:00Z', '2026-11-20T22:00:00Z') as never);
         serve([leg1], last);
         const ana = await CashArqueoService.generateShiftReport(9, 2);
-        jest.spyOn(prisma.cashShift, 'findFirst').mockResolvedValue(shiftOf(4, '2026-11-20T15:00:00Z', '2026-11-20T23:00:00Z') as never);
+        jest.spyOn(prisma.cashShift, 'findFirst').mockResolvedValue(shiftOf(10, 4, '2026-11-20T15:00:00Z', '2026-11-20T23:00:00Z') as never);
         serve([leg2], last);
         const luis = await CashArqueoService.generateShiftReport(10, 2);
         expect(ana.discounts + luis.discounts).toBe(50);

@@ -38,7 +38,129 @@ export interface CashShiftListFilters {
     q?: string;
 }
 
+/** A shift as the attribution rule sees it. */
+export interface AttributionShift {
+    id: number;
+    userId: number;
+    startDate: Date;
+    endDate: Date | null;
+}
+
+/** start <= t < end, or start <= t while the shift is open. */
+function shiftCovers(shift: AttributionShift, at: Date): boolean {
+    return shift.startDate <= at && (shift.endDate === null || at < shift.endDate);
+}
+
+/**
+ * Attribution rule: the own shift of `userId` covering `at`; otherwise the covering shift with the oldest start
+ * (lowest id on ties). `shifts` must all belong to the payment's company and branch.
+ */
+export function pickAttributedShift<T extends AttributionShift>(shifts: T[], userId: number | null, at: Date): T | null {
+    const covering = shifts
+        .filter((s) => shiftCovers(s, at))
+        .sort((a, b) => a.startDate.getTime() - b.startDate.getTime() || a.id - b.id);
+    return (userId !== null ? covering.find((s) => s.userId === userId) : undefined) ?? covering[0] ?? null;
+}
+
 export class CashShiftService {
+    /**
+     * The shift a payment of `userId` at `at` in `branchId` belongs to (same rule as pickAttributedShift), read from
+     * the database. `db` may be a transaction client.
+     */
+    static async resolveShiftFor(
+        db: { cashShift: Pick<Prisma.TransactionClient['cashShift'], 'findFirst'> },
+        params: { userId: number; companyId: number; branchId: number; at: Date }
+    ): Promise<{ id: number; userId: number; startDate: Date; endDate: Date | null; userName: string } | null> {
+        const { userId, companyId, branchId, at } = params;
+        const covers: Prisma.CashShiftWhereInput = {
+            companyId,
+            cashRegister: { branchId },
+            startDate: { lte: at },
+            OR: [{ endDate: null }, { endDate: { gt: at } }]
+        };
+        const query = (where: Prisma.CashShiftWhereInput) => db.cashShift.findFirst({
+            where,
+            orderBy: [{ startDate: 'asc' }, { id: 'asc' }],
+            select: { id: true, userId: true, startDate: true, endDate: true, user: { select: { name: true } } }
+        });
+        const own = await query({ ...covers, userId });
+        const shift = own ?? await query(covers);
+        if (!shift) return null;
+        return {
+            id: shift.id,
+            // A hit on the own lookup is the caller's shift by construction.
+            userId: own ? userId : shift.userId,
+            startDate: shift.startDate,
+            endDate: shift.endDate ?? null,
+            userName: shift.user?.name ?? ''
+        };
+    }
+
+    /**
+     * ACTIVE payments of the shift's branch inside its window [start, end) (an open shift runs to now) that the
+     * attribution rule assigns to this shift.
+     */
+    static async attributedPayments(
+        shift: { id: number; startDate: Date; endDate: Date | null; cashRegister: { branchId: number } },
+        companyId: number
+    ) {
+        return (await CashShiftService.attribute(shift, companyId)).payments;
+    }
+
+    /** attributedPayments plus the branch shifts used to decide it (empty when there are no payments). */
+    private static async attribute(
+        shift: { id: number; startDate: Date; endDate: Date | null; cashRegister: { branchId: number } },
+        companyId: number
+    ) {
+        const windowEnd = shift.endDate ?? new Date();
+        const payments = await prisma.payment.findMany({
+            where: {
+                status: 'ACTIVE',
+                createdAt: { gte: shift.startDate, ...(shift.endDate ? { lt: shift.endDate } : { lte: windowEnd }) },
+                order: { companyId, branchId: shift.cashRegister.branchId }
+            },
+            select: {
+                id: true,
+                orderId: true,
+                methodType: true,
+                amount: true,
+                createdAt: true,
+                registeredById: true,
+                registeredBy: { select: { name: true } },
+                order: { select: { discount: true, tipAmount: true } }
+            }
+        });
+        if (payments.length === 0) return { payments, shifts: [] as AttributionShift[] };
+        const shifts = await CashShiftService.branchShiftsOverlapping(shift, companyId, windowEnd);
+        return {
+            payments: payments.filter((p) => pickAttributedShift(shifts, p.registeredById, p.createdAt)?.id === shift.id),
+            shifts
+        };
+    }
+
+    /** Shifts of the branch whose window overlaps [start, windowEnd]; always includes `shift` itself. */
+    private static async branchShiftsOverlapping(
+        shift: { id: number; startDate: Date; endDate: Date | null; cashRegister: { branchId: number } },
+        companyId: number,
+        windowEnd: Date
+    ): Promise<AttributionShift[]> {
+        const rows = await prisma.cashShift.findMany({
+            where: {
+                companyId,
+                cashRegister: { branchId: shift.cashRegister.branchId },
+                startDate: { lte: windowEnd },
+                OR: [{ endDate: null }, { endDate: { gt: shift.startDate } }]
+            },
+            select: { id: true, userId: true, startDate: true, endDate: true }
+        });
+        const shifts: AttributionShift[] = rows.map((r) => ({ ...r, endDate: r.endDate ?? null }));
+        if (!shifts.some((s) => s.id === shift.id)) {
+            const userId = (shift as { userId?: number }).userId ?? -1;
+            shifts.push({ id: shift.id, userId, startDate: shift.startDate, endDate: shift.endDate });
+        }
+        return shifts;
+    }
+
     static buildListWhere(companyId: number, filters?: CashShiftListFilters, opts: { ignoreStatus?: boolean } = {}) {
         const where: Prisma.CashShiftWhereInput = { companyId };
 
@@ -480,25 +602,18 @@ export class CashShiftService {
 
     /**
      * Sales of a shift by payment method, plus the discounts and tips of the orders paid in it. Payments carry no shift id,
-     * so they are matched by the shift's cashier and window [start, end) (an open shift runs to now), scoped to the shift's
-     * branch and company. Cash uses the same net figure as the drawer; OTHER methods count with transfers. Not blind data:
-     * every role gets it. Each order counts once for discounts and tips, even when its bill was split in several payments.
+     * so each one is attributed by attributedPayments (own shift of who registered it, else the oldest covering shift of
+     * the branch): every payment lands in exactly one shift. Cash uses the same net figure as the drawer; OTHER methods
+     * count with transfers. Not blind data: every role gets it. Each order counts once for discounts and tips, even when
+     * its bill was split in several payments.
      */
     static async salesBreakdown(
-        shift: { userId: number; startDate: Date; endDate: Date | null; cashRegister: { branchId: number } },
+        shift: { id: number; userId: number; startDate: Date; endDate: Date | null; cashRegister: { branchId: number } },
         companyId: number,
         cashSales: number,
         opts: { orderTotals?: boolean } = {}
     ) {
-        const payments = await prisma.payment.findMany({
-            where: {
-                registeredById: shift.userId,
-                status: 'ACTIVE',
-                createdAt: { gte: shift.startDate, ...(shift.endDate ? { lt: shift.endDate } : { lte: new Date() }) },
-                order: { companyId, branchId: shift.cashRegister.branchId }
-            },
-            select: { orderId: true, methodType: true, amount: true, order: { select: { discount: true, tipAmount: true } } }
-        });
+        const { payments, shifts } = await CashShiftService.attribute(shift, companyId);
         const sumOf = (...types: string[]) =>
             payments.filter((p) => types.includes(p.methodType)).reduce((n, p) => n + Math.round(Number(p.amount) * 100), 0) / 100;
         const orders = new Map<number, { discount: number; tip: number }>();
@@ -510,9 +625,9 @@ export class CashShiftService {
                 });
             }
         }
-        // An order's discount and tip are counted once, in the shift of the cashier who registered the order's LAST active
-        // payment, and only when that payment falls inside this shift's window. The cashier check keeps two overlapping
-        // shifts (two registers open at once) from both counting a bill split between them. Only the report asks for these.
+        // An order's discount and tip are counted once, in the shift its LAST active payment is attributed to (same rule as
+        // the money). That keeps two overlapping shifts (two registers open at once) from both counting a bill split
+        // between them. Only the report asks for these.
         let counted = [...orders.values()];
         if (opts.orderTotals && orders.size > 0) {
             const all = await prisma.payment.findMany({
@@ -525,7 +640,8 @@ export class CashShiftService {
             counted = [...lastByOrder.entries()]
                 .filter(([, last]) => {
                     const at = last.createdAt;
-                    return last.registeredById === shift.userId && at >= shift.startDate && (shift.endDate ? at < shift.endDate : true);
+                    const inWindow = at >= shift.startDate && (shift.endDate ? at < shift.endDate : true);
+                    return inWindow && pickAttributedShift(shifts, last.registeredById, at)?.id === shift.id;
                 })
                 .map(([orderId]) => orders.get(orderId))
                 .filter((o): o is { discount: number; tip: number } => !!o);
@@ -592,7 +708,8 @@ export class CashShiftService {
     }
 
     // Get active shift status for a user - validates if they can perform sales
-    static async getActiveShiftStatus(userId: number, companyId: number) {
+    // Without an own shift and with `branchId`, also reports the branch central shift (where a cash payment would go).
+    static async getActiveShiftStatus(userId: number, companyId: number, branchId?: number) {
         // Find any open shift for this user
         const activeShift = await prisma.cashShift.findFirst({
             where: {
@@ -623,11 +740,25 @@ export class CashShiftService {
         });
 
         if (!activeShift) {
+            let centralShift: { id: number; userName: string; branchId: number; requiresClose: boolean } | null = null;
+            if (branchId) {
+                const central = await CashShiftService.resolveShiftFor(prisma, { userId, companyId, branchId, at: new Date() });
+                if (central) {
+                    const tz = await SettingService.getTimezone(companyId);
+                    centralShift = {
+                        id: central.id,
+                        userName: central.userName,
+                        branchId,
+                        requiresClose: zonedDateKey(new Date(central.startDate), tz) !== zonedDateKey(new Date(), tz)
+                    };
+                }
+            }
             return {
                 hasActiveShift: false,
                 shift: null,
                 requiresClose: false,
-                message: 'No tiene un turno de caja abierto. Debe abrir un turno para efectuar ventas.'
+                message: 'No tiene un turno de caja abierto. Debe abrir un turno para efectuar ventas.',
+                centralShift
             };
         }
 

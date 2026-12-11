@@ -3,6 +3,7 @@ import type { PaymentMethodType, Prisma } from '@prisma/client';
 import { DEFAULT_COMPANY_SETTINGS } from './setting.service';
 import { isValidTimeZone, zonedDateKey } from '../utils/timezone';
 import { OrderService } from './order.service';
+import { CashShiftService } from './cash-shift.service';
 import { SETTLEMENT_TRANSACTION_OPTIONS, transactionWithP2034Retry } from '../utils/transaction-retry';
 import { claimPromotionUsageAtSettlement, getActivePromotionReservation } from './promotion.service';
 import { SettingService, validateConfiguredFiscalTaxId } from './setting.service';
@@ -107,6 +108,33 @@ export class PaymentService {
             throw new Error(
                 'Tiene un turno de caja de un día anterior; ciérrelo y abra uno nuevo antes de registrar efectivo'
             );
+        }
+    }
+
+    /** Open shift a cash IN/OUT of `userId` in `branchId` goes to now: own shift, else the branch central shift. */
+    private static async resolveOpenCashShift(
+        tx: Prisma.TransactionClient,
+        companyId: number,
+        userId: number,
+        branchId: number
+    ) {
+        return CashShiftService.resolveShiftFor(tx, { userId, companyId, branchId, at: new Date() });
+    }
+
+    /** Same-day check on the resolved shift; a central (someone else's) shift names its cashier. */
+    private static async assertCashShiftDay(
+        tx: Prisma.TransactionClient,
+        companyId: number,
+        shift: { userId: number; startDate: Date; userName: string },
+        userId: number
+    ): Promise<void> {
+        if (shift.userId === userId) {
+            await this.assertCurrentDayCashShift(tx, companyId, shift.startDate);
+            return;
+        }
+        const timezone = await this.resolveCompanyTimezone(tx, companyId);
+        if (zonedDateKey(new Date(shift.startDate), timezone) !== zonedDateKey(new Date(), timezone)) {
+            throw new Error(`La caja abierta de ${shift.userName} es de otro día: pídele que la cierre y abra una nueva.`);
         }
     }
 
@@ -378,22 +406,15 @@ export class PaymentService {
                 }
             });
 
-            // If payment is CASH, record movement in active shift
+            // If payment is CASH, record movement in the shift it is attributed to:
+            // the user's own open shift, else the branch central shift.
             if (isCash) {
-                const activeShift = await tx.cashShift.findFirst({
-                    where: {
-                        userId,
-                        companyId,
-                        endDate: null,
-                        cashRegister: { branchId: order.branchId }
-                    },
-                    select: { id: true, cashRegisterId: true, startDate: true }
-                });
+                const activeShift = await this.resolveOpenCashShift(tx, companyId, userId, order.branchId);
 
                 if (!activeShift) {
-                    throw new Error('No active cash shift found for this user. Please open a shift first.');
+                    throw new Error('No hay caja abierta en esta sucursal: pide al cajero que abra turno.');
                 }
-                await this.assertCurrentDayCashShift(tx, companyId, activeShift.startDate);
+                await this.assertCashShiftDay(tx, companyId, activeShift, userId);
 
                 // Serialize with shift close. Otherwise this payment can observe
                 // an open shift and post cash after a concurrent close commits.
@@ -401,7 +422,7 @@ export class PaymentService {
                 const lockedShift = await tx.cashShift.findFirst({
                     where: {
                         id: activeShift.id,
-                        userId,
+                        userId: activeShift.userId,
                         companyId,
                         endDate: null,
                         cashRegister: { branchId: order.branchId }
@@ -411,7 +432,7 @@ export class PaymentService {
                 if (!lockedShift) {
                     throw new Error('El turno de caja fue cerrado durante el cobro; vuelva a intentarlo');
                 }
-                await this.assertCurrentDayCashShift(tx, companyId, lockedShift.startDate);
+                await this.assertCashShiftDay(tx, companyId, { ...activeShift, startDate: lockedShift.startDate }, userId);
 
                 await tx.cashMovement.create({
                     data: {
@@ -525,24 +546,17 @@ export class PaymentService {
             // historical arqueo after it was signed off.
             if (payment.methodType === 'CASH') {
                 await this.assertActiveCashLedger(tx, payment, companyId, payment.order.branchId);
-                const refundShift = await tx.cashShift.findFirst({
-                    where: {
-                        userId,
-                        companyId,
-                        endDate: null,
-                        cashRegister: { branchId: payment.order.branchId }
-                    },
-                    select: { id: true, startDate: true }
-                });
+                // Same attribution as the charge: own open shift, else the branch central shift.
+                const refundShift = await this.resolveOpenCashShift(tx, companyId, userId, payment.order.branchId);
                 if (!refundShift) {
                     throw new Error('Debe abrir un turno de caja en la sucursal de la orden para registrar el reembolso en efectivo');
                 }
-                await this.assertCurrentDayCashShift(tx, companyId, refundShift.startDate);
+                await this.assertCashShiftDay(tx, companyId, refundShift, userId);
                 await tx.$queryRaw`SELECT id FROM \`CashShift\` WHERE id = ${refundShift.id} AND companyId = ${companyId} FOR UPDATE`;
                 const lockedRefundShift = await tx.cashShift.findFirst({
                     where: {
                         id: refundShift.id,
-                        userId,
+                        userId: refundShift.userId,
                         companyId,
                         endDate: null,
                         cashRegister: { branchId: payment.order.branchId }
@@ -550,7 +564,7 @@ export class PaymentService {
                     select: { id: true, startDate: true }
                 });
                 if (!lockedRefundShift) throw new Error('El turno de caja para el reembolso ya fue cerrado');
-                await this.assertCurrentDayCashShift(tx, companyId, lockedRefundShift.startDate);
+                await this.assertCashShiftDay(tx, companyId, { ...refundShift, startDate: lockedRefundShift.startDate }, userId);
                 await tx.cashMovement.create({
                     data: {
                         shiftId: lockedRefundShift.id,
