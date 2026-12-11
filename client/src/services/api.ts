@@ -981,8 +981,8 @@ export const cashShiftsAPI = {
     getSummary: (id: number) =>
         api.get(`/cash-shifts/${id}/summary`),
 
-    getActiveStatus: () =>
-        api.get('/cash-shifts/active-status'),
+    getActiveStatus: (branchId?: number | null) =>
+        api.get('/cash-shifts/active-status', branchId ? { params: { branchId } } : undefined),
 
     open: (data: Record<string, unknown>) =>
         api.post('/cash-shifts/open', data),

@@ -60,7 +60,7 @@ describe('payment without a cash shift', () => {
         setup('MESERO');
         await screen.findByText('Cobrar · Mesa 2');
         fireEvent.click(screen.getByRole('button', { name: 'Efectivo' }));
-        expect(await screen.findByText('Abre tu turno de caja')).toBeInTheDocument();
+        expect(await screen.findByText('No hay caja abierta en esta sucursal: pide al cajero que abra turno.')).toBeInTheDocument();
         expect(screen.queryByRole('button', { name: 'Abrir turno' })).toBeNull();
     });
 });

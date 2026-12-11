@@ -38,6 +38,7 @@ interface ActiveShiftStatus {
     hasActiveShift: boolean;
     requiresClose: boolean;
     shift?: { cashRegister?: { branch?: { id: number } } } | null;
+    centralShift?: { id: number; userName: string; branchId: number; requiresClose: boolean } | null;
 }
 
 const ORDER_STATUS_TABS = ['all', 'OPEN', 'SENT_TO_KITCHEN', 'READY', 'DELIVERED', 'PAID', 'CANCELLED'] as const;
@@ -182,9 +183,9 @@ export default function Orders() {
         setPage(1);
     }, [statusFilter, dateRange, customStartDate, customEndDate, debouncedSearch]);
 
-    const loadShiftStatus = useCallback(async () => {
+    const loadShiftStatus = useCallback(async (branchId?: number | null) => {
         try {
-            const res = await cashShiftsAPI.getActiveStatus();
+            const res = await cashShiftsAPI.getActiveStatus(branchId);
             setActiveShiftStatus(res.data.data as ActiveShiftStatus);
         } catch {
             setActiveShiftStatus({ hasActiveShift: false, requiresClose: false, shift: null });
@@ -275,6 +276,8 @@ export default function Orders() {
             }
 
             await loadOrders();
+            // Central shift is resolved per the order's branch.
+            await loadShiftStatus(payableOrder.branchId);
             setPaymentOrder(payableOrder);
             setShowPaymentModal(true);
             success('Prefactura confirmada. La orden está lista para cobrar.');

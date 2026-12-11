@@ -20,4 +20,14 @@ describe('payment access contract', () => {
         expect(hasUsableCashShift({ ...status, requiresClose: true }, 4)).toBe(false);
         expect(hasUsableCashShift({ ...status, hasActiveShift: false }, 4)).toBe(false);
     });
+
+    it('accepts the branch central shift when the user has no own shift', () => {
+        const central = { id: 7, userName: 'Ana', branchId: 4, requiresClose: false };
+        const own = { hasActiveShift: false, requiresClose: false, shift: null };
+        expect(hasUsableCashShift({ ...own, centralShift: central }, 4)).toBe(true);
+        expect(hasUsableCashShift({ ...own, centralShift: central }, 5)).toBe(false);
+        expect(hasUsableCashShift({ ...own, centralShift: { ...central, requiresClose: true } }, 4)).toBe(false);
+        expect(hasUsableCashShift({ ...own, centralShift: null }, 4)).toBe(false);
+        expect(hasUsableCashShift(own, 4)).toBe(false);
+    });
 });

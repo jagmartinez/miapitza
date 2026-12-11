@@ -136,7 +136,7 @@ describe('single payment', () => {
         await ready();
         expect(screen.getByRole('button', { name: 'Tarjeta' })).toHaveAttribute('aria-pressed', 'true'); // first usable method
         click('Efectivo');
-        expect(await screen.findByText('Abre tu turno de caja')).toBeInTheDocument();
+        expect(await screen.findByText('No hay caja abierta en esta sucursal: pide al cajero que abra turno.')).toBeInTheDocument();
         expect(chargeButton('C$ 230')).toBeDisabled();
         fireEvent.click(chargeButton('C$ 230'));
         expect(api.payLeg).not.toHaveBeenCalled();
@@ -148,6 +148,32 @@ describe('single payment', () => {
         await ready();
         click('Efectivo');
         expect(await screen.findByText('Abre tu turno de caja')).toBeInTheDocument();
+    });
+
+    it('a non-cashier waiter without own shift charges cash with the branch central shift', async () => {
+        const central = { id: 7, userName: 'Ana', branchId: 1, requiresClose: false };
+        const { api } = setup({ api: makeApi({ cashShiftStatus: vi.fn().mockResolvedValue({ hasActiveShift: false, requiresClose: false, shift: null, centralShift: central }) }) });
+        await ready();
+        click('Efectivo');
+        expect(screen.queryByText('Abre tu turno de caja')).not.toBeInTheDocument();
+        expect(chargeButton('C$ 230')).not.toBeDisabled();
+        expect(api.cashShiftStatus).toHaveBeenCalled();
+    });
+
+    it('no central shift shows the notice and keeps cash disabled', async () => {
+        setup({ api: makeApi({ cashShiftStatus: vi.fn().mockResolvedValue({ hasActiveShift: false, centralShift: null }) }) });
+        await ready();
+        click('Efectivo');
+        expect(await screen.findByText('No hay caja abierta en esta sucursal: pide al cajero que abra turno.')).toBeInTheDocument();
+        expect(chargeButton('C$ 230')).toBeDisabled();
+    });
+
+    it('a central shift of another day shows the cashier name notice', async () => {
+        setup({ api: makeApi({ cashShiftStatus: vi.fn().mockResolvedValue({ hasActiveShift: false, centralShift: { id: 7, userName: 'Ana', branchId: 1, requiresClose: true } }) }) });
+        await ready();
+        click('Efectivo');
+        expect(await screen.findByText('La caja abierta de Ana es de otro día: pídele que la cierre y abra una nueva.')).toBeInTheDocument();
+        expect(chargeButton('C$ 230')).toBeDisabled();
     });
 
     it('a double tap on Cobrar sends once', async () => {

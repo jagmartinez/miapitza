@@ -280,7 +280,7 @@ export function createWaiterApi(deps: WaiterApiDeps) {
         settings: () => get<Json>('/settings'),
         /** Settings with branch overrides applied (cuentas por silla lives here, not in /settings). */
         resolvedSettings: (branchId: number) => get<Json>('/settings/resolved', { branchId }),
-        cashShiftStatus: () => get<Json>('/cash-shifts/active-status'),
+        cashShiftStatus: (branchId?: number) => get<Json>('/cash-shifts/active-status', branchId ? { branchId } : undefined),
         kitchenNotifications: (params: { includeAttended?: boolean; limit?: number } = {}) => get<Json[]>('/kitchen-notifications', params),
 
         // ---- mutations (queueable offline, same four as the web) ----

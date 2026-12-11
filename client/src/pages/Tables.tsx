@@ -710,7 +710,7 @@ export default function Tables() {
             return;
         }
         try {
-            const response = await cashShiftsAPI.getActiveStatus();
+            const response = await cashShiftsAPI.getActiveStatus(order.branchId);
             setCashShiftStatus(response.data.data as CashShiftScope);
         } catch (error) {
             setCashShiftStatus(null);

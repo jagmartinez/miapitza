@@ -53,7 +53,7 @@ interface Loaded {
     methods: Method[];
     shiftOk: boolean;
     /** Why a cashier who has a shift cannot take cash with it (null: no problem, or no shift at all). */
-    shiftBlock: { kind: 'close' | 'branch' | 'unknown'; text: string } | null;
+    shiftBlock: { kind: 'close' | 'branch' | 'unknown' | 'central'; text: string } | null;
     tipRate: number | null;
     remaining: number;
     /** The per-diner plan saved on the web, reduced to who still owes (null: none, unreadable or no longer fitting). */
@@ -69,9 +69,15 @@ const MODES: { id: PaymentMode; label: string }[] = [
 const num = (v: unknown) => Number(v) || 0;
 const round2 = (n: number) => Math.round(n * 100) / 100;
 /** A cashier whose shift exists but cannot take cash here must hear why: opening another shift would only be refused (ALREADY_OPEN). */
-function shiftBlockOf(status: Json | null): Loaded['shiftBlock'] {
+function shiftBlockOf(status: Json | null, cashier: boolean, branchId: number | undefined): Loaded['shiftBlock'] {
     if (status === null) return { kind: 'unknown', text: 'No se pudo verificar tu turno de caja. Revisa la conexión e inténtalo de nuevo.' };
-    if (status.hasActiveShift !== true) return null; // no shift: "Abrir turno" is the right path
+    if (status.hasActiveShift !== true) {
+        if (cashier) return null; // no shift: "Abrir turno" is the right path
+        // A waiter has no shift to open: cash needs the branch's central shift.
+        const central = status.centralShift as Json | null | undefined;
+        if (central && central.branchId === branchId && central.requiresClose === true) return { kind: 'central', text: `La caja abierta de ${String(central.userName)} es de otro día: pídele que la cierre y abra una nueva.` };
+        return { kind: 'central', text: 'No hay caja abierta en esta sucursal: pide al cajero que abra turno.' };
+    }
     if (status.requiresClose === true) return { kind: 'close', text: typeof status.message === 'string' && status.message ? status.message : 'Tienes un turno abierto de otro día: ciérralo para cobrar en efectivo.' };
     return { kind: 'branch', text: 'Tu turno abierto es de otra sucursal: ciérralo en Caja y abre uno en esta sucursal para cobrar en efectivo.' };
 }
@@ -110,7 +116,7 @@ export default function PaymentScreen({ api, user, orderId, initialMode = 'singl
 
     /** Fresh order, payment methods, cash shift, tip setting and what is still owed. */
     const fetchAll = useCallback(async (): Promise<Loaded> => {
-        const [order, methodRows, summary, shift, settings, splitPlan] = await Promise.all([
+        const [order, methodRows, summary, firstShift, settings, splitPlan] = await Promise.all([
             api.orderDetail(id),
             api.paymentMethods(),
             api.paymentSummary(id),
@@ -126,10 +132,14 @@ export default function PaymentScreen({ api, user, orderId, initialMode = 'singl
         ]);
         const methods = (methodRows as Json[]).filter((m) => m.active !== false).map((m) => ({ id: Number(m.id), name: String(m.name), type: String(m.type) }));
         const branchId = typeof order.branchId === 'number' ? order.branchId : (order.branch?.id ?? user.branchId);
+        // The central shift is resolved for the order's branch: ask again when it is not the user's own.
+        const shift = firstShift && firstShift.hasActiveShift !== true && branchId && branchId !== user.branchId
+            ? await api.cashShiftStatus(branchId).catch(() => null)
+            : firstShift;
         const tipEnabled = settings?.tipEnabled === true || settings?.tipEnabled === 'true';
         const tipRate = tipEnabled ? num(settings?.tipRate) : null;
         const shiftOk = hasUsableCashShift(shift, branchId);
-        return { order, lines: normalizeServerLines(order), methods, shiftOk, shiftBlock: shiftOk ? null : shiftBlockOf(shift), tipRate, remaining: num((summary as Json).remaining), webPlan: webPlanOf(splitPlan, order.payments as Json[] | undefined, num((summary as Json).remaining)) };
+        return { order, lines: normalizeServerLines(order), methods, shiftOk, shiftBlock: shiftOk ? null : shiftBlockOf(shift, isCashier(user), branchId), tipRate, remaining: num((summary as Json).remaining), webPlan: webPlanOf(splitPlan, order.payments as Json[] | undefined, num((summary as Json).remaining)) };
     }, [api, id, user.branchId, canSplit]);
 
     /** Every key change goes to the store together with the mode screen's own state, before the request leaves. */
@@ -405,7 +415,7 @@ export default function PaymentScreen({ api, user, orderId, initialMode = 'singl
         return new Map(tables.filter((t) => typeof t?.id === 'number' && t.number != null && String(t.number).trim() !== '').map((t) => [t.id as number, String(t.number)]));
     };
     const ctx: ModeCtx = { tableId: orderTableId, tableNumbers, seatAccounts, webPlan: loaded.webPlan, methods, shiftOk, payable, charge, busy, locked: attempted, restored: resumed?.mode === mode ? resumed.plan : null, paid, pending, orderId: id, api, lines, onError: setError, onOpenShift: loadCash && isCashier(user) && !shiftBlock ? () => setOpeningShift(true) : undefined,
-        shiftIssue: shiftBlock && isCashier(user) ? (shiftBlock.kind === 'unknown' ? { text: shiftBlock.text, actionLabel: 'Reintentar', onAction: () => void refresh().catch(() => undefined) } : { text: shiftBlock.text, ...(onOpenCash ? { actionLabel: 'Ir a Caja', onAction: onOpenCash } : {}) }) : null,
+        shiftIssue: shiftBlock && (isCashier(user) || shiftBlock.kind === 'central') ? (shiftBlock.kind === 'unknown' ? { text: shiftBlock.text, actionLabel: 'Reintentar', onAction: () => void refresh().catch(() => undefined) } : { text: shiftBlock.text, ...(onOpenCash && shiftBlock.kind !== 'central' ? { actionLabel: 'Ir a Caja', onAction: onOpenCash } : {}) }) : null,
     };
     const customerName = customer?.customerName || (typeof order.customerName === 'string' && order.customerName ? order.customerName : 'Consumidor final');
     const locked = attempted || busy;
