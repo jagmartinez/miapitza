@@ -568,7 +568,7 @@ export default function POS({ initialTableId, initialOrderType, branchId: branch
 
     useEffect(() => {
         // On load, ask for this POS's branch so an open central box does not raise a false "Sin turno de caja".
-        checkShiftStatus(defaultBranchId ?? null);
+        checkShiftStatus(paymentBranchRef.current ?? defaultBranchId ?? null);
         loadData();
     }, [checkShiftStatus, loadData, defaultBranchId]);
 
