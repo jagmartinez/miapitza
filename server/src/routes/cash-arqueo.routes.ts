@@ -145,7 +145,7 @@ router.post('/:shiftId/close', validate(s.closeShift), async (req: Request, res:
             req.user!.userId,
             notes,
             { bills, coins, usdBills, exchangeRate },
-            { forceClose }
+            { forceClose, actorBranchId: req.user!.branchId }
         );
 
         res.json({

@@ -522,6 +522,7 @@ export const openShift: ValidationSchema = {
     body: {
         cashRegisterId: { type: 'number', required: true, min: 1 },
         startAmount: { type: 'number', required: true, min: 0 },
+        openingCount: { type: 'object' },
     },
 };
 

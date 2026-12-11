@@ -155,7 +155,10 @@ export class CashShiftController {
             const data = {
                 cashRegisterId,
                 userId,
-                startAmount
+                startAmount,
+                ...(req.body.openingCount !== undefined && req.body.openingCount !== null
+                    ? { openingCount: req.body.openingCount }
+                    : {})
             };
 
             const shift = await CashShiftService.open(companyId, register.branchId, data);

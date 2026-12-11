@@ -5,6 +5,7 @@ import { SettingService } from './setting.service';
 import { SettingsScopeService } from './settings-scope.service';
 import { CashError } from './cash-errors';
 import { CashShiftService } from './cash-shift.service';
+import { OPENING_COUNT_TYPES, openingCountFromRows } from './cash-opening-count';
 import {
     CashMovementReportService,
     summarizeCashMovements
@@ -16,6 +17,8 @@ import {
  */
 /** Roles that may close a cash shift opened by another user. */
 export const SHIFT_CLOSE_SUPERVISOR_ROLES: ReadonlySet<string> = new Set(['ADMIN', 'SUPERADMIN']);
+/** Roles that may close another user's shift only when it belongs to their own branch. */
+export const SHIFT_CLOSE_BRANCH_SUPERVISOR_ROLES: ReadonlySet<string> = new Set(['CAJERO']);
 
 /** Amount-free message for non-admin callers: the blind count must not leak the difference. */
 const BLIND_EXCEEDS_MESSAGE = 'La diferencia excede la tolerancia. Llama a un supervisor.';
@@ -23,7 +26,7 @@ const BLIND_EXCEEDS_MESSAGE = 'La diferencia excede la tolerancia. Llama a un su
 export class ShiftCloseForbiddenError extends Error {
     readonly statusCode = 403;
     constructor() {
-        super('Solo el cajero que abrió el turno o un administrador puede cerrarlo');
+        super('Solo el cajero que abrió el turno, un cajero de su sucursal o un administrador puede cerrarlo');
         this.name = 'ShiftCloseForbiddenError';
     }
 }
@@ -190,6 +193,7 @@ export class CashArqueoService {
                 in: inMovements,
                 out: outMovements
             },
+            openingCount: openingCountFromRows(counts ?? []),
             counts: {
                 bills:
                     counts?.filter((c) => c.type === 'BILL').map((c) => ({ denomination: Number(c.denomination), count: c.count })) || [],
@@ -335,6 +339,8 @@ export class CashArqueoService {
         },
         options?: {
             forceClose?: boolean;
+            /** Sucursal activa del actor; sin ella un CAJERO solo cierra su propio turno. */
+            actorBranchId?: number;
         }
     ) {
         if (!Number.isFinite(endAmount) || endAmount < 0) {
@@ -347,9 +353,14 @@ export class CashArqueoService {
         if (!isShiftSupervisor) {
             const owner = await prisma.cashShift.findFirst({
                 where: { id: shiftId, companyId },
-                select: { userId: true }
+                select: { userId: true, cashRegister: { select: { branchId: true } } }
             });
-            if (owner && owner.userId !== actorId) throw new ShiftCloseForbiddenError();
+            if (owner && owner.userId !== actorId) {
+                const isBranchSupervisor = actorRoles.some((role) => SHIFT_CLOSE_BRANCH_SUPERVISOR_ROLES.has(role));
+                const sameBranch = options?.actorBranchId !== undefined
+                    && owner.cashRegister?.branchId === options.actorBranchId;
+                if (!(isBranchSupervisor && sameBranch)) throw new ShiftCloseForbiddenError();
+            }
         }
         const normalizedEndAmount = Math.round(endAmount * 100) / 100;
         const hasPhysicalBreakdown = this.hasPhysicalBreakdown(breakdown);
@@ -447,7 +458,7 @@ export class CashArqueoService {
 
                 if (hasPhysicalBreakdown && breakdown) {
                     // Delete existing counts if any
-                    await tx.cashCount.deleteMany({ where: { shiftId } });
+                    await tx.cashCount.deleteMany({ where: { shiftId, type: { notIn: [...OPENING_COUNT_TYPES] } } });
 
                     // Create new counts
                     const countData = [

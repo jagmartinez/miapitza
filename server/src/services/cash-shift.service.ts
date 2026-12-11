@@ -2,6 +2,7 @@ import type { DocumentType, Prisma } from '@prisma/client';
 import prisma from '../utils/prisma';
 import { DEFAULT_COMPANY_SETTINGS, SettingService } from './setting.service';
 import { CashError } from './cash-errors';
+import { buildOpeningCountRows, openingCountFromRows, OPENING_COUNT_TYPES } from './cash-opening-count';
 import { getZonedDayBounds, isValidTimeZone, zonedDateKey } from '../utils/timezone';
 import {
     CashMovementReportService,
@@ -355,12 +356,18 @@ export class CashShiftService {
         cashRegisterId: number;
         userId: number;
         startAmount: number;
+        /** Billetaje de apertura (opcional por compatibilidad con APKs viejos); si viene, debe sumar el fondo inicial. */
+        openingCount?: unknown;
     }) {
+        const { openingCount, ...shiftData } = data;
         // Validate startAmount
         if (!Number.isFinite(data.startAmount) || data.startAmount < 0) {
             throw new Error('El monto inicial no puede ser negativo');
         }
         const startAmount = Math.round(data.startAmount * 100) / 100;
+        const openingRows = openingCount === undefined || openingCount === null
+            ? []
+            : buildOpeningCountRows(openingCount, startAmount);
 
         // Wrap check + create in a transaction to prevent race condition
         return await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
@@ -412,9 +419,9 @@ export class CashShiftService {
             });
             if (userActiveShift) throw new CashError('El usuario ya tiene un turno de caja abierto', 409, 'CASH_SHIFT_ALREADY_OPEN');
 
-            return await tx.cashShift.create({
+            const created = await tx.cashShift.create({
                 data: {
-                    ...data,
+                    ...shiftData,
                     startAmount,
                     companyId
                 },
@@ -433,6 +440,13 @@ export class CashShiftService {
                     }
                 }
             });
+            // Misma transacción que el turno: un reintento choca arriba con "ya abierto" y no duplica filas.
+            if (openingRows.length > 0) {
+                await tx.cashCount.createMany({
+                    data: openingRows.map((r) => ({ shiftId: created.id, ...r }))
+                });
+            }
+            return created;
         });
     }
 
@@ -734,8 +748,14 @@ export class CashShiftService {
 
         const { salesByMethod } = await CashShiftService.salesBreakdown(shift, companyId, movementSummary.totalSalesCash);
 
+        const openingRows = await prisma.cashCount.findMany({
+            where: { shiftId, type: { in: [...OPENING_COUNT_TYPES] } },
+            select: { type: true, denomination: true, count: true }
+        });
+
         return {
             shift,
+            openingCount: openingCountFromRows(openingRows ?? []),
             summary: {
                 startAmount: Number(shift.startAmount),
                 ...movementSummary,
