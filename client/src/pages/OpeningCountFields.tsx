@@ -12,6 +12,8 @@ interface Props {
     formatMoney: (value: number) => string;
 }
 
+const MAX_COUNT = 9999;
+
 const denLabel = (den: number) => formatNumber(den, den % 1 === 0 ? 0 : 2);
 
 /** Conteo obligatorio del fondo inicial: billetes y monedas de córdobas, con total en vivo. */
@@ -26,10 +28,11 @@ export function OpeningCountFields({ symbol, bills, coins, onBillsChange, onCoin
                     <Input
                         type="number"
                         min={0}
+                        max={MAX_COUNT}
                         inputMode="numeric"
                         aria-label={`Cantidad de ${kind === 'bill' ? 'billetes' : 'monedas'} de ${symbol} ${denLabel(den)}`}
                         value={counts[den] || ''}
-                        onChange={(e) => set({ ...counts, [den]: Math.max(0, parseInt(e.target.value, 10) || 0) })}
+                        onChange={(e) => set({ ...counts, [den]: Math.min(MAX_COUNT, Math.max(0, parseInt(e.target.value, 10) || 0)) })}
                         placeholder="0"
                     />
                 </span>

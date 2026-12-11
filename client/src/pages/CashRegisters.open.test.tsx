@@ -76,4 +76,32 @@ describe('Apertura de caja con billetaje', () => {
         await waitFor(() => expect(mocks.error).toHaveBeenCalledWith(message));
         expect(mocks.navigate).not.toHaveBeenCalled();
     });
+
+    it('Enter en una cantidad no abre el turno y pasa al siguiente campo', async () => {
+        await openModal();
+        const first = screen.getByLabelText('Cantidad de billetes de C$ 1,000');
+        await userEvent.type(first, '5{Enter}');
+        expect(mocks.open).not.toHaveBeenCalled();
+        expect(screen.getByLabelText('Cantidad de billetes de C$ 500')).toHaveFocus();
+        expect(screen.getByTestId('opening-total')).toHaveTextContent('C$ 5000.00');
+    });
+
+    it('doble clic en Abrir Turno envía una sola petición y muestra Abriendo…', async () => {
+        let resolve!: (v: unknown) => void;
+        mocks.open.mockReturnValue(new Promise((r) => { resolve = r; }));
+        await openModal();
+        await userEvent.type(screen.getByLabelText('Cantidad de billetes de C$ 10'), '1');
+        const submit = screen.getByRole('button', { name: 'Abrir Turno' });
+        await userEvent.dblClick(submit);
+        expect(mocks.open).toHaveBeenCalledTimes(1);
+        expect(screen.getByRole('button', { name: 'Abriendo…' })).toBeDisabled();
+        resolve({ data: { data: { id: 7 } } });
+        await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith('/cash-shifts/7'));
+    });
+
+    it('topa cada cantidad en 9999', async () => {
+        await openModal();
+        await userEvent.type(screen.getByLabelText('Cantidad de billetes de C$ 10'), '123456');
+        expect(screen.getByLabelText('Cantidad de billetes de C$ 10')).toHaveValue(9999);
+    });
 });

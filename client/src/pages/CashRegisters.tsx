@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { getApiErrorMessage } from '../utils/apiError';
 import { notifyError } from '../services/notify';
 import { useAuth } from '../hooks/useAuth';
@@ -50,6 +50,8 @@ export default function CashRegisters() {
     const [openBills, setOpenBills] = useState<DenominationCounts>({});
     const [openCoins, setOpenCoins] = useState<DenominationCounts>({});
     const openingTotal = openingCountTotal(openBills, openCoins);
+    const openingRef = useRef(false);
+    const [opening, setOpening] = useState(false);
 
     // Create Register Modal
     const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
@@ -145,6 +147,7 @@ export default function CashRegisters() {
 
     const confirmOpenShift = async (e?: React.FormEvent) => {
         e?.preventDefault();
+        if (openingRef.current) return;
         if (!selectedRegisterId) {
             showWarning('Seleccione una caja para abrir el turno.');
             return;
@@ -154,6 +157,8 @@ export default function CashRegisters() {
             return;
         }
 
+        openingRef.current = true;
+        setOpening(true);
         try {
             const res = await cashShiftsAPI.open({
                 cashRegisterId: selectedRegisterId,
@@ -183,7 +188,18 @@ export default function CashRegisters() {
             } else {
                 showError(errorMessage);
             }
+        } finally {
+            openingRef.current = false;
+            setOpening(false);
         }
+    };
+
+    // Enter en una cantidad pasa a la siguiente; nunca envía el formulario (solo el clic en "Abrir Turno").
+    const handleCountEnter = (e: React.KeyboardEvent<HTMLFormElement>) => {
+        if (e.key !== 'Enter' || !(e.target instanceof HTMLInputElement)) return;
+        e.preventDefault();
+        const inputs = Array.from(e.currentTarget.querySelectorAll<HTMLInputElement>('input'));
+        inputs[inputs.indexOf(e.target) + 1]?.focus();
     };
 
     const handleViewActiveShift = async (e?: React.MouseEvent, registerId?: number) => {
@@ -350,11 +366,11 @@ export default function CashRegisters() {
                 footer={({ requestClose }) => (
                     <>
                         <Button variant="ghost" onClick={requestClose}>Cancelar</Button>
-                        <Button variant="primary" type="submit" form="open-shift-form" disabled={openingTotal <= 0}>Abrir Turno</Button>
+                        <Button variant="primary" type="submit" form="open-shift-form" disabled={openingTotal <= 0 || opening}>{opening ? 'Abriendo…' : 'Abrir Turno'}</Button>
                     </>
                 )}
             >
-                <form id="open-shift-form" onSubmit={(e) => void confirmOpenShift(e)}>
+                <form id="open-shift-form" onSubmit={(e) => void confirmOpenShift(e)} onKeyDown={handleCountEnter}>
                 <FormSection title="Fondo inicial · billetaje" description="Cuenta el efectivo con el que abre la caja, billete por billete. El total es el fondo inicial.">
                     <OpeningCountFields
                         symbol={symbol}
