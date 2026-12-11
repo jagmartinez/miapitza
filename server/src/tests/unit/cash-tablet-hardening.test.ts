@@ -374,6 +374,8 @@ describe('cash API blind scope and report', () => {
         jest.spyOn(prisma.payment, 'findMany').mockImplementation((async (args: any) => args?.where?.orderId
             ? [{ orderId: 1, createdAt: at, registeredById: 7 }]
             : [{ orderId: 1, methodType: 'CARD', amount: 40, order: { discount: 5, tipAmount: 2 } }]) as never);
+        // report detail reads the counted orders' items
+        jest.spyOn(prisma.order, 'findMany').mockResolvedValue([] as never);
         const res = await request(app).get('/cash-arqueo/5/report').set('x-test-user', as(cajero)).expect(200);
         // the blind redaction ran (expected and difference are gone) ...
         expect(res.body.data.amounts).not.toHaveProperty('expectedEndAmount');

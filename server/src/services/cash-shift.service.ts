@@ -666,7 +666,7 @@ export class CashShiftService {
         // An order's discount and tip are counted once, in the shift its LAST active payment is attributed to (same rule as
         // the money). That keeps two overlapping shifts (two registers open at once) from both counting a bill split
         // between them. Only the report asks for these.
-        let counted = [...orders.values()];
+        let counted = [...orders.entries()];
         if (opts.orderTotals && orders.size > 0) {
             const all = await prisma.payment.findMany({
                 where: { orderId: { in: [...orders.keys()] }, status: 'ACTIVE' },
@@ -681,10 +681,10 @@ export class CashShiftService {
                     const inWindow = at >= shift.startDate && (shift.endDate ? at < shift.endDate : true);
                     return inWindow && pickAttributedShift(shifts, last.registeredById, at, timeZone)?.id === shift.id;
                 })
-                .map(([orderId]) => orders.get(orderId))
-                .filter((o): o is { discount: number; tip: number } => !!o);
+                .map(([orderId]) => [orderId, orders.get(orderId)] as [number, { discount: number; tip: number } | undefined])
+                .filter((e): e is [number, { discount: number; tip: number }] => !!e[1]);
         }
-        const totalOf = (key: 'discount' | 'tip') => counted.reduce((n, o) => n + o[key], 0) / 100;
+        const totalOf = (key: 'discount' | 'tip') => counted.reduce((n, [, o]) => n + o[key], 0) / 100;
         return {
             salesByMethod: {
                 cash: cashSales,
@@ -694,7 +694,11 @@ export class CashShiftService {
                 paymentCount: orders.size
             },
             discounts: totalOf('discount'),
-            tips: totalOf('tip')
+            tips: totalOf('tip'),
+            // For the closing report only (not part of its response): the attributed payments, and the orders whose
+            // discount and tip this shift counts (with orderTotals, those whose LAST active payment it holds).
+            attributed: payments,
+            countedOrderIds: counted.map(([orderId]) => orderId)
         };
     }
 

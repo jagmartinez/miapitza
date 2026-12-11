@@ -37,6 +37,8 @@ describe('CashArqueoService.generateShiftReport carries note, sales by method, d
         jest.spyOn(SettingService, 'getCurrencySymbol').mockResolvedValue('C$' as never);
         jest.spyOn(SettingService, 'getTimezone').mockResolvedValue('America/Managua' as never);
         branchShifts([anaShift(endDate)]);
+        // report detail reads the counted orders' items (covered in cash-report-detail.test.ts)
+        jest.spyOn(prisma.order, 'findMany').mockResolvedValue([] as never);
         jest.spyOn(prisma.cashShift, 'findFirst').mockResolvedValue({
             id: 9,
             userId: 3,

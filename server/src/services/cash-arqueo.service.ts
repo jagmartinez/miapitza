@@ -519,14 +519,22 @@ export class CashArqueoService {
         };
 
         // Same window and scope as the shift summary. A shift that vanished between the two reads has no sales to count.
-        const breakdown = owner
+        const { attributed, countedOrderIds, ...breakdown } = owner
             ? await CashShiftService.salesBreakdown(owner, companyId, details.amounts.totalSalesCash, { orderTotals: true })
-            : { salesByMethod: { cash: details.amounts.totalSalesCash, card: 0, transfer: 0, paymentCount: 0 }, discounts: 0, tips: 0 };
+            : {
+                salesByMethod: { cash: details.amounts.totalSalesCash, card: 0, transfer: 0, paymentCount: 0 },
+                discounts: 0,
+                tips: 0,
+                attributed: [],
+                countedOrderIds: []
+            };
+        const detail = await this.reportDetail(companyId, breakdown.salesByMethod, attributed, countedOrderIds);
 
         return {
             ...details,
             header,
             ...breakdown,
+            ...detail,
             report: {
                 title: 'REPORTE DE CIERRE DE CAJA',
                 generatedAt: new Date().toISOString(),
@@ -545,6 +553,107 @@ export class CashArqueoService {
                     Diferencia: ${currencySymbol} ${details.amounts.difference?.toFixed(2) || 'N/A'}
                 `.trim()
             }
+        };
+    }
+
+    /**
+     * Closing report detail. byWaiter groups the attributed payments by who registered them (same method buckets as
+     * salesByMethod); cash the drawer got or lost without a payment row (refunds, credit notes, catering) is cashOther,
+     * so Σ byWaiter.cash + cashOther = salesByMethod.cash. Totals, categories and products come from the orders whose
+     * last payment this shift holds (each order counts once). Line amounts are price × units before discount and tax;
+     * a voided row keeps quantity 0 and its units in voidedQuantity, so quantity is already net.
+     */
+    private static async reportDetail(
+        companyId: number,
+        salesByMethod: { cash: number; card: number; transfer: number },
+        attributed: { orderId: number; methodType: string; amount: unknown; registeredById: number | null; registeredBy?: { name: string } | null }[],
+        countedOrderIds: number[]
+    ) {
+        const cents = (n: unknown) => Math.round(Number(n) * 100);
+        const waiters = new Map<number | null, { userId: number | null; name: string; cash: number; card: number; transfer: number }>();
+        for (const p of attributed) {
+            const key = p.registeredById ?? null;
+            let row = waiters.get(key);
+            if (!row) {
+                row = { userId: key, name: p.registeredBy?.name ?? 'Sin usuario', cash: 0, card: 0, transfer: 0 };
+                waiters.set(key, row);
+            }
+            const bucket = p.methodType === 'CASH' ? 'cash' : p.methodType === 'CARD' ? 'card'
+                : p.methodType === 'BANK_TRANSFER' || p.methodType === 'OTHER' ? 'transfer' : null;
+            if (bucket) row[bucket] += cents(p.amount);
+        }
+        const byWaiter = [...waiters.values()]
+            .map((w) => ({ ...w, total: w.cash + w.card + w.transfer }))
+            .sort((a, b) => b.total - a.total || a.name.localeCompare(b.name))
+            .map((w) => ({ userId: w.userId, name: w.name, cash: w.cash / 100, card: w.card / 100, transfer: w.transfer / 100, total: w.total / 100 }));
+        const waiterCash = byWaiter.reduce((n, w) => n + cents(w.cash), 0);
+        const cashOther = (cents(salesByMethod.cash) - waiterCash) / 100;
+
+        const orders = countedOrderIds.length > 0
+            ? await prisma.order.findMany({
+                where: { id: { in: countedOrderIds }, companyId },
+                select: {
+                    id: true,
+                    invoiceNumber: true,
+                    invoiceFiscalStatus: true,
+                    _count: { select: { splitInvoices: true } },
+                    items: {
+                        select: {
+                            quantity: true,
+                            price: true,
+                            voidedQuantity: true,
+                            menuItem: { select: { id: true, name: true, category: { select: { id: true, name: true } } } }
+                        }
+                    }
+                }
+            })
+            : [];
+        type Line = { name: string; quantity: number; amount: number };
+        const products = new Map<number, Line>();
+        const categories = new Map<number | null, Line>();
+        const add = <K>(map: Map<K, Line>, key: K, name: string, quantity: number, amount: number) => {
+            const line = map.get(key) ?? { name, quantity: 0, amount: 0 };
+            line.quantity += quantity;
+            line.amount += amount;
+            map.set(key, line);
+        };
+        let invoices = 0;
+        let voidCount = 0;
+        let voidAmount = 0;
+        for (const order of orders) {
+            // Order-level invoice, or the per-diner invoices of a split one.
+            invoices += order.invoiceNumber ? 1 : 0;
+            invoices += order.invoiceFiscalStatus === 'SPLIT' ? order._count.splitInvoices : 0;
+            for (const it of order.items) {
+                const price = cents(it.price);
+                if (it.voidedQuantity > 0) {
+                    voidCount += it.voidedQuantity;
+                    voidAmount += price * it.voidedQuantity;
+                }
+                if (it.quantity <= 0) continue;
+                const amount = price * it.quantity;
+                add(products, it.menuItem.id, it.menuItem.name, it.quantity, amount);
+                const category = it.menuItem.category ?? null;
+                add(categories, category?.id ?? null, category?.name ?? 'Sin categoría', it.quantity, amount);
+            }
+        }
+        const lines = (map: Map<unknown, Line>) => [...map.values()]
+            .sort((a, b) => b.amount - a.amount || a.name.localeCompare(b.name))
+            .map((l) => ({ name: l.name, quantity: l.quantity, amount: l.amount / 100 }));
+
+        const ordersPaid = orders.length;
+        const totalSold = cents(salesByMethod.cash) + cents(salesByMethod.card) + cents(salesByMethod.transfer);
+        return {
+            totals: {
+                ordersPaid,
+                invoices,
+                averageTicket: ordersPaid > 0 ? Math.round(totalSold / ordersPaid) / 100 : 0,
+                voids: { count: voidCount, amount: voidAmount / 100 }
+            },
+            byWaiter,
+            cashOther,
+            byCategory: lines(categories),
+            byProduct: lines(products)
         };
     }
 }
