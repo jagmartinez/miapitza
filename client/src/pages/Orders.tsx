@@ -188,7 +188,8 @@ export default function Orders() {
             const res = await cashShiftsAPI.getActiveStatus(branchId);
             setActiveShiftStatus(res.data.data as ActiveShiftStatus);
         } catch {
-            setActiveShiftStatus({ hasActiveShift: false, requiresClose: false, shift: null });
+            // Unknown, not "no shift": cash stays blocked and the notice says it could not be verified.
+            setActiveShiftStatus(null);
         }
     }, []);
 

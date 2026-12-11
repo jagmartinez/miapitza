@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { centralShiftNotice, hasUsableCashShift, isCashPaymentMethodType } from './paymentAccess';
+import { centralShiftNotice, hasUsableCashShift, needsShiftWarning, isCashPaymentMethodType } from './paymentAccess';
 
 describe('payment access contract', () => {
     it('uses the persisted method type and ignores the display label', () => {
@@ -40,5 +40,19 @@ describe('central shift notice', () => {
             .toBe('La caja abierta de Ana es de otro día: pídele que la cierre y abra una nueva.');
         expect(centralShiftNotice({ ...own, centralShift: { branchId: 4, userName: 'Ana', requiresClose: false } }, 4, false)).toBeNull();
         expect(centralShiftNotice(own, 4, true)).toBeNull();
+        expect(centralShiftNotice(null, 4, false)).toBe('No se pudo verificar el estado de la caja. Revisa la conexión e inténtalo de nuevo.');
+        expect(centralShiftNotice(null, 4, true)).toBeNull();
+    });
+});
+
+describe('shift warning', () => {
+    const own = { hasActiveShift: false, requiresClose: false, shift: null };
+    const central = { id: 1, userName: 'Ana', branchId: 4, requiresClose: false };
+    it('is skipped when the central shift is usable for the branch', () => {
+        expect(needsShiftWarning({ ...own, centralShift: central }, 4)).toBe(false);
+        expect(needsShiftWarning({ ...own, centralShift: central }, 5)).toBe(true);
+        expect(needsShiftWarning({ ...own, centralShift: { ...central, requiresClose: true } }, 4)).toBe(true);
+        expect(needsShiftWarning(own)).toBe(true);
+        expect(needsShiftWarning({ hasActiveShift: true, requiresClose: true }, 4)).toBe(true);
     });
 });

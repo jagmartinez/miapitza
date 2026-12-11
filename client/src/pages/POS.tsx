@@ -35,7 +35,7 @@ import { LoadingOverlay } from '../components/LoadingSpinner';
 import { Send, CreditCard, Printer, X, Search, Grid3x3, AlertTriangle, ChevronLeft } from 'lucide-react';
 import type { MenuItem, ModifierGroupWithModifiers, ModifierOption, Order, Table, Warehouse } from '../types';
 import { useCurrency } from '../hooks/useCurrency';
-import { centralShiftNotice, hasUsableCashShift } from '../utils/paymentAccess';
+import { centralShiftNotice, hasUsableCashShift, needsShiftWarning } from '../utils/paymentAccess';
 import { isCategoryVisibleInMenu } from '../utils/categoryVisibility';
 import { DeliveryAttemptGate } from '../utils/deliveryAttempt';
 import { preferredSaleWarehouseId } from '../utils/saleWarehouse';
@@ -210,6 +210,8 @@ export default function POS({ initialTableId, initialOrderType, branchId: branch
     const [activeTableOrder, setActiveTableOrder] = useState<Order | null>(null);
     const [showPaymentModal, setShowPaymentModal] = useState(false);
     const [paymentOrder, setPaymentOrder] = useState<Order | null>(null);
+    const paymentBranchRef = useRef<number | null>(null);
+    paymentBranchRef.current = paymentOrder?.branchId ?? null;
     // La orden a cobrar puede no ser la de la mesa seleccionada: el ajuste se lee de su sucursal.
     const paymentSeatAccounts = useSeatAccounts(paymentOrder?.branchId ?? null);
     const [showTableModal, setShowTableModal] = useState(false);
@@ -405,15 +407,18 @@ export default function POS({ initialTableId, initialOrderType, branchId: branch
     // Check if user has an active shift
     const checkShiftStatus = useCallback(async (branchId?: number | null) => {
         try {
-            const res = await cashShiftsAPI.getActiveStatus(branchId);
+            // A reload keeps the branch of the order being charged, so its central shift is not dropped.
+            const res = await cashShiftsAPI.getActiveStatus(branchId ?? paymentBranchRef.current);
             const status = res.data.data as ShiftStatus;
             setShiftStatus(status);
 
-            // Show warning if no shift or requires close
-            if (!status.hasActiveShift || status.requiresClose) {
+            // Show warning if no shift or requires close; a usable central shift needs none
+            if (needsShiftWarning(status, branchId ?? paymentBranchRef.current)) {
                 setShowShiftWarning(true);
             }
         } catch (error) {
+            // Never keep the status of a previous order: cash stays blocked until it is verified.
+            setShiftStatus(null);
             notifyError(error, 'No se pudo verificar el estado del turno de caja (los cobros podrían no estar disponibles)', { type: 'warning' });
         }
     }, []);

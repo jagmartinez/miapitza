@@ -178,6 +178,18 @@ describe('single payment', () => {
         expect(chargeButton('C$ 230')).toBeDisabled();
     });
 
+    it('a failed status fetch offers Reintentar to a non-cashier and keeps cash disabled', async () => {
+        const status = vi.fn().mockRejectedValueOnce(new Error('sin red')).mockResolvedValue({ hasActiveShift: false, centralShift: { id: 7, userName: 'Ana', branchId: 1, requiresClose: false } });
+        setup({ api: makeApi({ cashShiftStatus: status }) });
+        await ready();
+        click('Efectivo');
+        expect(await screen.findByText('No se pudo verificar tu turno de caja. Revisa la conexión e inténtalo de nuevo.')).toBeInTheDocument();
+        expect(chargeButton('C$ 230')).toBeDisabled();
+        fireEvent.click(screen.getByRole('button', { name: 'Reintentar' }));
+        await waitFor(() => expect(status).toHaveBeenCalledTimes(2));
+        await waitFor(() => expect(screen.queryByText('No se pudo verificar tu turno de caja. Revisa la conexión e inténtalo de nuevo.')).not.toBeInTheDocument());
+    });
+
     it('a double tap on Cobrar sends once', async () => {
         let resolve!: (v: unknown) => void;
         const api = makeApi({ payLeg: vi.fn().mockImplementation(() => new Promise((r) => (resolve = r))) });

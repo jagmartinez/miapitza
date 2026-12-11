@@ -34,10 +34,17 @@ export function hasUsableCashShift(status: CashShiftScope | null | undefined, or
 
 /** Notice for a non-cashier without own shift when the branch central shift cannot take cash; null otherwise. */
 export function centralShiftNotice(status: CashShiftScope | null | undefined, orderBranchId: number | null | undefined, isCashier: boolean): string | null {
-    if (isCashier || !status || status.hasActiveShift || hasUsableCashShift(status, orderBranchId)) return null;
+    if (isCashier) return null;
+    if (!status) return 'No se pudo verificar el estado de la caja. Revisa la conexión e inténtalo de nuevo.';
+    if (status.hasActiveShift || hasUsableCashShift(status, orderBranchId)) return null;
     const central = status.centralShift;
     if (central && central.branchId === orderBranchId && central.requiresClose) {
         return `La caja abierta de ${central.userName ?? 'otro usuario'} es de otro día: pídele que la cierre y abra una nueva.`;
     }
     return 'No hay caja abierta en esta sucursal: pide al cajero que abra turno.';
+}
+
+/** The "sin turno" warning applies to a missing/closed-over shift, never when the branch central shift can take cash. */
+export function needsShiftWarning(status: CashShiftScope, branchId?: number | null): boolean {
+    return (!status.hasActiveShift || Boolean(status.requiresClose)) && !hasUsableCashShift(status, branchId);
 }

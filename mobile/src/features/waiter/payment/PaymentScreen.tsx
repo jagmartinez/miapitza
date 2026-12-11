@@ -412,7 +412,7 @@ export default function PaymentScreen({ api, user, orderId, initialMode = 'singl
         return new Map(tables.filter((t) => typeof t?.id === 'number' && t.number != null && String(t.number).trim() !== '').map((t) => [t.id as number, String(t.number)]));
     };
     const ctx: ModeCtx = { tableId: orderTableId, tableNumbers, seatAccounts, webPlan: loaded.webPlan, methods, shiftOk, payable, charge, busy, locked: attempted, restored: resumed?.mode === mode ? resumed.plan : null, paid, pending, orderId: id, api, lines, onError: setError, onOpenShift: loadCash && isCashier(user) && !shiftBlock ? () => setOpeningShift(true) : undefined,
-        shiftIssue: shiftBlock && (isCashier(user) || shiftBlock.kind === 'central') ? (shiftBlock.kind === 'unknown' ? { text: shiftBlock.text, actionLabel: 'Reintentar', onAction: () => void refresh().catch(() => undefined) } : { text: shiftBlock.text, ...(onOpenCash && shiftBlock.kind !== 'central' ? { actionLabel: 'Ir a Caja', onAction: onOpenCash } : {}) }) : null,
+        shiftIssue: shiftBlock && (isCashier(user) || shiftBlock.kind === 'central' || shiftBlock.kind === 'unknown') ? (shiftBlock.kind === 'unknown' ? { text: shiftBlock.text, actionLabel: 'Reintentar', onAction: () => void refresh().catch(() => undefined) } : { text: shiftBlock.text, ...(onOpenCash && shiftBlock.kind !== 'central' ? { actionLabel: 'Ir a Caja', onAction: onOpenCash } : {}) }) : null,
     };
     const customerName = customer?.customerName || (typeof order.customerName === 'string' && order.customerName ? order.customerName : 'Consumidor final');
     const locked = attempted || busy;
