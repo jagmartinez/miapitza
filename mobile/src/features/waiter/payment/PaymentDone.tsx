@@ -70,6 +70,7 @@ export function PaymentDone({ data, onFinish, onSurvey, invoice, dinerInvoice, p
         try {
             await printer.printInvoice(invoice.loadSnapshot, 'factura');
             setPrinted(true);
+            setNoPrintReason(null);
             setPrintWarning(null);
             return 'printed';
         } catch (cause) {
@@ -211,7 +212,7 @@ export function PaymentDone({ data, onFinish, onSurvey, invoice, dinerInvoice, p
                             Enviar
                         </button>
                     )}
-                    {!online && <span className="muted">Requiere conexión</span>}
+                    {!online && !data.snapshot && <span className="muted">Requiere conexión</span>}
                 </div>
             )}
             {data.invoiceNumber && !data.invoiceError && !canShare && !canPrint && (
@@ -232,12 +233,14 @@ export function PaymentDone({ data, onFinish, onSurvey, invoice, dinerInvoice, p
             {printWarning && (
                 <p className="error pay-done-notice" role="alert">
                     {printWarning}{' '}
-                    <button type="button" className="btn" disabled={busy !== null || !online} onClick={() => void retryPrint()}>
+                    <button type="button" className="btn" disabled={busy !== null || (!online && !data.snapshot)} onClick={() => void retryPrint()}>
                         Reintentar
                     </button>{' '}
-                    <button type="button" className="btn" disabled={busy !== null || !online} onClick={sharePrevious}>
-                        Usar método anterior
-                    </button>
+                    {canShare && (
+                        <button type="button" className="btn" disabled={busy !== null || !online} onClick={sharePrevious}>
+                            Usar método anterior
+                        </button>
+                    )}
                 </p>
             )}
             {failure && (
