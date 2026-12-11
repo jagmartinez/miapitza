@@ -567,9 +567,10 @@ export default function POS({ initialTableId, initialOrderType, branchId: branch
     }, [activeTableOrder?.customerName, canSendToKitchen, cart, clearDraftCart, confirm, currentOrderId, orderType, selectedTable]);
 
     useEffect(() => {
-        checkShiftStatus();
+        // On load, ask for this POS's branch so an open central box does not raise a false "Sin turno de caja".
+        checkShiftStatus(defaultBranchId ?? null);
         loadData();
-    }, [checkShiftStatus, loadData]);
+    }, [checkShiftStatus, loadData, defaultBranchId]);
 
     const loadActiveOrderForTable = useCallback(async (table: Table) => {
         if (!offlineManager.getStatus()) {
